@@ -1663,6 +1663,18 @@ pub fn count_reads(
                 gtf_chroms.push(exon.chrom.as_str());
             }
         }
+        // An empty annotation index is not a naming mismatch — there is nothing
+        // on the GTF side to match against. Say so instead of suggesting a
+        // chromosome_mapping that cannot possibly help.
+        anyhow::ensure!(
+            !gtf_chroms.is_empty(),
+            "No reads could be assigned to any gene because the annotation is empty: \
+             the parsed GTF contains no genes on any chromosome.\n\
+             \n\
+             This is an annotation problem, not a chromosome naming mismatch. Check that the \
+             GTF file is uncorrupted, tab-separated GTF (not GFF3) with 'exon' features carrying \
+             'gene_id' attributes."
+        );
         anyhow::bail!(
             "Chromosome name mismatch: no reads could be assigned to any gene.\n\
              \n\
