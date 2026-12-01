@@ -68,7 +68,6 @@ impl<'a> Seq<'a> {
 pub struct Record {
     inner: RecordBuf,
     seq_packed: Vec<u8>,
-    qual_cache: Vec<u8>,
     cigar_cache: Vec<Cigar>,
 }
 
@@ -83,7 +82,6 @@ impl Record {
         Self {
             inner: RecordBuf::default(),
             seq_packed: Vec::new(),
-            qual_cache: Vec::new(),
             cigar_cache: Vec::new(),
         }
     }
@@ -95,13 +93,6 @@ impl Record {
     }
 
     fn refresh_caches(&mut self) {
-        self.qual_cache.clear();
-        self.qual_cache
-            .extend_from_slice(self.inner.quality_scores().as_ref());
-        self.refresh_cigar_cache();
-    }
-
-    fn refresh_cigar_cache(&mut self) {
         self.cigar_cache.clear();
         self.cigar_cache.extend(
             self.inner
@@ -128,9 +119,7 @@ impl Record {
             .context("failed to convert BAM record")?;
         self.seq_packed.clear();
         self.seq_packed.extend_from_slice(bam.sequence().as_bytes());
-        self.qual_cache.clear();
-        self.qual_cache.extend_from_slice(bam.quality_scores().as_ref());
-        self.refresh_cigar_cache();
+        self.refresh_caches();
         Ok(())
     }
 
@@ -153,7 +142,6 @@ impl Record {
         let mut record = Self {
             inner: buf,
             seq_packed,
-            qual_cache: Vec::new(),
             cigar_cache: Vec::new(),
         };
         record.refresh_caches();
@@ -211,8 +199,8 @@ impl Record {
         i64::from(self.inner.template_length())
     }
 
-    pub fn cigar(&self) -> CigarStringView {
-        CigarStringView::from_ops(self.cigar_cache.clone(), self.pos().max(0) as u64)
+    pub fn cigar(&self) -> CigarStringView<'_> {
+        CigarStringView::borrowed(&self.cigar_cache, self.pos().max(0) as u64)
     }
 
     /// BAM-encoded CIGAR operations (`len << 4 | op`), as htslib stores them.
@@ -228,7 +216,7 @@ impl Record {
     }
 
     pub fn qual(&self) -> &[u8] {
-        &self.qual_cache
+        self.inner.quality_scores().as_ref()
     }
 
     pub fn aux(&self, tag: &[u8]) -> Result<Aux, io::Error> {
