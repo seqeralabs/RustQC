@@ -110,8 +110,9 @@ impl BgzfInput {
             .with_context(|| format!("failed to open BAM file {}", path.display()))?;
         *self = match NonZero::new(threads) {
             Some(workers) => {
-                let mut reader =
-                    Box::new(bgzf::io::MultithreadedReader::with_worker_count(workers, file));
+                let mut reader = Box::new(bgzf::io::MultithreadedReader::with_worker_count(
+                    workers, file,
+                ));
                 reader
                     .seek_to_virtual_position(position)
                     .context("failed to resume BAM reading with decompression threads")?;
