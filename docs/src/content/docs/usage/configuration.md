@@ -112,6 +112,7 @@ Run `rustqc rna --help` to see the associated environment variable for each flag
 |----------|----------|-------------|
 | `RUSTQC_GTF` | `--gtf` | GTF gene annotation file |
 | `RUSTQC_REFERENCE` | `--reference` | Reference FASTA (for CRAM) |
+| `RUSTQC_CRAM_DECODE_MD` | `--cram-decode-md` | Regenerate `NM`/`MD` on CRAM input (`auto`/`always`/`never`) |
 | `RUSTQC_OUTDIR` | `--outdir` | Output directory |
 | `RUSTQC_SAMPLE_NAME` | `--sample-name` | Override sample name |
 | `RUSTQC_FLAT_OUTPUT` | `--flat-output` | Flat output directory (`true`/`false`) |
@@ -176,6 +177,10 @@ rna:
   chromosome_prefix: "chr"
   chromosome_mapping:
     chrM: "MT"
+
+  # CRAM input
+  cram:
+    decode_md: auto # auto, always, or never
 
   # Output settings
   sample_name: "MySample" # Override BAM-derived sample name for output filenames
@@ -311,6 +316,25 @@ over the config file value. Can only be used with a single input file.
 rna:
   sample_name: "MySample"
 ```
+
+## CRAM input
+
+### `cram.decode_md`
+
+```yaml
+rna:
+  cram:
+    decode_md: auto # auto, always, or never (default: auto)
+```
+
+CRAM files do not normally store the `NM` and `MD` tags. htslib rebuilds them
+from the reference while decoding, and RustQC does the same so that CRAM input
+gives the same samtools `stats` mismatch count and split_bam BAMs as BAM input.
+`auto` computes only what an enabled tool needs (`NM` for samtools `stats`, `NM`
+and `MD` for split_bam `write_bams`) and nothing otherwise; `always` fills both
+tags on every mapped record; `never` turns this off, so samtools `stats` reports
+0 mismatches. Tags a record already has are kept. SAM and BAM input is not
+affected. `--cram-decode-md` overrides this setting.
 
 ## Chromosome name mapping
 

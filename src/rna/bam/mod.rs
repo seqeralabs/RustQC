@@ -8,11 +8,13 @@ mod align_header;
 mod align_record;
 mod cigar;
 mod io;
+mod md_nm;
 mod writer;
 
 pub use align_header::Header;
 pub use align_record::{Aux, Record, Seq};
 pub use io::{FetchDefinition, IndexedReader, Reader};
+pub use md_nm::CramTags;
 
 /// Trait mirroring `rust_htslib::bam::Read`.
 pub use io::Read;

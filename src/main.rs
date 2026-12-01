@@ -274,6 +274,9 @@ fn run_rna(args: cli::RnaArgs, ui: &Ui) -> Result<()> {
     if args.split_bam_write_bams {
         config.split_bam.write_bams = true;
     }
+    if let Some(mode) = args.cram_decode_md {
+        config.cram.decode_md = mode;
+    }
 
     // Warn early if CRAM input is likely but no reference is provided
     if args.input.iter().any(|f| f.ends_with(".cram"))
@@ -1135,6 +1138,7 @@ fn process_single_bam(
             None
         },
         qualimap_index.as_ref(),
+        config.cram_tags_for_counting(),
         rna::dupradar::counting::FeatureCountsOptions {
             count_multi_mapping: config.featurecounts.count_multi_mapping,
             count_multi_overlapping: config.featurecounts.count_multi_overlapping,
@@ -1931,6 +1935,7 @@ fn write_rseqc_outputs(
                 regions,
                 &split_dir.join(sample_name),
                 threads,
+                params.config.cram_tags_for_split_bam(),
             )?;
             ensure!(
                 bam_counts == counts,
