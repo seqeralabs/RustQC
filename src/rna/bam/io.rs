@@ -6,7 +6,7 @@ use std::io::BufRead;
 use std::path::{Path, PathBuf};
 
 use super::align_header::Header;
-use super::align_record::{alignment_to_record, Record};
+use super::align_record::Record;
 use anyhow::{Context, Result};
 use noodles::bam as noodles_bam;
 use noodles::bgzf;
@@ -255,10 +255,7 @@ impl Read for Reader {
                 scratch,
             } => match reader.read_record(scratch) {
                 Ok(0) => None,
-                Ok(_) => Some(
-                    Record::from_bam(header.noodles_header(), scratch)
-                        .and_then(|loaded| store_record(record, loaded)),
-                ),
+                Ok(_) => Some(record.fill_from_bam(header.noodles_header(), scratch)),
                 Err(e) => Some(Err(e.into())),
             },
             ReaderBackend::Sam {
@@ -267,10 +264,7 @@ impl Read for Reader {
                 scratch,
             } => match reader.read_record(scratch) {
                 Ok(0) => None,
-                Ok(_) => Some(
-                    alignment_to_record(header.noodles_header(), scratch)
-                        .and_then(|loaded| store_record(record, loaded)),
-                ),
+                Ok(_) => Some(record.fill_from_alignment(header.noodles_header(), scratch)),
                 Err(e) => Some(Err(e.into())),
             },
             ReaderBackend::Cram { cursor, .. } => match cursor.with_iter_mut(|iter| iter.next()) {
@@ -551,8 +545,7 @@ impl Read for IndexedReader {
                             *cursor = BamCursor::Unmapped;
                             if scratch.reference_sequence_id().is_none() {
                                 return Some(
-                                    Record::from_bam(header.noodles_header(), scratch)
-                                        .and_then(|loaded| store_record(record, loaded)),
+                                    record.fill_from_bam(header.noodles_header(), scratch),
                                 );
                             }
                             // Placed record before the unplaced tail: skip and continue.
@@ -610,8 +603,7 @@ impl Read for IndexedReader {
                                     };
                                     if on_reference {
                                         return Some(
-                                            Record::from_bam(header.noodles_header(), scratch)
-                                                .and_then(|loaded| store_record(record, loaded)),
+                                            record.fill_from_bam(header.noodles_header(), scratch),
                                         );
                                     }
                                 }
