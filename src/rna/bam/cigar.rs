@@ -80,11 +80,6 @@ pub fn decode_op_from_op(op: Op) -> Cigar {
     }
 }
 
-/// Decode a fallible noodles CIGAR iterator item.
-pub fn decode_op(op: Result<Op, std::io::Error>) -> Result<Cigar, std::io::Error> {
-    op.map(decode_op_from_op)
-}
-
 /// Compute the 1-based exclusive reference end position using htslib semantics
 /// (M, D, N, =, X consume reference; I, S, H, P do not).
 pub fn reference_end(start: u64, ops: &[Cigar]) -> u64 {
