@@ -113,6 +113,24 @@ this threshold are excluded from the "uniquely mapped" counts.
 Path to a reference FASTA file. Required when using **CRAM** input files, as CRAM
 files store sequences relative to a reference.
 
+#### `--cram-decode-md <MODE>`
+
+Whether to regenerate the `NM` and `MD` tags on **CRAM** input. CRAM does not
+normally store them; htslib (and so samtools) rebuilds them from the reference
+while decoding, and RustQC does the same. Ignored for SAM and BAM input.
+
+| Mode     | Behaviour |
+|----------|-----------|
+| `auto`   | Regenerate only what an enabled tool uses: `NM` for samtools `stats` (its mismatch count), `NM` and `MD` for the `--split-bam-write-bams` output BAMs. Nothing is computed when neither runs. |
+| `always` | Regenerate `NM` and `MD` on every mapped CRAM record that lacks them. |
+| `never`  | Never regenerate them. samtools `stats` reports 0 mismatches and the split_bam BAMs carry no `NM`/`MD`. |
+
+Tags already present on a record are never changed. Unmapped records, records
+with no sequence, and records with no reference are left alone. Also settable as
+`cram.decode_md` in the config file.
+
+**Default:** `auto`
+
 #### `--skip-dup-check`
 
 Skip the validation that checks for duplicate-flagged reads in the BAM file.
