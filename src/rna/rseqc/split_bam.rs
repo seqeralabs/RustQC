@@ -366,12 +366,14 @@ pub fn write_split_bam_stats(counts: &SplitBamCounts, prefix: &str, path: &Path)
 /// * `regions` - Parsed BED regions
 /// * `prefix` - Output path prefix (directory + sample name)
 /// * `threads` - Threads for BGZF decompression/compression
+/// * `cram_tags` - `NM`/`MD` to regenerate on CRAM input (the output BAMs carry them)
 pub fn write_split_bams(
     bam_path: &str,
     reference: Option<&str>,
     regions: &SplitBamRegions,
     prefix: &Path,
     threads: usize,
+    cram_tags: bam::CramTags,
 ) -> Result<SplitBamCounts> {
     let mut reader = bam::Reader::from_path(bam_path)
         .with_context(|| format!("Failed to open alignment file: {bam_path}"))?;
@@ -380,6 +382,7 @@ pub fn write_split_bams(
             .set_reference(ref_path)
             .with_context(|| format!("Failed to set reference FASTA: {ref_path}"))?;
     }
+    reader.set_cram_tags(cram_tags);
     reader
         .set_threads(threads)
         .context("Failed to set decompression threads")?;

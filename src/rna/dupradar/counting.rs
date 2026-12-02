@@ -1059,6 +1059,7 @@ fn process_chromosome_batch(
     rseqc_annotations: Option<&RseqcAnnotations>,
     htslib_threads: usize,
     qualimap_index: Option<&crate::rna::qualimap::QualimapIndex>,
+    cram_tags: bam::CramTags,
     gene_to_biotype: &[u16],
     num_biotypes: usize,
     fc_options: FeatureCountsOptions,
@@ -1084,6 +1085,7 @@ fn process_chromosome_batch(
         bam.set_reference(ref_path)
             .with_context(|| format!("Failed to set reference FASTA: {}", ref_path))?;
     }
+    bam.set_cram_tags(cram_tags);
     if htslib_threads > 0 {
         bam.set_threads(htslib_threads)
             .context("Failed to set htslib decompression threads")?;
@@ -1248,6 +1250,7 @@ pub fn count_reads(
     rseqc_config: Option<&RseqcConfig>,
     rseqc_annotations: Option<&RseqcAnnotations>,
     qualimap_index: Option<&crate::rna::qualimap::QualimapIndex>,
+    cram_tags: bam::CramTags,
     fc_options: FeatureCountsOptions,
     progress: Option<&ProgressBar>,
 ) -> Result<CountResult> {
@@ -1397,6 +1400,7 @@ pub fn count_reads(
                         rseqc_annotations,
                         htslib_threads,
                         qualimap_index,
+                        cram_tags,
                         &gene_to_biotype,
                         num_biotypes,
                         fc_options,
@@ -1445,6 +1449,7 @@ pub fn count_reads(
             bam.set_reference(ref_path)
                 .with_context(|| format!("Failed to set reference FASTA: {}", ref_path))?;
         }
+        bam.set_cram_tags(cram_tags);
         // Enable htslib multi-threaded decompression for the single-threaded path
         if threads > 1 {
             bam.set_threads(threads.saturating_sub(1))

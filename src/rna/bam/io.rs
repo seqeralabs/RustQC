@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use super::align_header::Header;
 use super::align_record::Record;
+use super::md_nm::{CramTagState, CramTags};
 use anyhow::{Context, Result};
 use noodles::bam as noodles_bam;
 use noodles::bgzf;
@@ -272,6 +273,7 @@ pub struct Reader {
     source_path: PathBuf,
     cram_reference: Option<PathBuf>,
     decompression_threads: usize,
+    cram_tags: CramTagState,
 }
 
 impl Reader {
@@ -282,7 +284,7 @@ impl Reader {
         let backend = if path_str.ends_with(".sam") {
             Self::open_sam(&path)?
         } else if path_str.ends_with(".cram") {
-            Self::open_cram(&path, None)?
+            Self::open_cram(&path, noodles_fasta::Repository::default())?
         } else {
             Self::open_bam(&path)?
         };
@@ -291,6 +293,7 @@ impl Reader {
             source_path: path,
             cram_reference: None,
             decompression_threads: 0,
+            cram_tags: CramTagState::default(),
         })
     }
 
@@ -318,12 +321,7 @@ impl Reader {
         })
     }
 
-    fn open_cram(path: &Path, reference: Option<&Path>) -> Result<ReaderBackend> {
-        let repository = if let Some(fasta_path) = reference {
-            load_fasta_repository(fasta_path)?
-        } else {
-            noodles_fasta::Repository::default()
-        };
+    fn open_cram(path: &Path, repository: noodles_fasta::Repository) -> Result<ReaderBackend> {
         let file = File::open(path)
             .with_context(|| format!("failed to open CRAM file {}", path.display()))?;
         let mut reader = noodles_cram::io::reader::Builder::default()
@@ -345,9 +343,21 @@ impl Reader {
         let path = path.as_ref().to_path_buf();
         self.cram_reference = Some(path.clone());
         if matches!(self.backend, ReaderBackend::Cram { .. }) {
-            self.backend = Self::open_cram(&self.source_path, Some(&path))?;
+            let repository = load_fasta_repository(&path)?;
+            self.cram_tags.set_repository(repository.clone());
+            self.backend = Self::open_cram(&self.source_path, repository)?;
         }
         Ok(())
+    }
+
+    /// Choose which of `NM`/`MD` to regenerate on CRAM input (default: none).
+    ///
+    /// htslib rebuilds these while decoding CRAM; noodles does not, so the
+    /// reader does it for the tags requested here, skipping records that already
+    /// have them. It needs the reference set with [`Reader::set_reference`] and
+    /// has no effect on BAM/SAM input.
+    pub fn set_cram_tags(&mut self, tags: CramTags) {
+        self.cram_tags.set_tags(tags);
     }
 
     /// Enable BGZF decompression threads (BAM only).
@@ -395,11 +405,16 @@ impl Read for Reader {
                 Ok(_) => Some(record.fill_from_alignment(header.noodles_header(), scratch)),
                 Err(e) => Some(Err(e.into())),
             },
-            ReaderBackend::Cram { cursor, .. } => match cursor.with_iter_mut(|iter| iter.next()) {
-                Some(Ok(buf)) => Some(store_record(record, Record::from_buf(buf, None))),
-                Some(Err(e)) => Some(Err(e.into())),
-                None => None,
-            },
+            ReaderBackend::Cram { cursor, header } => {
+                match cursor.with_iter_mut(|iter| iter.next()) {
+                    Some(Ok(mut buf)) => {
+                        self.cram_tags.apply(&mut buf, header.noodles_header());
+                        Some(store_record(record, Record::from_buf(buf, None)))
+                    }
+                    Some(Err(e)) => Some(Err(e.into())),
+                    None => None,
+                }
+            }
         }
     }
 }
@@ -447,6 +462,7 @@ pub struct IndexedReader {
     source_path: PathBuf,
     cram_reference: Option<PathBuf>,
     decompression_threads: usize,
+    cram_tags: CramTagState,
 }
 
 impl IndexedReader {
@@ -494,6 +510,7 @@ impl IndexedReader {
             source_path: path,
             cram_reference: None,
             decompression_threads: 0,
+            cram_tags: CramTagState::default(),
         })
     }
 
@@ -504,6 +521,7 @@ impl IndexedReader {
         let cram_path = self.source_path.clone();
         if let IndexedBackend::Cram { cursor, header } = &mut self.backend {
             let repository = load_fasta_repository(&path)?;
+            self.cram_tags.set_repository(repository.clone());
             let mut reader = noodles_cram::io::indexed_reader::Builder::default()
                 .set_reference_sequence_repository(repository)
                 .set_index(cram_container_query_index(&cram_path)?)
@@ -520,6 +538,13 @@ impl IndexedReader {
             );
         }
         Ok(())
+    }
+
+    /// Choose which of `NM`/`MD` to regenerate on CRAM input (default: none).
+    ///
+    /// See [`Reader::set_cram_tags`].
+    pub fn set_cram_tags(&mut self, tags: CramTags) {
+        self.cram_tags.set_tags(tags);
     }
 
     /// Enable BGZF decompression threads (BAM only).
@@ -759,10 +784,13 @@ impl Read for IndexedReader {
                     },
                 }
             },
-            IndexedBackend::Cram { cursor, .. } => {
+            IndexedBackend::Cram { cursor, header } => {
                 let cursor = cursor.as_mut()?;
                 match cursor.with_iter_mut(|iter| iter.next()) {
-                    Some(Ok(buf)) => Some(store_record(record, Record::from_buf(buf, None))),
+                    Some(Ok(mut buf)) => {
+                        self.cram_tags.apply(&mut buf, header.noodles_header());
+                        Some(store_record(record, Record::from_buf(buf, None)))
+                    }
                     Some(Err(e)) => Some(Err(e.into())),
                     None => None,
                 }

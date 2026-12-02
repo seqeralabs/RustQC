@@ -4,8 +4,10 @@
 //! like chromosome name mappings between alignment file and GTF references,
 //! per-tool output configuration, and tool enable/disable toggles.
 
+use crate::rna::bam::CramTags;
 use crate::Strandedness;
 use anyhow::{Context, Result};
+use clap::ValueEnum;
 use serde::Deserialize;
 use serde_yaml_ng::Value;
 use std::collections::HashMap;
@@ -169,6 +171,80 @@ pub struct RnaConfig {
     /// split_bam (RSeQC `split_bam.py`) BED region classification configuration.
     #[serde(default)]
     pub split_bam: SplitBamConfig,
+
+    /// CRAM input handling.
+    #[serde(default)]
+    pub cram: CramConfig,
+}
+
+impl RnaConfig {
+    /// `NM`/`MD` to regenerate for the main counting pass over a CRAM file.
+    ///
+    /// Only samtools `stats` reads a tag here (`NM`, for its mismatch count).
+    pub fn cram_tags_for_counting(&self) -> CramTags {
+        match self.cram.decode_md {
+            CramDecodeMd::Never => CramTags::NONE,
+            CramDecodeMd::Always => CramTags::BOTH,
+            CramDecodeMd::Auto if self.samtools_stats.enabled => CramTags::NM,
+            CramDecodeMd::Auto => CramTags::NONE,
+        }
+    }
+
+    /// `NM`/`MD` to regenerate for the split_bam BAM-writing pass over a CRAM
+    /// file, which copies records (tags included) into the output BAMs.
+    pub fn cram_tags_for_split_bam(&self) -> CramTags {
+        match self.cram.decode_md {
+            CramDecodeMd::Never => CramTags::NONE,
+            CramDecodeMd::Always | CramDecodeMd::Auto => CramTags::BOTH,
+        }
+    }
+}
+
+// ============================================================================
+// CRAM configuration
+// ============================================================================
+
+/// Whether to regenerate `NM`/`MD` tags on CRAM input (htslib's `decode_md`).
+///
+/// CRAM does not normally store these tags. htslib rebuilds them from the
+/// reference while decoding, noodles does not, so RustQC does it itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CramDecodeMd {
+    /// Regenerate only the tags an enabled tool needs: `NM` for samtools
+    /// `stats`, `NM` and `MD` for the split_bam output BAMs.
+    #[default]
+    Auto,
+    /// Regenerate `NM` and `MD` on every CRAM record that lacks them.
+    Always,
+    /// Never regenerate them. samtools `stats` then reports 0 mismatches and
+    /// the split_bam BAMs carry no `NM`/`MD`.
+    Never,
+}
+
+impl std::fmt::Display for CramDecodeMd {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Auto => "auto",
+            Self::Always => "always",
+            Self::Never => "never",
+        })
+    }
+}
+
+/// CRAM input configuration.
+///
+/// Example:
+/// ```yaml
+/// cram:
+///   decode_md: auto   # auto | always | never
+/// ```
+#[derive(Debug, Deserialize, Default)]
+#[serde(default)]
+pub struct CramConfig {
+    /// Regenerate `NM`/`MD` tags on CRAM input. The CLI `--cram-decode-md`
+    /// flag takes precedence. **Default:** `auto`.
+    pub decode_md: CramDecodeMd,
 }
 
 // ============================================================================
@@ -1473,5 +1549,54 @@ preseq:
         if let Some(val) = saved {
             std::env::set_var("RUSTQC_CONFIG", val);
         }
+    }
+
+    fn rna(yaml: &str) -> RnaConfig {
+        serde_yaml_ng::from_str(yaml).unwrap()
+    }
+
+    #[test]
+    fn test_cram_decode_md_default_is_auto() {
+        assert_eq!(RnaConfig::default().cram.decode_md, CramDecodeMd::Auto);
+        assert_eq!(rna("{}").cram.decode_md, CramDecodeMd::Auto);
+    }
+
+    #[test]
+    fn test_cram_decode_md_parses() {
+        for (v, want) in [
+            ("auto", CramDecodeMd::Auto),
+            ("always", CramDecodeMd::Always),
+            ("never", CramDecodeMd::Never),
+        ] {
+            assert_eq!(
+                rna(&format!("cram:\n  decode_md: {v}")).cram.decode_md,
+                want
+            );
+        }
+        assert!(serde_yaml_ng::from_str::<RnaConfig>("cram:\n  decode_md: sometimes").is_err());
+    }
+
+    #[test]
+    fn test_cram_tags_auto_follows_enabled_tools() {
+        let mut c = RnaConfig::default();
+        assert!(c.samtools_stats.enabled);
+        assert_eq!(c.cram_tags_for_counting(), CramTags::NM);
+        assert_eq!(c.cram_tags_for_split_bam(), CramTags::BOTH);
+        c.samtools_stats.enabled = false;
+        assert_eq!(c.cram_tags_for_counting(), CramTags::NONE);
+        // split_bam's writing pass is only run when needed, so it always asks
+        assert_eq!(c.cram_tags_for_split_bam(), CramTags::BOTH);
+    }
+
+    #[test]
+    fn test_cram_tags_always_and_never_ignore_tools() {
+        let mut c = RnaConfig::default();
+        c.samtools_stats.enabled = false;
+        c.cram.decode_md = CramDecodeMd::Always;
+        assert_eq!(c.cram_tags_for_counting(), CramTags::BOTH);
+        c.samtools_stats.enabled = true;
+        c.cram.decode_md = CramDecodeMd::Never;
+        assert_eq!(c.cram_tags_for_counting(), CramTags::NONE);
+        assert_eq!(c.cram_tags_for_split_bam(), CramTags::NONE);
     }
 }
