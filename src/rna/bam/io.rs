@@ -3,18 +3,21 @@
 use std::collections::HashSet;
 use std::fs::File;
 use std::io::BufRead;
+use std::num::NonZero;
 use std::path::{Path, PathBuf};
 
 use super::align_header::Header;
-use super::align_record::{alignment_to_record, Record};
+use super::align_record::Record;
 use anyhow::{Context, Result};
 use noodles::bam as noodles_bam;
 use noodles::bgzf;
+use noodles::bgzf::io::Read as _;
 use noodles::bgzf::io::Seek as _;
 use noodles::core::region::Interval;
 use noodles::core::Region;
 use noodles::cram as noodles_cram;
 use noodles::csi::binning_index::index::reference_sequence::bin::Chunk;
+use noodles::csi::BinningIndex;
 use noodles::fasta as noodles_fasta;
 use noodles::sam as noodles_sam;
 
@@ -70,10 +73,130 @@ fn load_fasta_repository(path: &Path) -> Result<noodles_fasta::Repository> {
     Ok(noodles_fasta::Repository::new(records))
 }
 
-fn open_bam_reader(path: &Path) -> Result<noodles_bam::io::Reader<bgzf::io::Reader<File>>> {
-    let file =
-        File::open(path).with_context(|| format!("failed to open BAM file {}", path.display()))?;
-    Ok(noodles_bam::io::Reader::new(file))
+/// BGZF input stream of a BAM reader.
+///
+/// Inflation is either done inline on the reading thread (the default), or by
+/// noodles' multithreaded BGZF reader, which reads raw blocks on a helper
+/// thread and inflates them on a pool of `workers` threads. The latter is the
+/// counterpart of `hts_set_threads` in htslib, which the dupRadar counting
+/// loop relied on to keep inflation off its worker threads.
+enum BgzfInput {
+    Inline(bgzf::io::Reader<File>),
+    Threaded {
+        reader: Box<bgzf::io::MultithreadedReader<File>>,
+        workers: usize,
+    },
+}
+
+impl BgzfInput {
+    fn open(path: &Path) -> Result<Self> {
+        let file = File::open(path)
+            .with_context(|| format!("failed to open BAM file {}", path.display()))?;
+        Ok(Self::Inline(bgzf::io::Reader::new(file)))
+    }
+
+    /// Switch to `threads` decompression threads (0 = inline), continuing from
+    /// the current virtual position so a header that was already read is kept.
+    fn set_threads(&mut self, path: &Path, threads: usize) -> Result<()> {
+        let current = match self {
+            Self::Inline(_) => 0,
+            Self::Threaded { workers, .. } => *workers,
+        };
+        if current == threads {
+            return Ok(());
+        }
+        let position = bgzf::io::Read::virtual_position(&*self);
+        let file = File::open(path)
+            .with_context(|| format!("failed to open BAM file {}", path.display()))?;
+        *self = match NonZero::new(threads) {
+            Some(workers) => {
+                let mut reader = Box::new(bgzf::io::MultithreadedReader::with_worker_count(
+                    workers, file,
+                ));
+                reader
+                    .seek_to_virtual_position(position)
+                    .context("failed to resume BAM reading with decompression threads")?;
+                Self::Threaded {
+                    reader,
+                    workers: threads,
+                }
+            }
+            None => {
+                let mut reader = bgzf::io::Reader::new(file);
+                reader
+                    .seek_to_virtual_position(position)
+                    .context("failed to resume BAM reading without decompression threads")?;
+                Self::Inline(reader)
+            }
+        };
+        Ok(())
+    }
+}
+
+impl std::io::Read for BgzfInput {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        match self {
+            Self::Inline(r) => std::io::Read::read(r, buf),
+            Self::Threaded { reader, .. } => std::io::Read::read(reader, buf),
+        }
+    }
+}
+
+impl bgzf::io::Read for BgzfInput {
+    fn virtual_position(&self) -> bgzf::VirtualPosition {
+        match self {
+            Self::Inline(r) => bgzf::io::Read::virtual_position(r),
+            Self::Threaded { reader, .. } => bgzf::io::Read::virtual_position(&**reader),
+        }
+    }
+}
+
+impl bgzf::io::Seek for BgzfInput {
+    fn seek_to_virtual_position(
+        &mut self,
+        pos: bgzf::VirtualPosition,
+    ) -> std::io::Result<bgzf::VirtualPosition> {
+        match self {
+            Self::Inline(r) => r.seek_to_virtual_position(pos),
+            Self::Threaded { reader, .. } => reader.seek_to_virtual_position(pos),
+        }
+    }
+
+    fn seek_with_index(
+        &mut self,
+        index: &bgzf::gzi::Index,
+        pos: std::io::SeekFrom,
+    ) -> std::io::Result<u64> {
+        match self {
+            Self::Inline(r) => r.seek_with_index(index, pos),
+            Self::Threaded { reader, .. } => reader.seek_with_index(index, pos),
+        }
+    }
+}
+
+fn open_bam_reader(path: &Path) -> Result<noodles_bam::io::Reader<BgzfInput>> {
+    Ok(noodles_bam::io::Reader::from(BgzfInput::open(path)?))
+}
+
+/// Read the `.bai` (or, failing that, `.csi`) index next to a BAM file.
+fn read_bam_index(path: &Path) -> Result<Box<dyn BinningIndex>> {
+    let sibling = |ext: &str| {
+        let mut p = path.as_os_str().to_os_string();
+        p.push(".");
+        p.push(ext);
+        PathBuf::from(p)
+    };
+    match noodles_bam::bai::fs::read(sibling("bai")) {
+        Ok(index) => Ok(Box::new(index)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let index = noodles::csi::fs::read(sibling("csi"))
+                .with_context(|| format!("failed to read BAM index for {}", path.display()))?;
+            Ok(Box::new(index))
+        }
+        Err(e) => {
+            Err(e).with_context(|| format!("failed to read BAM index for {}", path.display()))
+        }
+    }
 }
 
 fn cram_container_query_index(path: &Path) -> Result<noodles_cram::crai::Index> {
@@ -128,7 +251,7 @@ struct CramIndexedCursor {
 
 enum ReaderBackend {
     Bam {
-        reader: noodles_bam::io::Reader<bgzf::io::Reader<File>>,
+        reader: noodles_bam::io::Reader<BgzfInput>,
         header: Header,
         scratch: noodles_bam::Record,
     },
@@ -229,10 +352,15 @@ impl Reader {
 
     /// Enable BGZF decompression threads (BAM only).
     ///
-    /// Multithreaded BGZF decompression is not yet wired through noodles; this
-    /// stores the requested thread count for API compatibility.
+    /// With `threads > 0` the BAM is inflated by noodles' multithreaded BGZF
+    /// reader: one helper thread reads raw blocks and `threads` threads inflate
+    /// them, so inflation no longer runs on the calling thread (as with
+    /// `hts_set_threads`). `0` inflates inline. Other formats ignore this.
     pub fn set_threads(&mut self, threads: usize) -> Result<()> {
         self.decompression_threads = threads;
+        if let ReaderBackend::Bam { reader, .. } = &mut self.backend {
+            reader.get_mut().set_threads(&self.source_path, threads)?;
+        }
         Ok(())
     }
 
@@ -255,10 +383,7 @@ impl Read for Reader {
                 scratch,
             } => match reader.read_record(scratch) {
                 Ok(0) => None,
-                Ok(_) => Some(
-                    Record::from_bam(header.noodles_header(), scratch)
-                        .and_then(|loaded| store_record(record, loaded)),
-                ),
+                Ok(_) => Some(record.fill_from_bam(header.noodles_header(), scratch)),
                 Err(e) => Some(Err(e.into())),
             },
             ReaderBackend::Sam {
@@ -267,10 +392,7 @@ impl Read for Reader {
                 scratch,
             } => match reader.read_record(scratch) {
                 Ok(0) => None,
-                Ok(_) => Some(
-                    alignment_to_record(header.noodles_header(), scratch)
-                        .and_then(|loaded| store_record(record, loaded)),
-                ),
+                Ok(_) => Some(record.fill_from_alignment(header.noodles_header(), scratch)),
                 Err(e) => Some(Err(e.into())),
             },
             ReaderBackend::Cram { cursor, .. } => match cursor.with_iter_mut(|iter| iter.next()) {
@@ -306,7 +428,8 @@ enum BamCursor {
 
 enum IndexedBackend {
     Bam {
-        reader: noodles_bam::io::IndexedReader<bgzf::io::Reader<File>>,
+        reader: noodles_bam::io::Reader<BgzfInput>,
+        index: Box<dyn BinningIndex>,
         header: Header,
         scratch: noodles_bam::Record,
         cursor: BamCursor,
@@ -323,6 +446,7 @@ pub struct IndexedReader {
     backend: IndexedBackend,
     source_path: PathBuf,
     cram_reference: Option<PathBuf>,
+    decompression_threads: usize,
 }
 
 impl IndexedReader {
@@ -349,8 +473,8 @@ impl IndexedReader {
                 header,
             }
         } else {
-            let mut reader = noodles_bam::io::indexed_reader::Builder::default()
-                .build_from_path(&path)
+            let index = read_bam_index(&path)?;
+            let mut reader = open_bam_reader(&path)
                 .with_context(|| format!("failed to open indexed BAM {}", path.display()))?;
             let header = Header::from_noodles(
                 reader
@@ -359,6 +483,7 @@ impl IndexedReader {
             );
             IndexedBackend::Bam {
                 reader,
+                index,
                 header,
                 scratch: noodles_bam::Record::default(),
                 cursor: BamCursor::Done,
@@ -368,6 +493,7 @@ impl IndexedReader {
             backend,
             source_path: path,
             cram_reference: None,
+            decompression_threads: 0,
         })
     }
 
@@ -398,8 +524,17 @@ impl IndexedReader {
 
     /// Enable BGZF decompression threads (BAM only).
     ///
-    /// Indexed fetching dominates runtime; this is a no-op for indexed readers.
-    pub fn set_threads(&mut self, _threads: usize) -> Result<()> {
+    /// With `threads > 0` the reader inflates BGZF blocks on `threads` helper
+    /// threads (plus one that reads raw blocks), so inflation stays off the
+    /// calling thread. This mirrors the per-reader thread pool of
+    /// `hts_set_threads`. The helper threads are started on the next fetch and
+    /// are restarted at every index-chunk seek. `0` inflates inline. CRAM is
+    /// unaffected.
+    pub fn set_threads(&mut self, threads: usize) -> Result<()> {
+        self.decompression_threads = threads;
+        if let IndexedBackend::Bam { reader, .. } = &mut self.backend {
+            reader.get_mut().set_threads(&self.source_path, threads)?;
+        }
         Ok(())
     }
 
@@ -413,12 +548,11 @@ impl IndexedReader {
 
     fn fetch_tid(&mut self, tid: u32) -> Result<()> {
         match &mut self.backend {
-            IndexedBackend::Bam { reader, cursor, .. } => {
+            IndexedBackend::Bam { index, cursor, .. } => {
                 // Resolve the chunks covering the whole reference straight from
                 // the index and stream them lazily, rather than buffering every
                 // record on the reference in memory.
-                let chunks = reader
-                    .index()
+                let chunks = index
                     .query(tid as usize, Interval::from(..))
                     .with_context(|| format!("failed to query index for tid {tid}"))?;
                 *cursor = BamCursor::Region {
@@ -462,13 +596,19 @@ impl IndexedReader {
 
     fn fetch_unmapped(&mut self) -> Result<()> {
         let source_path = self.source_path.clone();
+        let threads = self.decompression_threads;
         match &mut self.backend {
-            IndexedBackend::Bam { reader, cursor, .. } => {
+            IndexedBackend::Bam {
+                reader,
+                index,
+                cursor,
+                ..
+            } => {
                 // Seek to the last linear-index window of the last reference and
                 // stream from there, keeping only records with no reference
                 // (htslib's HTS_IDX_NOCOOR). Placed unmapped mates in that window
                 // belong to their reference's fetch.
-                match reader.index().last_first_record_start_position() {
+                match index.last_first_record_start_position() {
                     Some(pos) => {
                         reader
                             .get_mut()
@@ -479,14 +619,13 @@ impl IndexedReader {
                         // The index carries no metadata pseudo-bin, so there is
                         // no recorded unmapped offset. Reopen and stream from the
                         // first record, relying on the per-record no-reference filter.
-                        let mut fresh = noodles_bam::io::indexed_reader::Builder::default()
-                            .build_from_path(&source_path)
-                            .with_context(|| {
-                                format!("failed to reopen indexed BAM {}", source_path.display())
-                            })?;
+                        let mut fresh = open_bam_reader(&source_path).with_context(|| {
+                            format!("failed to reopen indexed BAM {}", source_path.display())
+                        })?;
                         fresh
                             .read_header()
                             .context("failed to read indexed BAM header")?;
+                        fresh.get_mut().set_threads(&source_path, threads)?;
                         *reader = fresh;
                     }
                 }
@@ -538,6 +677,7 @@ impl Read for IndexedReader {
                 header,
                 scratch,
                 cursor,
+                ..
             } => loop {
                 // Take ownership of the cursor each iteration so `reader` can be
                 // mutated (seek/read) and the new state written back without
@@ -551,8 +691,7 @@ impl Read for IndexedReader {
                             *cursor = BamCursor::Unmapped;
                             if scratch.reference_sequence_id().is_none() {
                                 return Some(
-                                    Record::from_bam(header.noodles_header(), scratch)
-                                        .and_then(|loaded| store_record(record, loaded)),
+                                    record.fill_from_bam(header.noodles_header(), scratch),
                                 );
                             }
                             // Placed record before the unplaced tail: skip and continue.
@@ -610,8 +749,7 @@ impl Read for IndexedReader {
                                     };
                                     if on_reference {
                                         return Some(
-                                            Record::from_bam(header.noodles_header(), scratch)
-                                                .and_then(|loaded| store_record(record, loaded)),
+                                            record.fill_from_bam(header.noodles_header(), scratch),
                                         );
                                     }
                                 }

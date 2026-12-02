@@ -1,5 +1,7 @@
 //! CIGAR types matching the rust-htslib API surface used by RustQC.
 
+use std::borrow::Cow;
+
 use noodles::sam::alignment::record::cigar::{op::Kind, Op};
 
 /// A CIGAR operation, mirroring `rust_htslib::bam::record::Cigar`.
@@ -78,11 +80,6 @@ pub fn decode_op_from_op(op: Op) -> Cigar {
     }
 }
 
-/// Decode a fallible noodles CIGAR iterator item.
-pub fn decode_op(op: Result<Op, std::io::Error>) -> Result<Cigar, std::io::Error> {
-    op.map(decode_op_from_op)
-}
-
 /// Compute the 1-based exclusive reference end position using htslib semantics
 /// (M, D, N, =, X consume reference; I, S, H, P do not).
 pub fn reference_end(start: u64, ops: &[Cigar]) -> u64 {
@@ -107,21 +104,24 @@ pub struct CigarString(pub Vec<Cigar>);
 
 /// View over a decoded CIGAR with htslib-compatible helpers.
 #[derive(Debug, Clone)]
-pub struct CigarStringView {
-    ops: Vec<Cigar>,
+pub struct CigarStringView<'a> {
+    ops: Cow<'a, [Cigar]>,
     start: u64,
 }
 
-impl CigarStringView {
-    /// Build a view from decoded operations and a 0-based reference start.
-    pub(crate) fn from_ops(ops: Vec<Cigar>, start: u64) -> Self {
-        Self { ops, start }
+impl<'a> CigarStringView<'a> {
+    /// Borrow already-decoded operations (no copy) with a 0-based reference start.
+    pub(crate) fn borrowed(ops: &'a [Cigar], start: u64) -> Self {
+        Self {
+            ops: Cow::Borrowed(ops),
+            start,
+        }
     }
 
     /// Build a view from an owned CIGAR string and reference start (0-based).
-    pub fn new(cigar: CigarString, start: u64) -> Self {
-        Self {
-            ops: cigar.0,
+    pub fn new(cigar: CigarString, start: u64) -> CigarStringView<'static> {
+        CigarStringView {
+            ops: Cow::Owned(cigar.0),
             start,
         }
     }

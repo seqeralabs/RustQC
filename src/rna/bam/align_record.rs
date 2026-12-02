@@ -9,7 +9,7 @@ use noodles::sam::alignment::record_buf::data::field::Value;
 use noodles::sam::alignment::Record as AlignmentRecord;
 use noodles::sam::alignment::RecordBuf;
 
-use super::cigar::{decode_op, decode_op_from_op, Cigar, CigarStringView};
+use super::cigar::{decode_op_from_op, Cigar, CigarStringView};
 
 /// SAM/BAM auxiliary tag value (integer variants used by RustQC).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,7 +68,6 @@ impl<'a> Seq<'a> {
 pub struct Record {
     inner: RecordBuf,
     seq_packed: Vec<u8>,
-    qual_cache: Vec<u8>,
     cigar_cache: Vec<Cigar>,
 }
 
@@ -83,7 +82,6 @@ impl Record {
         Self {
             inner: RecordBuf::default(),
             seq_packed: Vec::new(),
-            qual_cache: Vec::new(),
             cigar_cache: Vec::new(),
         }
     }
@@ -95,36 +93,48 @@ impl Record {
     }
 
     fn refresh_caches(&mut self) {
-        self.qual_cache = self.inner.quality_scores().as_ref().to_vec();
-        self.cigar_cache = self
-            .inner
-            .cigar()
-            .as_ref()
-            .iter()
-            .map(|&op| decode_op_from_op(op))
-            .collect();
+        self.cigar_cache.clear();
+        self.cigar_cache.extend(
+            self.inner
+                .cigar()
+                .as_ref()
+                .iter()
+                .map(|&op| decode_op_from_op(op)),
+        );
     }
 
-    pub(crate) fn from_bam(
+    /// Overwrite this record with `bam`, reusing every internal buffer.
+    ///
+    /// The reader keeps one `Record` for the whole scan, so after the first few
+    /// reads no per-record allocation is left for the fixed-size fields (name,
+    /// CIGAR, sequence, qualities, packed sequence, decoded CIGAR). Only tag
+    /// values that own heap data (strings, arrays) still allocate.
+    pub(crate) fn fill_from_bam(
+        &mut self,
         header: &noodles::sam::Header,
         bam: &noodles_bam::Record,
-    ) -> Result<Self> {
-        let mut inner = RecordBuf::default();
-        inner
+    ) -> Result<()> {
+        self.inner
             .try_clone_from_alignment_record(header, bam)
             .context("failed to convert BAM record")?;
-        let cigar_cache = bam
-            .cigar()
-            .iter()
-            .map(decode_op)
-            .collect::<Result<Vec<_>, io::Error>>()
-            .context("failed to decode BAM CIGAR")?;
-        Ok(Self {
-            inner,
-            seq_packed: bam.sequence().as_bytes().to_vec(),
-            qual_cache: bam.quality_scores().as_ref().to_vec(),
-            cigar_cache,
-        })
+        self.seq_packed.clear();
+        self.seq_packed.extend_from_slice(bam.sequence().as_bytes());
+        self.refresh_caches();
+        Ok(())
+    }
+
+    /// Overwrite this record with a generic alignment record (SAM), reusing buffers.
+    pub(crate) fn fill_from_alignment(
+        &mut self,
+        header: &noodles::sam::Header,
+        alignment: &dyn AlignmentRecord,
+    ) -> Result<()> {
+        self.inner
+            .try_clone_from_alignment_record(header, alignment)
+            .context("failed to clone alignment record")?;
+        pack_ascii_sequence_into(self.inner.sequence().as_ref(), &mut self.seq_packed);
+        self.refresh_caches();
+        Ok(())
     }
 
     pub(crate) fn from_buf(buf: RecordBuf, seq_packed: Option<Vec<u8>>) -> Self {
@@ -132,7 +142,6 @@ impl Record {
         let mut record = Self {
             inner: buf,
             seq_packed,
-            qual_cache: Vec::new(),
             cigar_cache: Vec::new(),
         };
         record.refresh_caches();
@@ -190,8 +199,8 @@ impl Record {
         i64::from(self.inner.template_length())
     }
 
-    pub fn cigar(&self) -> CigarStringView {
-        CigarStringView::from_ops(self.cigar_cache.clone(), self.pos().max(0) as u64)
+    pub fn cigar(&self) -> CigarStringView<'_> {
+        CigarStringView::borrowed(&self.cigar_cache, self.pos().max(0) as u64)
     }
 
     /// BAM-encoded CIGAR operations (`len << 4 | op`), as htslib stores them.
@@ -207,7 +216,7 @@ impl Record {
     }
 
     pub fn qual(&self) -> &[u8] {
-        &self.qual_cache
+        self.inner.quality_scores().as_ref()
     }
 
     pub fn aux(&self, tag: &[u8]) -> Result<Aux, io::Error> {
@@ -266,6 +275,12 @@ impl Record {
     }
 }
 fn pack_ascii_sequence(seq: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(seq.len().div_ceil(2));
+    pack_ascii_sequence_into(seq, &mut out);
+    out
+}
+
+fn pack_ascii_sequence_into(seq: &[u8], out: &mut Vec<u8>) {
     // Full htslib `seq_nt16_table` mapping (the inverse of the `=ACMGRSVTWYHKDBN`
     // decode table), so IUPAC ambiguity codes round-trip through SAM/CRAM packing
     // and produce samtools-identical CHK checksums. Unknown bytes fall back to N.
@@ -284,24 +299,21 @@ fn pack_ascii_sequence(seq: &[u8]) -> Vec<u8> {
         }
         t
     };
-    let mut out = Vec::with_capacity(seq.len().div_ceil(2));
+    out.clear();
     for chunk in seq.chunks(2) {
         let l = TABLE[chunk[0] as usize];
         let r = chunk.get(1).map(|b| TABLE[*b as usize]).unwrap_or(0);
         out.push((l << 4) | r);
     }
-    out
 }
 
 pub(crate) fn alignment_to_record(
     header: &noodles::sam::Header,
     alignment: &dyn AlignmentRecord,
 ) -> Result<Record> {
-    let mut inner = RecordBuf::default();
-    inner
-        .try_clone_from_alignment_record(header, alignment)
-        .context("failed to clone alignment record")?;
-    Ok(Record::from_buf(inner, None))
+    let mut record = Record::new();
+    record.fill_from_alignment(header, alignment)?;
+    Ok(record)
 }
 
 /// Export for writer tests that need BAM bytes from a SAM line.
