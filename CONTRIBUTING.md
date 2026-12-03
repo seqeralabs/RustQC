@@ -6,7 +6,7 @@ Thanks for your interest in contributing to RustQC! This document covers how to 
 
 ### Prerequisites
 
-You need a working Rust toolchain (stable); nothing else. BAM/SAM/CRAM I/O is handled by the pure-Rust [noodles](https://crates.io/crates/noodles) crate, and plot fonts are bundled, so no htslib, cmake, C++ compiler or fontconfig is required.
+You need a working Rust toolchain (stable); nothing else. BAM/SAM/CRAM I/O is handled by the pure-Rust [noodles](https://crates.io/crates/noodles) crate, and plot fonts are bundled, so no htslib, cmake, C++ compiler or fontconfig is required. The bigWig writer (`bigtools`, behind the default `bigwig` cargo feature) compiles libdeflate with the C compiler that Rust already links with; `cargo build --no-default-features` compiles no C code. Run the tests with and without that feature (`cargo test --release` and `cargo test --release --no-default-features`).
 
 ### Building
 
@@ -82,8 +82,8 @@ src/
     preseq.rs                    preseq lc_extrap library complexity extrapolation
     bigwig/
       mod.rs                     Re-exports accumulator and output
-      accumulator.rs             bedtools genomecov coverage accumulation
-      output.rs                  bedClip semantics + bigWig writing
+      accumulator.rs             bedtools genomecov streaming coverage accumulation
+      output.rs                  bigWig writing via bigtools (`bigwig` feature)
     rng.rs                       MT19937 + libstdc++ binomial port for preseq bootstrap
     qualimap/
       mod.rs                     Re-exports accumulator, coverage, index, output, plots, report

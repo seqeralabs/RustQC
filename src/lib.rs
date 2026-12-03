@@ -14,7 +14,9 @@
 //! ```
 //!
 //! The library uses [noodles](https://crates.io/crates/noodles) for BAM/SAM/CRAM I/O
-//! (pure Rust, no htslib dependency). It has no C or C++ build dependencies.
+//! (pure Rust, no htslib dependency). The default `bigwig` feature pulls in
+//! `bigtools`, which compiles libdeflate (C); with `default-features = false`
+//! the library has no C or C++ build dependencies.
 //!
 //! # Modules
 //!

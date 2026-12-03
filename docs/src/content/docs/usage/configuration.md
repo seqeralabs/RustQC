@@ -164,6 +164,14 @@ Run `rustqc rna --help` to see the associated environment variable for each flag
 | `RUSTQC_PRESEQ_STEP_SIZE` | `--preseq-step-size` |
 | `RUSTQC_PRESEQ_N_BOOTSTRAPS` | `--preseq-n-bootstraps` |
 | `RUSTQC_PRESEQ_SEG_LEN` | `--preseq-seg-len` |
+| `RUSTQC_SKIP_BIGWIG` | `--skip-bigwig` |
+| `RUSTQC_BIGWIG_TRACKS` | `--bigwig-tracks` |
+| `RUSTQC_BIGWIG_SPLIT` | `--bigwig-split` |
+| `RUSTQC_BIGWIG_DU` | `--bigwig-du` |
+| `RUSTQC_BIGWIG_SCALE` | `--bigwig-scale` |
+| `RUSTQC_BIGWIG_BGA` | `--bigwig-bga` |
+| `RUSTQC_BIGWIG_READ_END` | `--bigwig-read-end` |
+| `RUSTQC_BIGWIG_FRAGMENT_SIZE` | `--bigwig-fragment-size` |
 
 ## Full example
 
@@ -244,9 +252,16 @@ rna:
   qualimap:
     enabled: true
 
-  # bigWig genome coverage tracks (nf-core/rnaseq compatible)
+  # bigWig genome coverage tracks (bedtools genomecov, nf-core/rnaseq compatible)
   bigwig:
     enabled: true
+    # tracks: [combined, forward, reverse] # Default: combined, plus forward/reverse if stranded
+    split: true # -split
+    du: true # -du
+    scale: 1.0 # -scale
+    bga: false # -bga
+    # read_end: 5p # -5 (5p) or -3 (3p)
+    # fragment_size: 200 # -fs
 
   # Library complexity (preseq lc_extrap)
   preseq:
@@ -601,26 +616,40 @@ output files parseable by MultiQC.
 ```yaml
 rna:
   bigwig:
-    enabled: true # Set to false to skip bigWig coverage track generation
+    enabled: true # Set to false to skip bigWig coverage tracks
+    tracks: [combined, forward, reverse] # Default: combined, plus forward/reverse if stranded
+    split: true # bedtools genomecov -split
+    du: true # -du (strand tracks only)
+    scale: 1.0 # -scale
+    bga: false # -bga: write zero-coverage spans
+    read_end: 5p # -5 (5p) or -3 (3p); unset by default
+    fragment_size: 200 # -fs; unset by default
 ```
 
-Generates nf-core/rnaseq-compatible genome-wide bigWig coverage tracks in the
-`bigwig/` subdirectory. No GTF annotation is used for coverage calculation, but
-`--gtf` is still required by the `rustqc rna` command.
+Writes genome-wide bigWig coverage tracks to the `bigwig/` subdirectory, the
+same as `bedtools genomecov` followed by `bedClip` and `bedGraphToBigWig`. The
+defaults give the files that nf-core/rnaseq publishes:
 
-Produces:
+- `{sample}.bigWig`: all reads (`-split -bg`)
+- `{sample}.forward.bigWig` and `{sample}.reverse.bigWig`, for stranded
+  libraries only: `-split -du -strand +/- -bg`, with the `+`/`-` filters
+  swapped for reverse-stranded libraries
 
-- `{sample}.bigWig` — combined strand-agnostic track (`bedtools genomecov -split -bg`)
-- `{sample}.forward.bigWig` and `{sample}.reverse.bigWig` — per-strand tracks
-  for stranded libraries (`-split -du -strand +/-`), with strand labels matching
-  nf-core/rnaseq conventions
+| Key | Default | bedtools | Description |
+|-----|---------|----------|-------------|
+| `enabled` | `true` | | Write the tracks. CLI: `--skip-bigwig` |
+| `tracks` | see description | `-strand` | List of `combined`, `forward`, `reverse`. Unset: `combined`, plus `forward` and `reverse` for stranded libraries. CLI: `--bigwig-tracks` |
+| `split` | `true` | `-split` | Split reads at `N` CIGAR operations. CLI: `--bigwig-split[=BOOL]` |
+| `du` | `true` | `-du` | Use the opposite strand for read 2 of a pair with a mapped mate, for the strand tracks. CLI: `--bigwig-du[=BOOL]` |
+| `scale` | `1.0` | `-scale` | Multiply each depth by this factor. CLI: `--bigwig-scale` |
+| `bga` | `false` | `-bga` | Also write zero-coverage spans (as `0`, not as gaps). CLI: `--bigwig-bga[=BOOL]` |
+| `read_end` | unset | `-5` / `-3` | Count only the 5' (`5p`) or 3' (`3p`) base of each read. CLI: `--bigwig-read-end` |
+| `fragment_size` | unset | `-fs` | Extend each read to this length from its 5' end. CLI: `--bigwig-fragment-size` |
 
-Set `--stranded forward` or `--stranded reverse` (or configure `stranded:` in
-YAML) to enable per-strand tracks. Unstranded libraries receive only the
-combined track.
-
-See [bigWig Coverage Tracks](../rna/bigwig/) for full details on parameters,
-validation, and nf-core integration.
+No GTF annotation is used for the coverage, but `--gtf` is still required by
+`rustqc rna`. See [bigWig Coverage Tracks](../rna/bigwig/) for the exact
+bedtools command for each file, the read filters, and how to reproduce the
+nf-core/rnaseq files.
 
 ## preseq
 

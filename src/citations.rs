@@ -65,9 +65,9 @@ const QUALIMAP: Citation = Citation {
 };
 
 const BIGWIG: Citation = Citation {
-    heading: "bedtools genomecov (v2.31.1) + UCSC utilities",
-    description: "RustQC produces nf-core/rnaseq-compatible bigWig coverage tracks (bedtools genomecov, bedClip, bedGraphToBigWig).",
-    reference: "Quinlan AR, Hall IM. BEDTools: a flexible suite of utilities for comparing genomic features. *Bioinformatics*. 2010;26(6):841-842. Kent WJ, et al. The human genome browser at UCSC. *Genome Res*. 2002;12(6):996-1006.",
+    heading: "bedtools genomecov (v2.31.1) + UCSC bedClip / bedGraphToBigWig",
+    description: "RustQC writes bigWig coverage tracks matching bedtools genomecov, bedClip and bedGraphToBigWig.",
+    reference: "Quinlan AR, Hall IM. BEDTools: a flexible suite of utilities for comparing genomic features. *Bioinformatics*. 2010;26(6):841-842. Kent WJ, Zweig AS, Barber G, Hinrichs AS, Karolchik D. BigWig and BigBed: enabling browsing of large distributed datasets. *Bioinformatics*. 2010;26(17):2204-2207.",
     url: "https://github.com/arq5x/bedtools2",
     doi: "10.1093/bioinformatics/btq033",
 };

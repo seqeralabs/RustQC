@@ -100,10 +100,10 @@ Qualimap rnaseq report.
 
 ## bigWig coverage tracks
 
-RustQC produces nf-core/rnaseq-compatible genome-wide bigWig coverage tracks,
-matching the parameters used by [bedtools](https://github.com/arq5x/bedtools2)
-`genomecov` and UCSC `bedClip` / `bedGraphToBigWig`. See the
-[bigWig](../rna/bigwig/) page for output files, strandedness behaviour, and
+RustQC writes genome-wide bigWig coverage tracks that match
+[bedtools](https://github.com/arq5x/bedtools2) `genomecov` followed by UCSC
+`bedClip` and `bedGraphToBigWig`, with nf-core/rnaseq's settings by default.
+See the [bigWig](../rna/bigwig/) page for output files, options, and
 validation details.
 
 > Quinlan AR, Hall IM. BEDTools: a flexible suite of utilities for comparing
@@ -111,8 +111,10 @@ validation details.
 
 - bedtools: [github.com/arq5x/bedtools2](https://github.com/arq5x/bedtools2)
 - Publication: [doi.org/10.1093/bioinformatics/btq033](https://doi.org/10.1093/bioinformatics/btq033)
-- bigWig format (UCSC): Kent WJ, et al. The human genome browser at UCSC.
-  *Genome Research*. 2002;12(6):996-1006.
+- bigWig format (UCSC): Kent WJ, Zweig AS, Barber G, Hinrichs AS, Karolchik D.
+  BigWig and BigBed: enabling browsing of large distributed datasets.
+  *Bioinformatics*. 2010;26(17):2204-2207.
+  [doi.org/10.1093/bioinformatics/btq351](https://doi.org/10.1093/bioinformatics/btq351)
 
 ## Key dependencies
 
@@ -130,8 +132,8 @@ RustQC is built with the following open-source Rust libraries:
 | [flate2](https://github.com/rust-lang/flate2-rs) | Gzip decompression for annotation files |
 | [serde](https://github.com/serde-rs/serde) | YAML configuration deserialization |
 | [indexmap](https://github.com/indexmap-rs/indexmap) | Insertion-order-preserving maps |
-| [bigtools](https://github.com/jackh726/bigtools) | bigWig and BigBed file I/O |
-| [tokio](https://github.com/tokio-rs/tokio) | Async runtime (bigWig writing) |
+| [bigtools](https://github.com/jackh726/bigtools) | bigWig writing (optional `bigwig` feature) |
+| [tokio](https://github.com/tokio-rs/tokio) | Async runtime for bigtools (optional `bigwig` feature) |
 | [env_logger](https://github.com/rust-cli/env_logger) | Logging output |
 
 ## RustQC

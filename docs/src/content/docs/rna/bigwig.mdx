@@ -1,149 +1,227 @@
 ---
 title: bigWig Coverage Tracks
-description: Genome-wide bigWig coverage tracks compatible with nf-core/rnaseq, generated in the RustQC streaming pass.
+description: Genome-wide bigWig coverage tracks matching bedtools genomecov and nf-core/rnaseq, generated in the RustQC streaming pass.
 ---
 
 import { Aside, FileTree } from "@astrojs/starlight/components";
 
-<Aside type="note" title="About nf-core/rnaseq bigWig">
-The [nf-core/rnaseq](https://nf-co.re/rnaseq) pipeline generates genome-wide
-coverage tracks with `bedtools genomecov`, UCSC `bedClip`, and
-`bedGraphToBigWig`. RustQC produces equivalent coverage in the same BAM
-streaming pass — no separate bedGraph round-trips.
+<Aside type="note" title="About bedtools genomecov">
+[nf-core/rnaseq](https://nf-co.re/rnaseq) makes its genome-wide coverage
+tracks with `bedtools genomecov`, UCSC `bedClip` and UCSC `bedGraphToBigWig`.
+RustQC computes the same coverage in its single pass over the BAM and writes
+the bigWig files directly, with no bedGraph round-trip.
 
-[nf-core/rnaseq bigWig docs](https://nf-co.re/rnaseq/latest/docs/output/#bigwig-files) | [bedtools genomecov](https://bedtools.readthedocs.io/en/latest/content/tools/genomecov.html)
+[bedtools genomecov docs](https://bedtools.readthedocs.io/en/latest/content/tools/genomecov.html) | [nf-core/rnaseq bigWig output](https://nf-co.re/rnaseq/latest/docs/output/#bigwig-files)
 </Aside>
 
-RustQC generates **bigWig** genome coverage tracks during the `rustqc rna`
-single-pass BAM scan. The implementation replicates the parameters used by
-[nf-core/rnaseq](https://nf-co.re/rnaseq) for its `bigwig/` output directory.
+RustQC writes **bigWig** genome coverage tracks during the `rustqc rna` pass.
+Coverage follows `bedtools genomecov` v2.31.1, and the default output set is
+the three files that nf-core/rnaseq publishes in its `bigwig/` directory.
 
 ## What it replaces
 
-In nf-core/rnaseq, each sample typically runs three sequential steps per strand:
+For each sample, nf-core/rnaseq runs up to three of these chains, one per
+track:
 
-1. `bedtools genomecov` on the final genome BAM → sorted bedGraph
-2. `bedClip` with chromosome sizes → clipped bedGraph
-3. `bedGraphToBigWig` → `.bigWig` file
+1. `bedtools genomecov` on the genome BAM, then `sort` → bedGraph
+2. `bedClip` with the chromosome sizes → clipped bedGraph
+3. `bedGraphToBigWig` → `.bigWig`
 
-RustQC collapses this into the existing BAM read loop. Coverage is accumulated
-with the same `bedtools genomecov` logic (`-split`, optional `-du` and
-`-strand`), clipped to chromosome boundaries (UCSC `bedClip` semantics), and
-written as bigWig via the [`bigtools`](https://github.com/jackh726/bigtools)
-crate.
-
-<Aside type="tip" title="No extra BAM pass">
-bigWig tracks are generated during the same streaming pass as dupRadar,
-featureCounts, RSeQC, Qualimap, preseq, and samtools outputs.
-</Aside>
+RustQC accumulates the coverage in the read loop that the other tools already
+use, clips it to the chromosome ends (what `bedClip` does), and writes the
+bigWig with the [`bigtools`](https://github.com/jackh726/bigtools) crate.
 
 ## Output files
 
-All bigWig files are written to a `bigwig/` subdirectory under the output
-directory. Use `--flat-output` to write files directly to the top-level output
-directory instead.
+The files go in a `bigwig/` subdirectory of the output directory, or directly
+in the output directory with `--flat-output`. The names match nf-core/rnaseq.
 
 <FileTree>
 - bigwig/
-  - sample.bigWig Combined strand-agnostic coverage (all libraries)
-  - sample.forward.bigWig Forward-genome-strand coverage (stranded libraries only)
-  - sample.reverse.bigWig Reverse-genome-strand coverage (stranded libraries only)
+  - sample.bigWig All reads (every library)
+  - sample.forward.bigWig Reads from forward-strand transcripts (stranded libraries)
+  - sample.reverse.bigWig Reads from reverse-strand transcripts (stranded libraries)
 </FileTree>
 
-File naming matches nf-core/rnaseq: `{sample_id}.bigWig`,
-`{sample_id}.forward.bigWig`, and `{sample_id}.reverse.bigWig`.
+`forward` and `reverse` refer to the strand of the transcript, so their
+`-strand` filter depends on the library. For a reverse-stranded library (for
+example dUTP), read 1 lies on the opposite strand to the transcript, and the
+labels swap, as nf-core/rnaseq does:
 
-### Combined track (all libraries)
+| Library (`--stranded`) | `sample.forward.bigWig` | `sample.reverse.bigWig` |
+| ---------------------- | ----------------------- | ----------------------- |
+| `forward`              | `-du -strand +`         | `-du -strand -`         |
+| `reverse`              | `-du -strand -`         | `-du -strand +`         |
+| `unstranded`           | not written by default  | not written by default  |
 
-**File:** `<sample>.bigWig`
+You can ask for the strand tracks of an unstranded library with
+`--bigwig-tracks`. Then `forward` is the `+` genome strand and `reverse` is the
+`-` genome strand.
 
-Equivalent to nf-core `BEDTOOLS_GENOMECOV_COMBINED`:
+### Equivalent commands (defaults)
+
+With the default settings, each file is equal to the output of these commands.
+`chrom.sizes` holds the reference names and lengths from the BAM header.
+
+**`sample.bigWig`** (every library):
 
 ```bash
-bedtools genomecov -ibam sample.bam -split -bg
+bedtools genomecov -ibam sample.bam -split -bg | LC_ALL=C sort -k1,1 -k2,2n > sample.bedGraph
+bedClip sample.bedGraph chrom.sizes sample.clip.bedGraph
+bedGraphToBigWig sample.clip.bedGraph chrom.sizes sample.bigWig
 ```
 
-### Per-strand tracks (stranded libraries only)
+**`sample.forward.bigWig`** (stranded libraries; use `-strand -` for a
+reverse-stranded library):
 
-When `--stranded forward` or `--stranded reverse` is set (or configured in
-YAML), RustQC also writes forward- and reverse-genome-strand tracks using
-`-split -du -strand +/-` with strand labels swapped for reverse libraries, matching
-nf-core/rnaseq `bigwig.config`.
+```bash
+bedtools genomecov -ibam sample.bam -split -du -strand + -bg | LC_ALL=C sort -k1,1 -k2,2n > sample.forward.bedGraph
+bedClip sample.forward.bedGraph chrom.sizes sample.clip.forward.bedGraph
+bedGraphToBigWig sample.clip.forward.bedGraph chrom.sizes sample.forward.bigWig
+```
 
-| Library type | Forward track file | bedtools strand filter |
-| ------------ | ------------------ | ---------------------- |
-| `forward`    | `.forward.bigWig`  | `-strand +`            |
-| `forward`    | `.reverse.bigWig`  | `-strand -`            |
-| `reverse`    | `.forward.bigWig`  | `-strand -`            |
-| `reverse`    | `.reverse.bigWig`  | `-strand +`            |
+**`sample.reverse.bigWig`** (stranded libraries; use `-strand +` for a
+reverse-stranded library):
 
-For **unstranded** libraries, only the combined `{sample}.bigWig` is produced.
-Per-strand tracks are omitted because strand-specific filtering is not
-meaningful without a known library protocol.
+```bash
+bedtools genomecov -ibam sample.bam -split -du -strand - -bg | LC_ALL=C sort -k1,1 -k2,2n > sample.reverse.bedGraph
+bedClip sample.reverse.bedGraph chrom.sizes sample.clip.reverse.bedGraph
+bedGraphToBigWig sample.clip.reverse.bedGraph chrom.sizes sample.reverse.bigWig
+```
 
-<Aside type="caution" title="Empty per-strand tracks">
-If a per-strand track has no coverage intervals (for example, the reverse track
-when all reads align to the forward strand), RustQC skips writing that file
-rather than emitting an empty bigWig stub.
-</Aside>
+## Options
 
-## Parameters
+Every option is available in the [YAML config](../usage/configuration/#bigwig)
+under `rna.bigwig`, as a CLI flag, and as an environment variable. CLI flags
+take precedence over the config file. The options apply to all tracks of a run.
 
-RustQC matches nf-core/rnaseq defaults:
+| YAML key        | CLI flag / env var                                       | Default     | `bedtools genomecov` |
+| --------------- | -------------------------------------------------------- | ----------- | -------------------- |
+| `enabled`       | `--skip-bigwig` / `RUSTQC_SKIP_BIGWIG`                   | `true`      | (whole step)         |
+| `tracks`        | `--bigwig-tracks` / `RUSTQC_BIGWIG_TRACKS`               | see below   | `-strand +/-`        |
+| `split`         | `--bigwig-split[=BOOL]` / `RUSTQC_BIGWIG_SPLIT`          | `true`      | `-split`             |
+| `du`            | `--bigwig-du[=BOOL]` / `RUSTQC_BIGWIG_DU`                | `true`      | `-du`                |
+| `scale`         | `--bigwig-scale` / `RUSTQC_BIGWIG_SCALE`                 | `1.0`       | `-scale`             |
+| `bga`           | `--bigwig-bga[=BOOL]` / `RUSTQC_BIGWIG_BGA`              | `false`     | `-bga` (else `-bg`)  |
+| `read_end`      | `--bigwig-read-end` / `RUSTQC_BIGWIG_READ_END`           | unset       | `-5` (`5p`), `-3` (`3p`) |
+| `fragment_size` | `--bigwig-fragment-size` / `RUSTQC_BIGWIG_FRAGMENT_SIZE` | unset       | `-fs`                |
 
-| Parameter | nf-core/rnaseq | RustQC |
-| --------- | -------------- | ------ |
-| Normalization | None (`scale=1`) | None |
-| Splicing | `-split` | `-split` (CIGAR N/D block splitting) |
-| PE deduplication | `-du` on per-strand tracks only | `-du` on per-strand tracks only |
-| MAPQ filter | None (all mapped reads) | None (all mapped reads) |
-| Clipping | `bedClip` with chrom sizes | Equivalent clipping before write |
+- `tracks` is a list of `combined`, `forward` and `reverse`
+  (`--bigwig-tracks combined,forward`). If it is not set, RustQC writes
+  `combined`, plus `forward` and `reverse` for stranded libraries.
+- The boolean flags accept `--bigwig-bga` (true) or `--bigwig-bga=false`.
+- With `bga`, the bigWig stores zero-coverage spans as `0`. Without it, those
+  spans are gaps, which bigWig readers report as "no data", not `0`.
 
-Input must be a **coordinate-sorted** BAM (or SAM/CRAM). No GTF annotation is
-used for coverage calculation itself, but `--gtf` is still required by the
-`rustqc rna` command.
+### Equivalent commands (any settings)
+
+For any settings, a track is equal to this command, followed by the same
+`sort`, `bedClip` and `bedGraphToBigWig` steps as above:
+
+```bash
+bedtools genomecov -ibam sample.bam [-split] [-du -strand +|-] [-scale S] [-5|-3] [-fs N] -bg|-bga
+```
+
+| Setting                         | Add to the command                                           |
+| ------------------------------- | ------------------------------------------------------------ |
+| `split: true`                   | `-split`, but only if `read_end` and `fragment_size` are unset |
+| `forward` / `reverse` track     | `-strand` as in the table above, and `-du` if `du: true`     |
+| `scale` other than 1            | `-scale S`                                                   |
+| `bga: true`                     | `-bga` instead of `-bg`                                      |
+| `read_end: 5p` / `3p`           | `-5` / `-3`                                                  |
+| `fragment_size: N`              | `-fs N`                                                      |
+
+Some combinations follow bedtools rules:
+
+- `fragment_size` has priority over `read_end`, and both have priority over
+  `split`. bedtools does the same with `-fs`, and it does not accept `-split`
+  together with `-5` or `-3`.
+- `-du` only changes the strand that `-strand` uses. It has no effect on the
+  combined track, so nf-core/rnaseq omits it there.
+- `-5`, `-3` and `-fs` use the strand of the read itself, not the `-du` strand.
+
+## Which reads are counted
+
+The tracks use bedtools' rules, which differ from the other RustQC tools:
+
+- Only unmapped reads are excluded. Duplicates, secondary and supplementary
+  alignments, QC-failed reads and reads of any MAPQ all add coverage.
+- A `D` (deletion) in the CIGAR always splits a read into blocks. An `N`
+  (intron) splits it only with `split`. Insertions and clips add nothing.
+- Each mate of a pair adds its own coverage, so overlapping mates count twice.
+- Coverage past the end of a chromosome is clipped, as `bedClip` does.
+
+## Replacing bedtools in nf-core/rnaseq
+
+nf-core/rnaseq publishes `{sample}.bigWig` for every sample, and also
+`{sample}.forward.bigWig` and `{sample}.reverse.bigWig` for stranded samples.
+RustQC writes the same three files with its defaults. Give the library
+strandedness and run it on the same BAM that nf-core/rnaseq gives to
+`bedtools genomecov` (the coordinate-sorted, duplicate-marked genome BAM):
+
+```bash
+rustqc rna sample.markdup.sorted.bam --gtf genes.gtf --stranded reverse -o results/
+```
+
+Use `--stranded forward`, `reverse` or `unstranded` to match the sample's
+`strandedness`. The tracks are in `results/bigwig/`. The other bigWig options
+must keep their defaults (`split: true`, `du: true`, `scale: 1.0`,
+`bga: false`, no `read_end` or `fragment_size`). To make only the bigWig
+files, turn the other tools off in the config file.
+
+## Requirements and limits
+
+- The input must be coordinate-sorted. If RustQC finds a read out of order, it
+  writes no bigWig for that file and shows a warning. The other outputs are
+  not affected.
+- If a track has no coverage (for example the reverse track of a library with
+  reads on one strand only), RustQC does not write that file and shows a
+  warning. A bigWig cannot hold an empty track.
+- Memory: the live state for each track is only the coverage of reads that
+  overlap the current position. The finished coverage is kept as 8 bytes for
+  each change in depth until the end of the pass.
+- Not available: `-pc` (paired fragment coverage), `-ignoreD`, `-max`, the
+  `-d`/`-dz` per-base and histogram outputs, and `-trackline`.
+  `-pc` needs the end of read 1 and the start of its mate, which can be far
+  apart, so it does not fit the single streaming pass.
+
+## Build without bigWig support
+
+bigWig writing uses the `bigwig` cargo feature, which is on by default. It
+adds `bigtools` and `tokio`, and `bigtools` compiles the C library libdeflate
+with the C compiler that Rust links with. To build without it:
+
+```bash
+cargo build --release --no-default-features
+```
+
+That build compiles no C code. It runs all the other tools, and shows a
+warning that no bigWig tracks are written (`--skip-bigwig` hides it).
 
 ## Validation
 
-Coverage intervals match [bedtools](https://github.com/arq5x/bedtools2)
-`genomecov` v2.31.1 with UCSC `bedClip` semantics. Integration tests decode
-both RustQC and reference bigWig files with UCSC `bigWigToBedGraph` and compare
-all bedGraph intervals exactly.
-
-The **binary `.bigWig` files are not bit-identical** to UCSC `bedGraphToBigWig`
-output because RustQC encodes them with `bigtools` rather than the UCSC
-utility. Decoded coverage values and interval boundaries are identical; only
-the on-disk compression and index structure differ.
-
-## Configuration
-
-bigWig generation is enabled by default. Disable with:
-
-```yaml
-rna:
-  bigwig:
-    enabled: false
-```
-
-See the [Configuration](../usage/configuration/#bigwig) page for details.
-
-## nf-core/rnaseq integration
-
-To use RustQC bigWig output in place of the nf-core/rnaseq bigWig subworkflow,
-run `rustqc rna` on the final genome BAM and publish the `bigwig/` directory
-to `{outdir}/{aligner}/bigwig/` (the path nf-core uses for MultiQC and
-downstream consumers).
-
-Set `--stranded` to match the library protocol so per-strand tracks are
-generated with the correct nf-core naming and strand filters.
+- The combined track is compared with real `bedtools genomecov -split -bg`
+  v2.31.1 output for the test BAM (`tests/expected/bigwig/test.bedGraph`). The
+  test reads the written bigWig back with `bigtools`, so it checks the file
+  format as well as the intervals. It runs on the single-threaded and the
+  parallel code path. The `bga` and `scale` tests use the same reference.
+- A synthetic BAM checks the strand tracks for forward and reverse libraries,
+  and every other option, against the bedtools source. It has reads 1 and 2 on
+  both strands with mapped and unmapped mates, `N` and `D` CIGARs, a read past
+  the chromosome end, and secondary, duplicate, QC-failed and supplementary
+  records.
+- The `.bigWig` files are not byte-identical to `bedGraphToBigWig` output,
+  because `bigtools` encodes them. The values and interval boundaries are
+  identical.
 
 ## References
 
 - **bedtools:** Quinlan AR, Hall IM. BEDTools: a flexible suite of utilities
   for comparing genomic features. *Bioinformatics*. 2010;26(6):841-842.
   [bedtools on GitHub](https://github.com/arq5x/bedtools2)
-- **bigWig format:** Kent WJ, et al. The human genome browser at UCSC.
-  *Genome Research*. 2002;12(6):996-1006.
-- **bigtools:** Ramírez JM, et al. Bigtools: a high-performance BigWig and
-  BigBed library in Rust. *Bioinformatics*. 2024.
+- **bigWig format:** Kent WJ, Zweig AS, Barber G, Hinrichs AS, Karolchik D.
+  BigWig and BigBed: enabling browsing of large distributed datasets.
+  *Bioinformatics*. 2010;26(17):2204-2207.
+- **bigtools:** Huey JD, Abdennur N. Bigtools: a high-performance BigWig and
+  BigBed library in Rust. *Bioinformatics*. 2024;40(6):btae350.
   [bigtools on GitHub](https://github.com/jackh726/bigtools)

@@ -53,12 +53,12 @@ It currently includes:
 | split_bam           | [RSeQC](https://rseqc.sourceforge.net/#split-bam-py) `split_bam.py`                     | BED-region (e.g. rRNA) read classification, needs `--split-bam-bed`   |
 | preseq              | [preseq](http://smithlabresearch.org/software/preseq/) `lc_extrap`                      | Library complexity extrapolation                                      |
 | Qualimap rnaseq     | [Qualimap](http://qualimap.conesalab.org/) `rnaseq`                                     | Gene body coverage, read origin, strand specificity                   |
-| bigWig              | [nf-core/rnaseq](https://nf-co.re/rnaseq) `bedtools genomecov` + UCSC utilities         | Genome-wide coverage tracks (combined and per-strand)                 |
+| bigWig              | [bedtools](https://github.com/arq5x/bedtools2) `genomecov` + UCSC `bedGraphToBigWig`     | Genome coverage tracks; by default the nf-core/rnaseq set             |
 | flagstat            | [samtools](http://www.htslib.org/) `flagstat`                                           | Alignment flag summary                                                |
 | idxstats            | [samtools](http://www.htslib.org/) `idxstats`                                           | Per-chromosome read counts                                            |
 | stats               | [samtools](http://www.htslib.org/) `stats`                                              | Full samtools stats output including all histogram sections           |
 
-Most outputs are format- and numerically identical to the upstream tools, and compatible with [MultiQC](https://multiqc.info/) for reporting. bigWig coverage intervals match [bedtools](https://github.com/arq5x/bedtools2) `genomecov` exactly; binary `.bigWig` files use a different encoder but decode to the same coverage (see [bigWig docs](https://seqeralabs.github.io/RustQC/rna/bigwig/)).
+Most outputs are format- and numerically identical to the upstream tools, and compatible with [MultiQC](https://multiqc.info/) for reporting. bigWig coverage matches [bedtools](https://github.com/arq5x/bedtools2) `genomecov` exactly; the `.bigWig` files use a different encoder from UCSC `bedGraphToBigWig` but hold the same values (see [bigWig docs](https://seqeralabs.github.io/RustQC/rna/bigwig/)).
 
 ## Quick start
 

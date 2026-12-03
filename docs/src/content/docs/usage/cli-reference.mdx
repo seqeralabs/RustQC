@@ -13,11 +13,11 @@ one pass over the BAM file.
 ## `rna`
 
 RNA-seq quality control: duplicate rate analysis (dupRadar equivalent),
-featureCounts-compatible read counting with biotype summaries, 8
+featureCounts-compatible read counting with biotype summaries, the
 RSeQC-equivalent tools (bam_stat, infer_experiment, read_duplication,
 read_distribution, junction_annotation, junction_saturation, inner_distance,
-TIN), Qualimap RNA-seq QC, bigWig genome coverage tracks, preseq library complexity, and samtools-compatible
-outputs.
+TIN, split_bam), Qualimap RNA-seq QC, bigWig genome coverage tracks, preseq
+library complexity, and samtools-compatible outputs.
 
 ### Synopsis
 
@@ -54,7 +54,7 @@ Path to a GTF gene annotation file (plain or gzip-compressed). **Required.**
 The GTF must contain `exon` features with a `gene_id` attribute.
 Transcript-level structure (exon blocks, CDS features) is extracted automatically
 and used by all analyses: dupRadar, featureCounts, the RSeQC tools (including TIN),
-Qualimap, bigWig coverage tracks, preseq, and samtools.
+Qualimap, preseq, and samtools.
 
 Gzip compression is detected automatically by inspecting the file header (magic
 bytes), so the `.gz` extension is not required.
@@ -79,9 +79,9 @@ Library strandedness for strand-aware read counting:
 
 **Default:** `unstranded`
 
-For **bigWig coverage tracks**, stranded libraries also produce
-`{sample}.forward.bigWig` and `{sample}.reverse.bigWig` with nf-core/rnaseq-
-compatible strand filters. Unstranded libraries receive only `{sample}.bigWig`.
+For **bigWig coverage tracks**, stranded libraries also get
+`{sample}.forward.bigWig` and `{sample}.reverse.bigWig`, with the
+nf-core/rnaseq strand filters. Unstranded libraries get only `{sample}.bigWig`.
 See [bigWig](../rna/bigwig/) for details.
 
 <Aside type="tip">
@@ -294,6 +294,26 @@ Preseq runs by default and can be skipped entirely with `--skip-preseq`.
 | `--preseq-n-bootstraps <N>` | `100`       | Number of bootstrap replicates for confidence intervals |
 | `--preseq-seed <N>`         | `408`       | Random seed for bootstrap reproducibility               |
 | `--preseq-seg-len <N>`      | `100000000` | Maximum merged PE fragment length in bp                 |
+
+### bigWig options
+
+These flags set the [bigWig coverage tracks](../rna/bigwig/). Each one maps to
+a `bedtools genomecov` option. The defaults give the nf-core/rnaseq files.
+
+| Option                         | Default   | bedtools        | Description                                                         |
+| ------------------------------ | --------- | --------------- | ------------------------------------------------------------------- |
+| `--skip-bigwig`                | `false`   |                 | Do not write bigWig tracks                                          |
+| `--bigwig-tracks <TRACKS>`     | see below | `-strand`       | Comma-separated list of `combined`, `forward`, `reverse`            |
+| `--bigwig-split[=BOOL]`        | `true`    | `-split`        | Split reads at `N` CIGAR operations                                 |
+| `--bigwig-du[=BOOL]`           | `true`    | `-du`           | Use the opposite strand for read 2 (mate mapped) in strand tracks   |
+| `--bigwig-scale <FLOAT>`       | `1`       | `-scale`        | Multiply each depth by this factor                                  |
+| `--bigwig-bga[=BOOL]`          | `false`   | `-bga`          | Also write zero-coverage spans                                      |
+| `--bigwig-read-end <5p\|3p>`   | none      | `-5` / `-3`     | Count only the 5' or 3' base of each read                           |
+| `--bigwig-fragment-size <N>`   | none      | `-fs`           | Extend each read to `N` bp from its 5' end                          |
+
+If `--bigwig-tracks` is not given, RustQC writes `combined`, plus `forward` and
+`reverse` for stranded libraries. A boolean flag without a value means `true`;
+use `--bigwig-split=false` to turn one off.
 
 ---
 
