@@ -1,14 +1,16 @@
 # RustQC Changelog
 
-## Unreleased
+## [Unreleased]
 
 ### Features
 
 - Add bigWig genome coverage tracks in the existing BAM streaming pass, matching nf-core/rnaseq `bedtools genomecov` + UCSC `bedClip` + `bedGraphToBigWig` output ([#112](https://github.com/seqeralabs/RustQC/issues/112))
 
-### Documentation
+### Other changes
 
-- Document bigWig coverage tracks on the docs site, README, AGENTS.md, and related markdown files
+- Migrate BAM/SAM/CRAM I/O from rust-htslib to pure-Rust [noodles](https://crates.io/crates/noodles) (#113)
+- Simplify build requirements: no cmake or htslib system libraries needed
+- Bump MSRV to Rust 1.89 (required by noodles 0.111)
 
 ## [Version 0.2.1](https://github.com/seqeralabs/RustQC/releases/tag/v0.2.1) - 2026-04-09
 

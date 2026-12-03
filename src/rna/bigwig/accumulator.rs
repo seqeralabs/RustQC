@@ -23,9 +23,8 @@
 
 use std::collections::BTreeMap;
 
-use rust_htslib::bam;
-use rust_htslib::bam::record::Cigar;
-
+use crate::rna::bam;
+use crate::rna::bam::record::Cigar;
 use crate::rna::bam_flags::BAM_FREAD2;
 use crate::Strandedness;
 

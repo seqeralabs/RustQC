@@ -6,25 +6,7 @@ Thanks for your interest in contributing to RustQC! This document covers how to 
 
 ### Prerequisites
 
-You need a working Rust toolchain (stable) and the following system libraries for building `rust-htslib`:
-
-- cmake, clang
-- zlib, libbz2, liblzma
-- libcurl, libssl
-- libfontconfig (for plot rendering)
-
-On Ubuntu/Debian:
-
-```bash
-sudo apt-get install cmake clang zlib1g-dev libbz2-dev liblzma-dev \
-  libcurl4-openssl-dev libssl-dev libfontconfig1-dev
-```
-
-On macOS (with Homebrew):
-
-```bash
-brew install cmake xz
-```
+You need a working Rust toolchain (stable); nothing else. BAM/SAM/CRAM I/O is handled by the pure-Rust [noodles](https://crates.io/crates/noodles) crate, and plot fonts are bundled, so no htslib, cmake, C++ compiler or fontconfig is required.
 
 ### Building
 
@@ -85,10 +67,9 @@ src/
   io.rs                          Shared I/O utilities (gzip-transparent file reading)
   gtf.rs                         GTF annotation file parser
   rna/
-    mod.rs                       Re-exports all submodules (bam_flags, cpp_rng, dupradar,
-                                   featurecounts, preseq, qualimap, bigwig, rseqc)
+    mod.rs                       Re-exports all submodules (bam_flags, bigwig, dupradar,
+                                   featurecounts, preseq, qualimap, rng, rseqc)
     bam_flags.rs                 BAM flag constants
-    cpp_rng.rs                   C++ RNG FFI shim for preseq bootstrap reproducibility
     dupradar/
       mod.rs                     Re-exports counting, dupmatrix, fitting, plots
       counting.rs                BAM read counting engine (4-mode counting)
@@ -103,6 +84,7 @@ src/
       mod.rs                     Re-exports accumulator and output
       accumulator.rs             bedtools genomecov coverage accumulation
       output.rs                  bedClip semantics + bigWig writing
+    rng.rs                       MT19937 + libstdc++ binomial port for preseq bootstrap
     qualimap/
       mod.rs                     Re-exports accumulator, coverage, index, output, plots, report
       accumulator.rs             Gene body coverage accumulator
@@ -188,7 +170,10 @@ To prepare a release:
 2. Run `cargo update --package rustqc` to sync `Cargo.lock`.
 3. Add a new section to `CHANGELOG.md` following the existing format.
 4. Commit and push to `main`.
-5. Trigger the **Release** workflow via GitHub Actions.
+5. Once the `:dev` image of that commit is published, run the **Full-size test on Seqera Platform**
+   workflow in [RustQC-benchmarks](https://github.com/seqeralabs/RustQC-benchmarks/actions) and
+   check that it passes (it compares RustQC with the upstream tools on a whole-transcriptome sample).
+6. Trigger the **Release** workflow via GitHub Actions.
 
 ## Reporting issues
 

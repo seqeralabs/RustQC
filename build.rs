@@ -1,9 +1,4 @@
-//! Build script — compiles the C++ RNG shim for preseq compatibility and
-//! embeds git/build metadata as compile-time environment variables.
-//!
-//! The shim wraps `std::mt19937` and `std::binomial_distribution` so that
-//! RustQC's preseq bootstrap uses the exact same random number generation
-//! as upstream preseq compiled on the same platform.
+//! Build script — embeds git/build metadata as compile-time environment variables.
 //!
 //! Embedded variables:
 //! - `GIT_SHORT_HASH` — short commit hash (e.g. `84ec57f`), or `unknown`
@@ -12,16 +7,6 @@
 use std::process::Command;
 
 fn main() {
-    // --- C++ RNG shim ---
-    cc::Build::new()
-        .cpp(true)
-        .file("cpp/rng_shim.cpp")
-        .std("c++17")
-        .warnings(true)
-        .compile("rng_shim");
-
-    println!("cargo:rerun-if-changed=cpp/rng_shim.cpp");
-
     // --- Git short hash ---
     // First check the GIT_SHORT_HASH env var (set via Docker build arg),
     // then fall back to running `git rev-parse` (works in local/CI builds).
