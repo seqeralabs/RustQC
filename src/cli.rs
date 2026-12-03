@@ -12,6 +12,7 @@
 
 use clap::{CommandFactory, Parser, Subcommand};
 
+use rustqc::config::CramDecodeMd;
 use rustqc::Strandedness;
 
 /// Fast quality control tools for sequencing data, written in Rust.
@@ -154,6 +155,24 @@ pub struct RnaArgs {
         help_heading = "General"
     )]
     pub biotype_attribute: Option<String>,
+
+    /// featureCounts: count multi-mapping reads (like featureCounts -M)
+    #[arg(
+        long,
+        default_value_t = false,
+        env = "RUSTQC_COUNT_MULTI_MAPPING",
+        help_heading = "General"
+    )]
+    pub count_multi_mapping: bool,
+
+    /// featureCounts: count reads for every overlapping feature (like -O)
+    #[arg(
+        long,
+        default_value_t = false,
+        env = "RUSTQC_COUNT_MULTI_OVERLAPPING",
+        help_heading = "General"
+    )]
+    pub count_multi_overlapping: bool,
 
     /// Skip duplicate-marking check
     #[arg(
@@ -385,6 +404,34 @@ pub struct RnaArgs {
         help_heading = "Tool parameters"
     )]
     pub preseq_seg_len: Option<i64>,
+
+    /// split_bam: BED12 of regions (e.g. rRNA) to classify reads against
+    #[arg(
+        long = "split-bam-bed",
+        value_name = "BED",
+        env = "RUSTQC_SPLIT_BAM_BED",
+        help_heading = "Tool parameters"
+    )]
+    pub split_bam_bed: Option<String>,
+
+    /// CRAM: regenerate NM/MD tags (auto = only those a tool needs)
+    #[arg(
+        long = "cram-decode-md",
+        value_enum,
+        value_name = "MODE",
+        env = "RUSTQC_CRAM_DECODE_MD",
+        help_heading = "Input / Output"
+    )]
+    pub cram_decode_md: Option<CramDecodeMd>,
+
+    /// split_bam: also write .in/.ex/.junk BAMs (extra pass)
+    #[arg(
+        long,
+        default_value_t = false,
+        env = "RUSTQC_SPLIT_BAM_WRITE_BAMS",
+        help_heading = "Tool parameters"
+    )]
+    pub split_bam_write_bams: bool,
 }
 
 /// Parse command-line arguments and return the Cli struct.
@@ -430,6 +477,11 @@ mod tests {
                 assert_eq!(args.infer_experiment_sample_size, None);
                 assert_eq!(args.min_intron, None);
                 assert_eq!(args.inner_distance_step, None);
+                assert_eq!(args.split_bam_bed, None);
+                assert!(!args.count_multi_mapping);
+                assert!(!args.count_multi_overlapping);
+                assert!(!args.split_bam_write_bams);
+                assert_eq!(args.cram_decode_md, None);
             }
             #[allow(unreachable_patterns)]
             _ => panic!("Expected Rna subcommand"),
@@ -491,6 +543,34 @@ mod tests {
             #[allow(unreachable_patterns)]
             _ => panic!("Expected Rna subcommand"),
         }
+    }
+
+    #[test]
+    fn test_rna_cram_decode_md() {
+        let cli = Cli::parse_from([
+            "rustqc",
+            "rna",
+            "t.bam",
+            "--gtf",
+            "g.gtf",
+            "--cram-decode-md",
+            "always",
+        ]);
+        match cli.command {
+            Commands::Rna(args) => assert_eq!(args.cram_decode_md, Some(CramDecodeMd::Always)),
+            #[allow(unreachable_patterns)]
+            _ => panic!("Expected Rna subcommand"),
+        }
+        assert!(Cli::try_parse_from([
+            "rustqc",
+            "rna",
+            "t.bam",
+            "--gtf",
+            "g.gtf",
+            "--cram-decode-md",
+            "bogus",
+        ])
+        .is_err());
     }
 
     #[test]

@@ -6,24 +6,18 @@ Thanks for your interest in contributing to RustQC! This document covers how to 
 
 ### Prerequisites
 
-You need a working Rust toolchain (stable) and the following system libraries for building `rust-htslib`:
-
-- cmake, clang
-- zlib, libbz2, liblzma
-- libcurl, libssl
-- libfontconfig (for plot rendering)
+You need a working Rust toolchain (stable), a C++ compiler (for the preseq RNG FFI shim), and libfontconfig (for plot rendering). BAM/SAM/CRAM I/O is handled by the pure-Rust [noodles](https://crates.io/crates/noodles) crate — no htslib or cmake required.
 
 On Ubuntu/Debian:
 
 ```bash
-sudo apt-get install cmake clang zlib1g-dev libbz2-dev liblzma-dev \
-  libcurl4-openssl-dev libssl-dev libfontconfig1-dev
+sudo apt-get install g++ libfontconfig1-dev
 ```
 
 On macOS (with Homebrew):
 
 ```bash
-brew install cmake xz
+brew install fontconfig
 ```
 
 ### Building
@@ -184,7 +178,10 @@ To prepare a release:
 2. Run `cargo update --package rustqc` to sync `Cargo.lock`.
 3. Add a new section to `CHANGELOG.md` following the existing format.
 4. Commit and push to `main`.
-5. Trigger the **Release** workflow via GitHub Actions.
+5. Once the `:dev` image of that commit is published, run the **Full-size test on Seqera Platform**
+   workflow in [RustQC-benchmarks](https://github.com/seqeralabs/RustQC-benchmarks/actions) and
+   check that it passes (it compares RustQC with the upstream tools on a whole-transcriptome sample).
+6. Trigger the **Release** workflow via GitHub Actions.
 
 ## Reporting issues
 
