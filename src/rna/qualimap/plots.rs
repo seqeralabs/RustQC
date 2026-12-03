@@ -727,35 +727,36 @@ where
 // ============================= Helpers =========================================
 
 /// Format Y-axis labels with comma separators (e.g., 675000 → "675,000").
+///
+/// Fractional ticks keep up to two decimals (2.5 → "2.5") instead of being
+/// rounded, which used to print the same integer for neighbouring ticks.
 fn format_y_label(val: f64) -> String {
-    if val == 0.0 {
+    let s = format!("{:.2}", val);
+    let s = s.trim_end_matches('0').trim_end_matches('.');
+    if s == "-0" || s.is_empty() {
         return "0".to_string();
     }
 
-    // For small values (< 1), show decimal
-    if val.abs() < 1.0 {
-        let s = format!("{:.2}", val);
-        return s.trim_end_matches('0').trim_end_matches('.').to_string();
-    }
+    let (sign, unsigned) = match s.strip_prefix('-') {
+        Some(rest) => ("-", rest),
+        None => ("", s),
+    };
+    let (int_part, frac_part) = match unsigned.split_once('.') {
+        Some((i, f)) => (i, Some(f)),
+        None => (unsigned, None),
+    };
 
-    let n = val.round() as i64;
-    let s = n.to_string();
-    let bytes = s.as_bytes();
-    let len = bytes.len();
-    let negative = bytes[0] == b'-';
-    let start = if negative { 1 } else { 0 };
-    let digit_len = len - start;
-
-    if digit_len <= 3 {
-        return s;
-    }
-
-    let mut result = String::with_capacity(len + (digit_len - 1) / 3);
-    for (i, &b) in bytes.iter().enumerate() {
-        if i > start && (len - i).is_multiple_of(3) {
+    let mut result = String::with_capacity(s.len() + int_part.len() / 3);
+    result.push_str(sign);
+    for (i, c) in int_part.chars().enumerate() {
+        if i > 0 && (int_part.len() - i).is_multiple_of(3) {
             result.push(',');
         }
-        result.push(b as char);
+        result.push(c);
+    }
+    if let Some(f) = frac_part {
+        result.push('.');
+        result.push_str(f);
     }
     result
 }
@@ -831,6 +832,11 @@ mod tests {
         assert_eq!(format_y_label(1000.0), "1,000");
         assert_eq!(format_y_label(675000.0), "675,000");
         assert_eq!(format_y_label(1234567.0), "1,234,567");
+        assert_eq!(format_y_label(0.25), "0.25");
+        assert_eq!(format_y_label(1.5), "1.5");
+        assert_eq!(format_y_label(2.0), "2");
+        assert_eq!(format_y_label(2500.5), "2,500.5");
+        assert_eq!(format_y_label(-1500.0), "-1,500");
     }
 
     #[test]
