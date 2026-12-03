@@ -1074,7 +1074,7 @@ fn process_chromosome_batch(
     rseqc_annotations: Option<&RseqcAnnotations>,
     htslib_threads: usize,
     qualimap_index: Option<&crate::rna::qualimap::QualimapIndex>,
-    genomecov_enabled: bool,
+    bigwig: Option<&crate::config::BigwigConfig>,
     tid_to_len: &[u64],
     cram_tags: bam::CramTags,
     gene_to_biotype: &[u16],
@@ -1086,9 +1086,7 @@ fn process_chromosome_batch(
     if qualimap_index.is_some() {
         result.qualimap = Some(crate::rna::qualimap::QualimapAccum::new(stranded));
     }
-    if genomecov_enabled {
-        result.genomecov = Some(GenomeCovAccum::new(stranded));
-    }
+    result.genomecov = bigwig.map(|cfg| GenomeCovAccum::new(cfg, stranded));
     let mut rseqc_accums = rseqc_config.map(|cfg| RseqcAccumulators::new(cfg, rseqc_annotations));
 
     // Pre-compute resolved chromosome names per TID (apply prefix/mapping once,
@@ -1166,12 +1164,10 @@ fn process_chromosome_batch(
             }
 
             // --- bigWig genome coverage (bedtools genomecov equivalent) ---
-            // Only skips unmapped reads; uses BAM reference names.
             if let Some(ref mut gc) = result.genomecov {
                 let tid = record.tid();
-                if tid >= 0 && (tid as usize) < tid_to_name.len() {
-                    let tid = tid as usize;
-                    gc.process_read(&record, tid as u32, &tid_to_name[tid], tid_to_len[tid]);
+                if let Some(&len) = usize::try_from(tid).ok().and_then(|t| tid_to_len.get(t)) {
+                    gc.process_read(&record, tid as u32, len);
                 }
             }
 
@@ -1200,8 +1196,6 @@ fn process_chromosome_batch(
         }
     }
 
-    // Finalize the active chromosome's coverage so the accumulator holds only
-    // sparse bedGraph intervals (no live per-base state) before merging.
     if let Some(ref mut gc) = result.genomecov {
         gc.finish();
     }
@@ -1286,7 +1280,7 @@ pub fn count_reads(
     rseqc_config: Option<&RseqcConfig>,
     rseqc_annotations: Option<&RseqcAnnotations>,
     qualimap_index: Option<&crate::rna::qualimap::QualimapIndex>,
-    genomecov_enabled: bool,
+    bigwig: Option<&crate::config::BigwigConfig>,
     cram_tags: bam::CramTags,
     fc_options: FeatureCountsOptions,
     progress: Option<&ProgressBar>,
@@ -1437,7 +1431,7 @@ pub fn count_reads(
                         rseqc_annotations,
                         htslib_threads,
                         qualimap_index,
-                        genomecov_enabled,
+                        bigwig,
                         &tid_to_len,
                         cram_tags,
                         &gene_to_biotype,
@@ -1473,11 +1467,7 @@ pub fn count_reads(
             rseqc_config.map(|cfg| RseqcAccumulators::new(cfg, rseqc_annotations));
         let mut qualimap_accum: Option<crate::rna::qualimap::QualimapAccum> =
             qualimap_index.map(|_| crate::rna::qualimap::QualimapAccum::new(stranded));
-        let mut genomecov_accum = if genomecov_enabled {
-            Some(GenomeCovAccum::new(stranded))
-        } else {
-            None
-        };
+        let mut genomecov_accum = bigwig.map(|cfg| GenomeCovAccum::new(cfg, stranded));
 
         // Pre-compute resolved chromosome names for RSeQC tools
         // (apply chromosome prefix and mapping, same as parallel path)
@@ -1555,9 +1545,8 @@ pub fn count_reads(
             // --- bigWig genome coverage (bedtools genomecov equivalent) ---
             if let Some(ref mut gc) = genomecov_accum {
                 let tid = record.tid();
-                if tid >= 0 && (tid as usize) < tid_to_name.len() {
-                    let tid = tid as usize;
-                    gc.process_read(&record, tid as u32, &tid_to_name[tid], tid_to_len[tid]);
+                if let Some(&len) = usize::try_from(tid).ok().and_then(|t| tid_to_len.get(t)) {
+                    gc.process_read(&record, tid as u32, len);
                 }
             }
 
@@ -1586,8 +1575,6 @@ pub fn count_reads(
         }
 
         result.qualimap = qualimap_accum;
-        // Finalize the active chromosome's coverage before handing the
-        // accumulator on (leaves only sparse bedGraph intervals).
         if let Some(ref mut gc) = genomecov_accum {
             gc.finish();
         }

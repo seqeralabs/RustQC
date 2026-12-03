@@ -13,7 +13,7 @@
 
 use clap::{CommandFactory, Parser, Subcommand};
 
-use rustqc::config::CramDecodeMd;
+use rustqc::config::{BigwigTrack, CramDecodeMd, ReadEnd};
 use rustqc::Strandedness;
 
 /// Fast quality control tools for sequencing data, written in Rust.
@@ -415,6 +415,90 @@ pub struct RnaArgs {
         help_heading = "Tool parameters"
     )]
     pub split_bam_write_bams: bool,
+
+    /// Skip bigWig coverage tracks
+    #[arg(
+        long,
+        default_value_t = false,
+        env = "RUSTQC_SKIP_BIGWIG",
+        help_heading = "bigWig coverage tracks"
+    )]
+    pub skip_bigwig: bool,
+
+    /// Tracks to write [default: combined, plus forward,reverse if stranded]
+    #[arg(
+        long = "bigwig-tracks",
+        value_enum,
+        value_delimiter = ',',
+        value_name = "TRACKS",
+        env = "RUSTQC_BIGWIG_TRACKS",
+        help_heading = "bigWig coverage tracks"
+    )]
+    pub bigwig_tracks: Option<Vec<BigwigTrack>>,
+
+    /// Split reads at introns, genomecov -split [default: true]
+    #[arg(
+        long = "bigwig-split",
+        value_name = "BOOL",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "true",
+        env = "RUSTQC_BIGWIG_SPLIT",
+        help_heading = "bigWig coverage tracks"
+    )]
+    pub bigwig_split: Option<bool>,
+
+    /// Flip read 2 strand for stranded tracks, genomecov -du [default: true]
+    #[arg(
+        long = "bigwig-du",
+        value_name = "BOOL",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "true",
+        env = "RUSTQC_BIGWIG_DU",
+        help_heading = "bigWig coverage tracks"
+    )]
+    pub bigwig_du: Option<bool>,
+
+    /// Multiply depths by a factor, genomecov -scale [default: 1]
+    #[arg(
+        long = "bigwig-scale",
+        value_name = "FLOAT",
+        env = "RUSTQC_BIGWIG_SCALE",
+        help_heading = "bigWig coverage tracks"
+    )]
+    pub bigwig_scale: Option<f32>,
+
+    /// Also write zero-coverage spans, genomecov -bga [default: false]
+    #[arg(
+        long = "bigwig-bga",
+        value_name = "BOOL",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "true",
+        env = "RUSTQC_BIGWIG_BGA",
+        help_heading = "bigWig coverage tracks"
+    )]
+    pub bigwig_bga: Option<bool>,
+
+    /// Count only one read end, genomecov -5 / -3
+    #[arg(
+        long = "bigwig-read-end",
+        value_enum,
+        value_name = "END",
+        env = "RUSTQC_BIGWIG_READ_END",
+        help_heading = "bigWig coverage tracks"
+    )]
+    pub bigwig_read_end: Option<ReadEnd>,
+
+    /// Extend reads to a fixed fragment size, genomecov -fs
+    #[arg(
+        long = "bigwig-fragment-size",
+        value_name = "N",
+        env = "RUSTQC_BIGWIG_FRAGMENT_SIZE",
+        help_heading = "bigWig coverage tracks"
+    )]
+    pub bigwig_fragment_size: Option<u32>,
 }
 
 /// Parse command-line arguments and return the Cli struct.

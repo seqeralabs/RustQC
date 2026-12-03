@@ -1,128 +1,136 @@
-//! bigWig output generation from genome coverage accumulators.
-//!
-//! Converts accumulated coverage to bedGraph, clips to chromosome boundaries
-//! (UCSC `bedClip`), and writes bigWig files (via the `bigtools` crate).
+//! bigWig writing (UCSC `bedClip` + `bedGraphToBigWig` equivalent) via the
+//! `bigtools` crate. Intervals are already clipped to each chromosome during
+//! accumulation, so no separate clip step is needed.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use bigtools::beddata::BedParserStreamingIterator;
 use bigtools::{BigWigWrite, Value};
 
-use super::accumulator::{track_to_bedgraph, GenomeCovResult, TrackAccum};
+use super::accumulator::{scaled_depth, GenomeCovResult, TrackAccum};
+use crate::config::BigwigTrack;
 
-/// Write all bigWig coverage tracks for a sample.
+/// Output file name for a track, matching nf-core/rnaseq.
+pub fn track_file_name(sample_name: &str, track: BigwigTrack) -> String {
+    match track {
+        BigwigTrack::Combined => format!("{sample_name}.bigWig"),
+        BigwigTrack::Forward => format!("{sample_name}.forward.bigWig"),
+        BigwigTrack::Reverse => format!("{sample_name}.reverse.bigWig"),
+    }
+}
+
+/// Write every track in `result` to `outdir`.
 ///
-/// Produces nf-core/rnaseq-compatible filenames:
-/// - `{sample}.bigWig` — combined (always)
-/// - `{sample}.forward.bigWig` — forward strand (stranded libraries)
-/// - `{sample}.reverse.bigWig` — reverse strand (stranded libraries)
+/// Returns each track with its path and whether it was written: a track with
+/// no intervals is skipped, as a bigWig cannot hold an empty track.
 pub fn write_bigwig_tracks(
     outdir: &Path,
     sample_name: &str,
     result: &GenomeCovResult,
-    chrom_sizes: &[(String, u64)],
+    scale: f32,
+    bga: bool,
     threads: usize,
-) -> Result<Vec<(String, String)>> {
+) -> Result<Vec<(BigwigTrack, PathBuf, bool)>> {
     std::fs::create_dir_all(outdir).with_context(|| {
         format!(
             "Failed to create bigwig output directory: {}",
             outdir.display()
         )
     })?;
-
-    let mut written = Vec::new();
-
-    let combined_path = outdir.join(format!("{sample_name}.bigWig"));
-    if write_track_bigwig(&combined_path, &result.combined, chrom_sizes, threads)? {
-        written.push((
-            "bigWig (combined)".into(),
-            combined_path.display().to_string(),
-        ));
-    }
-
-    if let Some(ref forward) = result.forward {
-        let path = outdir.join(format!("{sample_name}.forward.bigWig"));
-        if write_track_bigwig(&path, forward, chrom_sizes, threads)? {
-            written.push(("bigWig (forward)".into(), path.display().to_string()));
-        }
-    }
-
-    if let Some(ref reverse) = result.reverse {
-        let path = outdir.join(format!("{sample_name}.reverse.bigWig"));
-        if write_track_bigwig(&path, reverse, chrom_sizes, threads)? {
-            written.push(("bigWig (reverse)".into(), path.display().to_string()));
-        }
-    }
-
-    Ok(written)
+    result
+        .tracks
+        .iter()
+        .map(|track| {
+            let path = outdir.join(track_file_name(sample_name, track.track));
+            let written = write_track(&path, track, &result.chrom_sizes, scale, bga, threads)?;
+            Ok((track.track, path, written))
+        })
+        .collect()
 }
 
-/// Write a single track as a bigWig file.
-///
-/// Skips writing when the track has no coverage intervals (e.g. an empty
-/// per-strand track), matching upstream behaviour where `bedGraphToBigWig`
-/// receives an empty bedGraph. Interval ends are already clamped to each
-/// chromosome's length during accumulation, so no separate `bedClip` step is
-/// needed.
-fn write_track_bigwig(
+fn write_track(
     path: &Path,
     track: &TrackAccum,
     chrom_sizes: &[(String, u64)],
+    scale: f32,
+    bga: bool,
     threads: usize,
 ) -> Result<bool> {
-    let bedgraph = track_to_bedgraph(track, chrom_sizes);
-    if bedgraph.is_empty() {
-        log::debug!(
-            "Skipping empty bigWig track (no coverage intervals): {}",
-            path.display()
-        );
+    let mut intervals = track.intervals(chrom_sizes, bga).peekable();
+    if intervals.peek().is_none() {
         return Ok(false);
     }
-    write_bedgraph_bigwig(path, bedgraph, chrom_sizes, threads)?;
-    Ok(true)
-}
 
-/// Write bedGraph entries to a bigWig file using bigtools.
-fn write_bedgraph_bigwig(
-    path: &Path,
-    entries: Vec<(String, u32, u32, u32)>,
-    chrom_sizes: &[(String, u64)],
-    threads: usize,
-) -> Result<()> {
-    let chrom_map: HashMap<String, u32> = chrom_sizes
-        .iter()
-        .map(|(name, size)| (name.clone(), *size as u32))
-        .collect();
-
-    let iter = entries.into_iter().map(|(chrom, start, end, val)| {
-        (
-            chrom,
-            Value {
-                start,
-                end,
-                value: val as f32,
-            },
-        )
+    let mut cache: HashMap<u32, f32> = HashMap::new();
+    let values = intervals.map(move |(tid, start, end, depth)| {
+        let value = *cache
+            .entry(depth)
+            .or_insert_with(|| scaled_depth(depth, scale));
+        (chrom_sizes[tid].0.as_str(), Value { start, end, value })
     });
-    let data = BedParserStreamingIterator::wrap_infallible_iter(iter, true);
+    let data = BedParserStreamingIterator::wrap_infallible_iter(values, true);
 
     let runtime = if threads <= 1 {
-        tokio::runtime::Builder::new_current_thread()
-            .build()
-            .context("Failed to create tokio runtime for bigWig writing")?
+        tokio::runtime::Builder::new_current_thread().build()
     } else {
         tokio::runtime::Builder::new_multi_thread()
             .worker_threads(threads)
             .build()
-            .context("Failed to create tokio runtime for bigWig writing")?
-    };
+    }
+    .context("Failed to create tokio runtime for bigWig writing")?;
 
-    let outb = BigWigWrite::create_file(path.to_string_lossy().to_string(), chrom_map)
-        .context("Failed to create bigWig writer")?;
-    outb.write(data, runtime)
+    let sizes: HashMap<String, u32> = chrom_sizes
+        .iter()
+        .map(|(name, size)| (name.clone(), (*size).min(u64::from(u32::MAX)) as u32))
+        .collect();
+    BigWigWrite::create_file(path, sizes)
+        .with_context(|| format!("Failed to create bigWig: {}", path.display()))?
+        .write(data, runtime)
         .map_err(|e| anyhow::anyhow!("Failed to write bigWig to {}: {e}", path.display()))?;
+    Ok(true)
+}
 
-    Ok(())
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::BigwigConfig;
+    use crate::Strandedness;
+    use bigtools::BigWigRead;
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("rustqc-bigwig-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join(name)
+    }
+
+    fn empty_result(bga: bool) -> GenomeCovResult {
+        let config = BigwigConfig {
+            bga,
+            ..Default::default()
+        };
+        let mut acc = super::super::GenomeCovAccum::new(&config, Strandedness::Unstranded);
+        acc.finish();
+        acc.into_result(vec![("chr1".to_string(), 100)])
+    }
+
+    #[test]
+    fn test_empty_track_is_skipped() {
+        let dir = scratch("empty");
+        let out = write_bigwig_tracks(&dir, "s", &empty_result(false), 1.0, false, 1).unwrap();
+        assert_eq!(out.len(), 1);
+        assert!(!out[0].2);
+        assert!(!out[0].1.exists());
+    }
+
+    #[test]
+    fn test_bga_writes_zeros_where_bg_leaves_gaps() {
+        let dir = scratch("bga");
+        let out = write_bigwig_tracks(&dir, "s", &empty_result(true), 1.0, true, 1).unwrap();
+        assert!(out[0].2);
+        let mut reader = BigWigRead::open_file(&out[0].1).unwrap();
+        let values = reader.values("chr1", 0, 100).unwrap();
+        assert!(values.iter().all(|&v| v == 0.0));
+    }
 }

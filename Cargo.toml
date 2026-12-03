@@ -4,7 +4,7 @@ version = "0.2.1"
 edition = "2021"
 rust-version = "1.89"
 authors = ["Phil Ewels <phil.ewels@seqera.io>", "Jon Manning <jonathan.manning@seqera.io>"]
-description = "Fast RNA-seq QC in a single pass: dupRadar, featureCounts, 9 RSeQC tools, preseq, samtools stats, and Qualimap — reimplemented in Rust"
+description = "Fast RNA-seq QC in a single pass: dupRadar, featureCounts, 9 RSeQC tools, preseq, samtools stats, Qualimap, and bigWig coverage tracks — reimplemented in Rust"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/seqeralabs/RustQC"
 readme = "README.md"
@@ -20,6 +20,11 @@ path = "src/lib.rs"
 [[bin]]
 name = "rustqc"
 path = "src/main.rs"
+
+[features]
+default = ["bigwig"]
+# bigWig coverage tracks; build with --no-default-features to drop bigtools and tokio
+bigwig = ["dep:bigtools", "dep:tokio"]
 
 [dependencies]
 # CLI argument parsing
@@ -70,9 +75,9 @@ indicatif = "0.18"
 number_prefix = "0.4"
 serde_json = "1"
 
-# bigWig writing (bedGraphToBigWig equivalent)
-bigtools = { version = "0.5", default-features = false, features = ["write"] }
-tokio = { version = "1", features = ["rt-multi-thread"] }
+# bigWig writing (bedGraphToBigWig equivalent), behind the `bigwig` feature
+bigtools = { version = "0.5", default-features = false, features = ["write", "read"], optional = true }
+tokio = { version = "1", default-features = false, features = ["rt-multi-thread"], optional = true }
 
 [profile.release]
 opt-level = 3

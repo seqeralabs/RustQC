@@ -110,6 +110,7 @@ dependencies = [
  "bincode",
  "byteorder",
  "byteordered",
+ "bytes",
  "crossbeam-channel",
  "crossbeam-utils",
  "futures",

@@ -1,511 +1,643 @@
-//! Genome coverage accumulation matching `bedtools genomecov`.
+//! Genome coverage accumulation matching `bedtools genomecov` (v2.31.1).
 //!
-//! Replicates nf-core/rnaseq bigWig generation parameters:
-//! - Combined track: `-split -bg`
-//! - Per-strand tracks (stranded libraries): `-split -du -strand +/- -bg`
-//!
-//! # Streaming, memory-bounded design
-//!
-//! A naive difference array allocates one counter per genome base, which for a
-//! mammalian genome is tens of GB per track (and the parallel path keeps every
-//! chromosome resident at once). Instead, because the input BAM is
-//! coordinate-sorted, each chromosome's reads arrive in ascending start order.
-//! We keep only a small sparse map of pending coverage deltas and a sweep
-//! cursor: once the cursor passes a position, no future read can change
-//! coverage there, so we emit the finished bedGraph intervals and drop the
-//! deltas below the cursor. Peak memory is therefore bounded by the widest
-//! single-read genomic span (introns included), not by chromosome length or
-//! sequencing depth.
-//!
-//! The emitted bedGraph is bit-for-bit identical to the equivalent dense
-//! difference-array sweep (see the brute-force equivalence tests below), which
-//! in turn matches `bedtools genomecov`.
+//! The input is coordinate-sorted, so once the read cursor passes a position no
+//! later read can change its depth. Each track keeps only the pending coverage
+//! deltas ahead of the cursor and turns everything behind it into finished
+//! depth runs, so live state is bounded by the widest read (or fragment), not
+//! by chromosome length.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
+use crate::config::{BigwigConfig, BigwigTrack, ReadEnd};
 use crate::rna::bam;
 use crate::rna::bam::record::Cigar;
 use crate::rna::bam_flags::BAM_FREAD2;
 use crate::Strandedness;
 
-/// Strand filter for per-strand coverage tracks.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StrandFilter {
-    /// Forward reference strand (`-strand +`).
-    Plus,
-    /// Reverse reference strand (`-strand -`).
-    Minus,
-}
-
-/// Settings for a single coverage track.
-///
-/// All nf-core/rnaseq tracks use `-split` (reads are always split at splicing
-/// blocks), so splitting is unconditional rather than a toggle.
+/// How reads become coverage; shared by every track.
 #[derive(Debug, Clone, Copy, Default)]
-struct TrackSettings {
-    /// Flip second-mate strand for strand-specific libraries (`-du`).
-    deduplicate_strand: bool,
-    /// Optional strand filter (`-strand`).
-    strand: Option<StrandFilter>,
+struct CoverageMode {
+    split: bool,
+    du: bool,
+    read_end: Option<ReadEnd>,
+    fragment_size: Option<u32>,
 }
 
-/// A single bedGraph interval: `(chrom, start, end, depth)` with `depth > 0`.
-type BedGraphEntry = (String, u32, u32, u32);
+/// Depth runs for one chromosome: `(end, depth)`, each starting where the
+/// previous one ended (the first at 0). Past the last run the depth is 0.
+type Runs = Vec<(u32, u32)>;
 
-/// Streaming coverage accumulator for one track (combined, forward, or reverse).
-///
-/// Holds finalized bedGraph intervals plus the sweep state for the chromosome
-/// currently being processed. Reads must be supplied in coordinate-sorted order
-/// within each chromosome (guaranteed by the BAM read loop).
-#[derive(Debug, Default, Clone)]
+/// Streaming coverage for one track.
+#[derive(Debug)]
 pub struct TrackAccum {
-    settings: TrackSettings,
-    /// Finalized bedGraph intervals for all completed chromosomes.
-    bedgraph: Vec<BedGraphEntry>,
+    /// Which output file this track is.
+    pub track: BigwigTrack,
+    /// `Some(true)` keeps only reverse-strand reads (`-strand -`).
+    want_reverse: Option<bool>,
+    /// Finished chromosomes as `(tid, runs)`.
+    chroms: Vec<(u32, Runs)>,
 
-    // --- sweep state for the active chromosome ---
-    /// Name of the chromosome currently being accumulated (empty if none).
-    chrom_name: String,
-    /// Length of the active chromosome, used to clamp interval ends.
-    chrom_size: u32,
-    /// Pending coverage deltas at positions at or ahead of the sweep cursor.
-    /// `+1` at a block start, `-1` at a block's half-open end.
+    // Sweep state for the active chromosome.
+    size: u32,
+    /// `+1` at each block start, `-1` at each half-open block end.
     deltas: BTreeMap<u32, i32>,
-    /// Start of the currently open (constant-depth) run.
-    cur_start: u32,
-    /// Coverage depth of the currently open run.
-    cur_depth: i64,
+    runs: Runs,
+    run_start: u32,
+    depth: i64,
 }
 
 impl TrackAccum {
-    fn new(settings: TrackSettings) -> Self {
+    fn new(track: BigwigTrack, stranded: Strandedness) -> Self {
+        let swap = stranded == Strandedness::Reverse;
+        let want_reverse = match track {
+            BigwigTrack::Combined => None,
+            BigwigTrack::Forward => Some(swap),
+            BigwigTrack::Reverse => Some(!swap),
+        };
         Self {
-            settings,
-            ..Default::default()
+            track,
+            want_reverse,
+            chroms: Vec::new(),
+            size: 0,
+            deltas: BTreeMap::new(),
+            runs: Vec::new(),
+            run_start: 0,
+            depth: 0,
         }
     }
 
-    /// Begin accumulating a new chromosome, finalizing any previous one.
-    fn start_chrom(&mut self, name: &str, size: u64) {
-        self.finish_chrom();
-        self.chrom_name.clear();
-        self.chrom_name.push_str(name);
-        self.chrom_size = size.min(u32::MAX as u64) as u32;
-        self.cur_start = 0;
-        self.cur_depth = 0;
-        debug_assert!(self.deltas.is_empty());
+    /// The `-strand` value bedtools needs for this track, if any.
+    pub fn bedtools_strand(&self) -> Option<char> {
+        self.want_reverse.map(|r| if r { '-' } else { '+' })
     }
 
-    /// Record a half-open alignment block `[start, end)`, clamped to the
-    /// chromosome, as a pair of coverage deltas.
+    fn start_chrom(&mut self, size: u64) {
+        self.size = size.min(u64::from(u32::MAX)) as u32;
+        self.run_start = 0;
+        self.depth = 0;
+    }
+
+    /// Add half-open block `[start, end)`, clipped to the chromosome.
     fn add_block(&mut self, start: u64, end: u64) {
-        let size = self.chrom_size as u64;
-        if size == 0 || start >= size {
-            return;
-        }
-        let end = end.min(size);
-        if end <= start {
+        let end = end.min(u64::from(self.size));
+        if start >= end {
             return;
         }
         *self.deltas.entry(start as u32).or_insert(0) += 1;
         *self.deltas.entry(end as u32).or_insert(0) -= 1;
     }
 
-    /// Apply and emit all deltas strictly below `pos`. Safe to call once the
-    /// read cursor has advanced past `pos`, since no later read can add
-    /// coverage below it.
+    /// Finalise depths below `pos`; no later read may add coverage there.
     fn flush_below(&mut self, pos: u32) {
-        let keep = self.deltas.split_off(&pos);
-        let flush = std::mem::replace(&mut self.deltas, keep);
-        self.consume(flush);
-    }
-
-    /// Finalize the active chromosome, emitting all remaining intervals.
-    fn finish_chrom(&mut self) {
-        if self.chrom_name.is_empty() {
+        if self.deltas.first_key_value().is_none_or(|(&k, _)| k >= pos) {
             return;
         }
-        let flush = std::mem::take(&mut self.deltas);
-        self.consume(flush);
-        // A balanced difference array always returns to depth 0.
-        debug_assert_eq!(self.cur_depth, 0);
-        self.cur_depth = 0;
-        self.chrom_name.clear();
+        let keep = self.deltas.split_off(&pos);
+        let done = std::mem::replace(&mut self.deltas, keep);
+        self.consume(done);
     }
 
-    /// Drive the emit state machine over a run of (position, delta) pairs in
-    /// ascending position order. Only depth *changes* create interval
-    /// boundaries, so net-zero positions merge automatically (matching
-    /// bedtools' equal-depth interval merging).
+    fn finish_chrom(&mut self, tid: u32) {
+        let rest = std::mem::take(&mut self.deltas);
+        self.consume(rest);
+        debug_assert_eq!(self.depth, 0);
+        if !self.runs.is_empty() {
+            self.chroms.push((tid, std::mem::take(&mut self.runs)));
+        }
+    }
+
+    /// Only net depth changes start a new run, so equal-depth neighbours
+    /// merge as in bedtools' bedGraph output.
     fn consume(&mut self, deltas: BTreeMap<u32, i32>) {
         for (pos, delta) in deltas {
             if delta == 0 {
                 continue;
             }
-            if self.cur_depth > 0 {
-                self.bedgraph.push((
-                    self.chrom_name.clone(),
-                    self.cur_start,
-                    pos,
-                    self.cur_depth as u32,
-                ));
+            if pos > self.run_start {
+                self.runs.push((pos, self.depth as u32));
             }
-            self.cur_start = pos;
-            self.cur_depth += delta as i64;
+            self.run_start = pos;
+            self.depth += i64::from(delta);
         }
     }
 
-    fn merge(&mut self, mut other: Self) {
-        debug_assert!(other.chrom_name.is_empty(), "merge of unfinished track");
-        self.bedgraph.append(&mut other.bedgraph);
+    /// bedGraph intervals `(tid, start, end, depth)` in header order: positive
+    /// depths only (`-bg`), or with the zero-depth spans too (`-bga`).
+    pub fn intervals<'a>(
+        &'a self,
+        chrom_sizes: &'a [(String, u64)],
+        bga: bool,
+    ) -> impl Iterator<Item = (usize, u32, u32, u32)> + 'a {
+        let by_tid: HashMap<u32, &Runs> = self.chroms.iter().map(|(t, r)| (*t, r)).collect();
+        chrom_sizes
+            .iter()
+            .enumerate()
+            .flat_map(move |(tid, (_, size))| {
+                let runs = by_tid.get(&(tid as u32)).map_or(&[][..], |r| r.as_slice());
+                let size = (*size).min(u64::from(u32::MAX)) as u32;
+                let tail = runs.last().map_or(0, |&(end, _)| end);
+                let mut start = 0;
+                runs.iter()
+                    .map(move |&(end, depth)| (std::mem::replace(&mut start, end), end, depth))
+                    .chain(std::iter::once((tail, size, 0)))
+                    .filter(move |&(s, e, d)| e > s && (d > 0 || bga))
+                    .map(move |(s, e, d)| (tid, s, e, d))
+            })
     }
 }
 
-/// Bundle of coverage accumulators for all nf-core/rnaseq bigWig tracks.
-#[derive(Debug, Clone)]
-pub struct GenomeCovAccum {
-    stranded: Strandedness,
-    /// tid of the chromosome currently being accumulated (-1 = none).
-    current_tid: i32,
-    /// Strand-agnostic combined coverage (`-split -bg`).
-    pub combined: TrackAccum,
-    /// Forward-genome-strand coverage (stranded libraries only).
-    pub forward: Option<TrackAccum>,
-    /// Reverse-genome-strand coverage (stranded libraries only).
-    pub reverse: Option<TrackAccum>,
-    /// Scratch buffer for split-read alignment blocks, reused across reads to
-    /// avoid a per-record heap allocation in the hot loop.
-    blocks_buf: Vec<(u64, u64)>,
-}
-
-impl GenomeCovAccum {
-    /// Create accumulators for the given strandedness.
-    ///
-    /// Per-strand tracks are only created for stranded libraries.
-    pub fn new(stranded: Strandedness) -> Self {
-        let combined = TrackAccum::new(TrackSettings {
-            deduplicate_strand: false,
-            strand: None,
-        });
-        let (forward, reverse) = if stranded == Strandedness::Unstranded {
-            (None, None)
-        } else {
-            let (fwd_strand, rev_strand) = match stranded {
-                Strandedness::Forward => (StrandFilter::Plus, StrandFilter::Minus),
-                Strandedness::Reverse => (StrandFilter::Minus, StrandFilter::Plus),
-                Strandedness::Unstranded => unreachable!(),
-            };
-            (
-                Some(TrackAccum::new(TrackSettings {
-                    deduplicate_strand: true,
-                    strand: Some(fwd_strand),
-                })),
-                Some(TrackAccum::new(TrackSettings {
-                    deduplicate_strand: true,
-                    strand: Some(rev_strand),
-                })),
-            )
-        };
-        Self {
-            stranded,
-            current_tid: -1,
-            combined,
-            forward,
-            reverse,
-            blocks_buf: Vec::new(),
-        }
-    }
-
-    /// Merge another worker's (finished) accumulators into this one.
-    pub fn merge(&mut self, other: Self) {
-        self.combined.merge(other.combined);
-        if let (Some(ref mut f), Some(o)) = (&mut self.forward, other.forward) {
-            f.merge(o);
-        }
-        if let (Some(ref mut r), Some(o)) = (&mut self.reverse, other.reverse) {
-            r.merge(o);
-        }
-    }
-
-    /// Finalize the active chromosome on every track. Must be called once all
-    /// reads have been processed, before merging or reading results.
-    pub fn finish(&mut self) {
-        self.combined.finish_chrom();
-        if let Some(ref mut f) = self.forward {
-            f.finish_chrom();
-        }
-        if let Some(ref mut r) = self.reverse {
-            r.finish_chrom();
-        }
-        self.current_tid = -1;
-    }
-
-    /// Process a mapped BAM record, updating all enabled tracks.
-    ///
-    /// `tid`/`name`/`size` identify the record's reference. Records must arrive
-    /// in coordinate-sorted order, grouped by chromosome.
-    pub fn process_read(&mut self, record: &bam::Record, tid: u32, name: &str, size: u64) {
-        if record.is_unmapped() {
-            return;
-        }
-
-        // Chromosome transition: finalize the previous chromosome and reset
-        // the sweep state on every track.
-        if self.current_tid != tid as i32 {
-            self.combined.start_chrom(name, size);
-            if let Some(ref mut f) = self.forward {
-                f.start_chrom(name, size);
-            }
-            if let Some(ref mut r) = self.reverse {
-                r.start_chrom(name, size);
-            }
-            self.current_tid = tid as i32;
-        }
-
-        // Extract alignment blocks once; strand filtering differs per track but
-        // the blocks themselves do not.
-        genomecov_blocks(record, &mut self.blocks_buf);
-        let pos = record.pos().max(0) as u32;
-
-        add_read_to_track(&mut self.combined, record, &self.blocks_buf);
-        if self.stranded != Strandedness::Unstranded {
-            if let Some(ref mut f) = self.forward {
-                add_read_to_track(f, record, &self.blocks_buf);
-            }
-            if let Some(ref mut r) = self.reverse {
-                add_read_to_track(r, record, &self.blocks_buf);
-            }
-        }
-
-        // Advance the sweep cursor: positions below the current read's start are
-        // now final and can be emitted, releasing their deltas.
-        self.combined.flush_below(pos);
-        if let Some(ref mut f) = self.forward {
-            f.flush_below(pos);
-        }
-        if let Some(ref mut r) = self.reverse {
-            r.flush_below(pos);
-        }
-    }
-}
-
-/// Apply a read's blocks to one track if it passes the track's strand filter.
-fn add_read_to_track(track: &mut TrackAccum, record: &bam::Record, blocks: &[(u64, u64)]) {
-    let mut is_reverse = record.is_reverse();
-    // bedtools `-du`: flip second mate strand so both mates appear on the
-    // same fragment strand (dUTP/strand-specific PE libraries).
-    if track.settings.deduplicate_strand
-        && record.is_paired()
-        && !record.is_mate_unmapped()
-        && record.flags() & BAM_FREAD2 != 0
-    {
-        is_reverse = !is_reverse;
-    }
-
-    if let Some(filter) = track.settings.strand {
-        let want_reverse = filter == StrandFilter::Minus;
-        if is_reverse != want_reverse {
-            return;
-        }
-    }
-
-    for &(start, end) in blocks {
-        track.add_block(start, end);
-    }
-}
-
-/// Extract alignment blocks for `-split` mode, matching bedtools `GetBamBlocks`
-/// with `breakOnDeletionOps=true` (default, no `-ignoreD`).
-fn genomecov_blocks(record: &bam::Record, blocks: &mut Vec<(u64, u64)>) {
-    blocks.clear();
-    let mut ref_pos = record.pos().max(0) as u64;
-
-    for op in record.cigar().iter() {
-        match op {
-            Cigar::Match(len) | Cigar::Equal(len) | Cigar::Diff(len) => {
-                let len = *len as u64;
-                blocks.push((ref_pos, ref_pos + len));
-                ref_pos += len;
-            }
-            Cigar::RefSkip(len) | Cigar::Del(len) => {
-                ref_pos += *len as u64;
-            }
-            Cigar::Ins(_) | Cigar::SoftClip(_) | Cigar::HardClip(_) | Cigar::Pad(_) => {}
-        }
-    }
-}
-
-/// Merged genome coverage ready for bedGraph / bigWig output.
+/// Coverage accumulators for every requested track of one BAM.
 #[derive(Debug)]
-pub struct GenomeCovResult {
-    /// Combined strand-agnostic track.
-    pub combined: TrackAccum,
-    /// Forward-genome-strand track (None for unstranded libraries).
-    pub forward: Option<TrackAccum>,
-    /// Reverse-genome-strand track (None for unstranded libraries).
-    pub reverse: Option<TrackAccum>,
-    /// Chromosome names and lengths in BAM header order, carried through so
-    /// output does not need to re-open the BAM to recover them.
-    pub chrom_sizes: Vec<(String, u64)>,
+pub struct GenomeCovAccum {
+    mode: CoverageMode,
+    tracks: Vec<TrackAccum>,
+    tid: Option<u32>,
+    last_pos: u64,
+    done_tids: HashSet<u32>,
+    /// Set once a read arrives out of coordinate order; the tracks are then
+    /// dropped rather than written wrong.
+    unsorted: bool,
+    blocks: Vec<(u64, u64)>,
 }
 
 impl GenomeCovAccum {
-    /// Finalize the accumulator into a result, attaching the BAM header-ordered
-    /// chromosome sizes used for bedGraph ordering and bigWig writing.
-    ///
-    /// [`finish`](Self::finish) must have been called first.
+    /// Create accumulators for the tracks `config` asks for.
+    pub fn new(config: &BigwigConfig, stranded: Strandedness) -> Self {
+        Self {
+            mode: CoverageMode {
+                split: config.split,
+                du: config.du,
+                read_end: config.read_end,
+                fragment_size: config.fragment_size,
+            },
+            tracks: config
+                .tracks_for(stranded)
+                .into_iter()
+                .map(|t| TrackAccum::new(t, stranded))
+                .collect(),
+            tid: None,
+            last_pos: 0,
+            done_tids: HashSet::new(),
+            unsorted: false,
+            blocks: Vec::new(),
+        }
+    }
+
+    /// Merge another worker's finished accumulators into this one.
+    pub fn merge(&mut self, other: Self) {
+        self.unsorted |= other.unsorted;
+        for (mine, theirs) in self.tracks.iter_mut().zip(other.tracks) {
+            mine.chroms.extend(theirs.chroms);
+        }
+    }
+
+    /// Finalise the active chromosome. Call once all reads are processed.
+    pub fn finish(&mut self) {
+        if let Some(tid) = self.tid.take() {
+            for t in &mut self.tracks {
+                t.finish_chrom(tid);
+            }
+            self.done_tids.insert(tid);
+        }
+    }
+
+    /// Add one record. `chrom_len` is the length of reference `tid`.
+    pub fn process_read(&mut self, record: &bam::Record, tid: u32, chrom_len: u64) {
+        if record.is_unmapped() || self.unsorted {
+            return;
+        }
+        let pos = record.pos().max(0) as u64;
+        if self.tid != Some(tid) {
+            self.finish();
+            if self.done_tids.contains(&tid) {
+                return self.mark_unsorted();
+            }
+            for t in &mut self.tracks {
+                t.start_chrom(chrom_len);
+            }
+            self.tid = Some(tid);
+        } else if pos < self.last_pos {
+            return self.mark_unsorted();
+        }
+        self.last_pos = pos;
+
+        coverage_blocks(record, &self.mode, &mut self.blocks);
+        let is_reverse = filter_is_reverse(record, self.mode.du);
+        // A reverse read extended by -fs reaches back up to fragment_size
+        // before its own start, so that much must stay open.
+        let lookback = self.mode.fragment_size.map_or(0, u64::from);
+        let cursor = pos.saturating_sub(lookback).min(u64::from(u32::MAX)) as u32;
+        for t in &mut self.tracks {
+            if t.want_reverse.is_none_or(|r| r == is_reverse) {
+                for &(start, end) in &self.blocks {
+                    t.add_block(start, end);
+                }
+            }
+            t.flush_below(cursor);
+        }
+    }
+
+    fn mark_unsorted(&mut self) {
+        self.unsorted = true;
+        self.tid = None;
+        for t in &mut self.tracks {
+            t.chroms = Vec::new();
+            t.deltas.clear();
+            t.runs = Vec::new();
+        }
+    }
+
+    /// Attach the header-ordered chromosome sizes. Call [`finish`](Self::finish) first.
     pub fn into_result(self, chrom_sizes: Vec<(String, u64)>) -> GenomeCovResult {
-        debug_assert_eq!(self.current_tid, -1, "into_result before finish()");
+        debug_assert!(self.tid.is_none(), "into_result before finish()");
         GenomeCovResult {
-            combined: self.combined,
-            forward: self.forward,
-            reverse: self.reverse,
+            tracks: self.tracks,
+            unsorted: self.unsorted,
             chrom_sizes,
         }
     }
 }
 
-/// Return a track's bedGraph intervals grouped in `chrom_order` (BAM header)
-/// order. Intervals within each chromosome are already in ascending position
-/// order from the streaming sweep, so a stable sort by chromosome suffices.
-pub fn track_to_bedgraph(track: &TrackAccum, chrom_order: &[(String, u64)]) -> Vec<BedGraphEntry> {
-    let order: std::collections::HashMap<&str, usize> = chrom_order
-        .iter()
-        .enumerate()
-        .map(|(i, (n, _))| (n.as_str(), i))
-        .collect();
+/// Read strand as bedtools' `-strand` filter sees it: with `-du`, read 2 of a
+/// pair whose mate is mapped counts as the opposite strand.
+fn filter_is_reverse(record: &bam::Record, du: bool) -> bool {
+    let flip =
+        du && record.is_paired() && !record.is_mate_unmapped() && record.flags() & BAM_FREAD2 != 0;
+    record.is_reverse() != flip
+}
 
-    let mut entries = track.bedgraph.clone();
-    entries.sort_by_key(|(chrom, _, _, _)| *order.get(chrom.as_str()).unwrap_or(&usize::MAX));
-    entries
+/// Reference blocks a read covers, as bedtools `CoverageBam` adds them.
+/// `-fs` beats `-5`/`-3`, which beat `-split`; all three use the read's own
+/// strand, never the `-du` flipped one.
+fn coverage_blocks(record: &bam::Record, mode: &CoverageMode, out: &mut Vec<(u64, u64)>) {
+    out.clear();
+    let start = record.pos().max(0) as u64;
+    let cigar = record.cigar();
+    if let Some(fs) = mode.fragment_size {
+        let fs = u64::from(fs);
+        if record.is_reverse() {
+            let end = cigar.end_pos();
+            out.push((end.saturating_sub(fs), end));
+        } else {
+            out.push((start, start + fs));
+        }
+        return;
+    }
+    if let Some(read_end) = mode.read_end {
+        let end = cigar.end_pos();
+        if end > start {
+            let at_start = (read_end == ReadEnd::FivePrime) != record.is_reverse();
+            let p = if at_start { start } else { end - 1 };
+            out.push((p, p + 1));
+        }
+        return;
+    }
+    // bedtools always breaks blocks at D (we never pass -ignoreD); N breaks
+    // them only with -split.
+    let mut block_start = start;
+    let mut pos = start;
+    for op in cigar.iter() {
+        match *op {
+            Cigar::Match(len) | Cigar::Equal(len) | Cigar::Diff(len) => pos += u64::from(len),
+            Cigar::RefSkip(len) if !mode.split => pos += u64::from(len),
+            Cigar::Del(len) | Cigar::RefSkip(len) => {
+                out.push((block_start, pos));
+                pos += u64::from(len);
+                block_start = pos;
+            }
+            Cigar::Ins(_) | Cigar::SoftClip(_) | Cigar::HardClip(_) | Cigar::Pad(_) => {}
+        }
+    }
+    out.push((block_start, pos));
+}
+
+/// Merged genome coverage ready for bigWig output.
+#[derive(Debug)]
+pub struct GenomeCovResult {
+    /// One entry per requested track, in config order.
+    pub tracks: Vec<TrackAccum>,
+    /// The input was not coordinate-sorted, so the tracks hold nothing.
+    pub unsorted: bool,
+    /// Reference names and lengths in header order.
+    pub chrom_sizes: Vec<(String, u64)>,
+}
+
+/// The value `bedGraphToBigWig` stores for `depth` after `bedtools genomecov
+/// -scale`: bedtools multiplies in `float` and, unless the scale is exactly 1,
+/// prints it with six significant digits.
+pub fn scaled_depth(depth: u32, scale: f32) -> f32 {
+    let value = depth as f32 * scale;
+    if scale == 1.0 {
+        return value;
+    }
+    format!("{:.5e}", f64::from(value))
+        .parse::<f64>()
+        .map_or(value, |v| v as f32)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// Brute-force reference: per-base coverage from half-open blocks, clamped
-    /// to `size`, converted to merged bedGraph intervals. Obviously correct and
-    /// independent of the streaming implementation.
-    fn brute_force_bedgraph(
-        chrom: &str,
-        size: u32,
-        blocks: &[(u64, u64)],
-    ) -> Vec<(String, u32, u32, u32)> {
+    const SIZE: u64 = 300;
+
+    /// Per-base depth, the obviously correct (dense) model of bedtools.
+    fn dense(blocks: &[(u64, u64)], size: u64) -> Vec<u32> {
         let mut depth = vec![0u32; size as usize];
-        for &(start, end) in blocks {
-            let end = end.min(size as u64);
-            for p in start..end {
-                if p < size as u64 {
-                    depth[p as usize] += 1;
-                }
+        for &(s, e) in blocks {
+            for p in s..e.min(size) {
+                depth[p as usize] += 1;
             }
         }
+        depth
+    }
+
+    /// Dense depths to merged bedGraph intervals, as bedtools prints them.
+    fn dense_bedgraph(depth: &[u32], bga: bool) -> Vec<(u32, u32, u32)> {
         let mut out = Vec::new();
-        let mut i = 0usize;
+        let mut i = 0;
         while i < depth.len() {
-            if depth[i] == 0 {
-                i += 1;
-                continue;
-            }
             let d = depth[i];
             let start = i;
             while i < depth.len() && depth[i] == d {
                 i += 1;
             }
-            out.push((chrom.to_string(), start as u32, i as u32, d));
+            if d > 0 || bga {
+                out.push((start as u32, i as u32, d));
+            }
         }
         out
     }
 
-    /// Feed blocks (as one-block "reads", sorted by start) through the streaming
-    /// accumulator and return the combined bedGraph.
-    fn stream_bedgraph(chrom: &str, size: u64, blocks: &[(u64, u64)]) -> Vec<BedGraphEntry> {
-        let mut track = TrackAccum::new(TrackSettings::default());
-        track.start_chrom(chrom, size);
-        // Blocks must be applied in ascending start order with the sweep cursor.
+    /// Stream blocks (each as its own read, sorted by start) through a track.
+    fn stream(blocks: &[(u64, u64)], size: u64, bga: bool) -> Vec<(u32, u32, u32)> {
+        let mut track = TrackAccum::new(BigwigTrack::Combined, Strandedness::Unstranded);
+        track.start_chrom(size);
         let mut sorted = blocks.to_vec();
         sorted.sort_by_key(|&(s, _)| s);
-        for &(s, e) in &sorted {
+        for (s, e) in sorted {
             track.add_block(s, e);
             track.flush_below(s as u32);
         }
-        track.finish_chrom();
-        track.bedgraph
+        track.finish_chrom(0);
+        let sizes = [("c".to_string(), size)];
+        track
+            .intervals(&sizes, bga)
+            .map(|(_, s, e, d)| (s, e, d))
+            .collect()
     }
 
     #[test]
-    fn test_simple_overlap() {
-        let blocks = [(2u64, 5u64), (2, 5)];
-        assert_eq!(
-            stream_bedgraph("chr1", 10, &blocks),
-            brute_force_bedgraph("chr1", 10, &blocks)
-        );
-    }
-
-    #[test]
-    fn test_adjacent_and_nested() {
-        let blocks = [(0u64, 10u64), (3, 6), (6, 9), (9, 12)];
-        assert_eq!(
-            stream_bedgraph("chr1", 20, &blocks),
-            brute_force_bedgraph("chr1", 20, &blocks)
-        );
-    }
-
-    #[test]
-    fn test_clamping_past_chrom_end() {
-        let blocks = [(8u64, 15u64), (5, 12)];
-        assert_eq!(
-            stream_bedgraph("chr1", 10, &blocks),
-            brute_force_bedgraph("chr1", 10, &blocks)
-        );
-    }
-
-    #[test]
-    fn test_net_zero_position_merges() {
-        // A block ending exactly where another begins keeps depth constant
-        // across the boundary, so the intervals must merge.
-        let blocks = [(0u64, 5u64), (5, 10)];
-        let got = stream_bedgraph("chr1", 10, &blocks);
-        assert_eq!(got, vec![("chr1".to_string(), 0, 10, 1)]);
-        assert_eq!(got, brute_force_bedgraph("chr1", 10, &blocks));
-    }
-
-    #[test]
-    fn test_randomised_against_brute_force() {
-        // Deterministic LCG so the test is reproducible without rand.
+    fn test_streaming_matches_dense_model() {
         let mut state = 0x1234_5678u64;
         let mut next = || {
             state = state
                 .wrapping_mul(6364136223846793005)
                 .wrapping_add(1442695040888963407);
-            (state >> 33) as u32
+            state >> 33
         };
-        for trial in 0..200 {
-            let size = 50 + (next() % 150);
-            let n = next() % 60;
-            let mut blocks = Vec::new();
-            for _ in 0..n {
-                let start = next() % size;
-                let len = 1 + next() % 20;
-                blocks.push((start as u64, (start + len) as u64));
+        for trial in 0..300 {
+            let size = 50 + next() % 150;
+            let blocks: Vec<(u64, u64)> = (0..next() % 60)
+                .map(|_| {
+                    let s = next() % (size + 10);
+                    (s, s + 1 + next() % 20)
+                })
+                .collect();
+            for bga in [false, true] {
+                assert_eq!(
+                    stream(&blocks, size, bga),
+                    dense_bedgraph(&dense(&blocks, size), bga),
+                    "trial {trial} bga={bga}"
+                );
             }
-            let stream = stream_bedgraph("c", size as u64, &blocks);
-            let brute = brute_force_bedgraph("c", size, &blocks);
-            assert_eq!(stream, brute, "mismatch on trial {trial}");
         }
     }
 
     #[test]
-    fn test_track_to_bedgraph_orders_by_header() {
-        let mut track = TrackAccum::new(TrackSettings::default());
-        // Emit chr2 before chr1 to exercise reordering.
-        track.bedgraph = vec![("chr2".to_string(), 0, 5, 1), ("chr1".to_string(), 0, 5, 1)];
-        let order = vec![("chr1".to_string(), 100u64), ("chr2".to_string(), 100u64)];
-        let out = track_to_bedgraph(&track, &order);
+    fn test_abutting_blocks_merge() {
+        assert_eq!(stream(&[(0, 5), (5, 10)], 10, false), vec![(0, 10, 1)]);
+    }
+
+    #[test]
+    fn test_bga_covers_empty_chromosomes_and_gaps() {
+        let mut track = TrackAccum::new(BigwigTrack::Combined, Strandedness::Unstranded);
+        track.start_chrom(100);
+        track.add_block(10, 20);
+        track.finish_chrom(1);
+        let sizes = [
+            ("a".to_string(), 50),
+            ("b".to_string(), 100),
+            ("z".to_string(), 0),
+        ];
+        let got: Vec<_> = track.intervals(&sizes, true).collect();
         assert_eq!(
-            out,
-            vec![("chr1".to_string(), 0, 5, 1), ("chr2".to_string(), 0, 5, 1),]
+            got,
+            vec![
+                (0, 0, 50, 0),
+                (1, 0, 10, 0),
+                (1, 10, 20, 1),
+                (1, 20, 100, 0)
+            ]
         );
+        let got: Vec<_> = track.intervals(&sizes, false).collect();
+        assert_eq!(got, vec![(1, 10, 20, 1)]);
+    }
+
+    fn record(line: &str) -> bam::Record {
+        use crate::rna::bam::header::{HeaderRecord, HeaderView};
+        let mut header = bam::Header::new();
+        header.push_record(
+            HeaderRecord::new(b"SQ")
+                .push_tag(b"SN", "c")
+                .push_tag(b"LN", SIZE.to_string()),
+        );
+        bam::Record::from_sam(&HeaderView::from_header(&header), line.as_bytes()).unwrap()
+    }
+
+    fn sam(flag: u16, pos1: u64, cigar: &str) -> bam::Record {
+        let len = query_len(cigar);
+        let seq = "A".repeat(len);
+        let qual = "I".repeat(len);
+        record(&format!(
+            "r\t{flag}\tc\t{pos1}\t60\t{cigar}\t*\t0\t0\t{seq}\t{qual}"
+        ))
+    }
+
+    fn query_len(cigar: &str) -> usize {
+        let mut n = 0;
+        let mut total = 0;
+        for ch in cigar.chars() {
+            if let Some(d) = ch.to_digit(10) {
+                n = n * 10 + d;
+            } else {
+                if "MIS=X".contains(ch) {
+                    total += n as usize;
+                }
+                n = 0;
+            }
+        }
+        total
+    }
+
+    fn blocks(rec: &bam::Record, mode: CoverageMode) -> Vec<(u64, u64)> {
+        let mut out = Vec::new();
+        coverage_blocks(rec, &mode, &mut out);
+        out.retain(|&(s, e)| e > s);
+        out
+    }
+
+    #[test]
+    fn test_blocks_split_and_deletions() {
+        let rec = sam(0, 11, "2S5M3I5N4M2D3M");
+        let split = CoverageMode {
+            split: true,
+            ..Default::default()
+        };
+        // bedtools GetBamBlocks: I and S are skipped, N splits only with
+        // -split, D always splits.
+        assert_eq!(blocks(&rec, split), vec![(10, 15), (20, 24), (26, 29)]);
+        assert_eq!(
+            blocks(&rec, CoverageMode::default()),
+            vec![(10, 24), (26, 29)]
+        );
+    }
+
+    #[test]
+    fn test_blocks_read_ends() {
+        let fwd = sam(0, 11, "5M10N5M");
+        let rev = sam(16, 11, "5M10N5M");
+        let five = CoverageMode {
+            read_end: Some(ReadEnd::FivePrime),
+            split: true,
+            ..Default::default()
+        };
+        let three = CoverageMode {
+            read_end: Some(ReadEnd::ThreePrime),
+            ..five
+        };
+        assert_eq!(blocks(&fwd, five), vec![(10, 11)]);
+        assert_eq!(blocks(&rev, five), vec![(29, 30)]);
+        assert_eq!(blocks(&fwd, three), vec![(29, 30)]);
+        assert_eq!(blocks(&rev, three), vec![(10, 11)]);
+    }
+
+    #[test]
+    fn test_blocks_fragment_size() {
+        let mode = CoverageMode {
+            fragment_size: Some(50),
+            read_end: Some(ReadEnd::FivePrime),
+            split: true,
+            ..Default::default()
+        };
+        // -fs wins over -5 and -split; forward extends right from the start,
+        // reverse extends left from the end and stops at 0.
+        assert_eq!(blocks(&sam(0, 101, "5M10N5M"), mode), vec![(100, 150)]);
+        assert_eq!(blocks(&sam(16, 101, "5M10N5M"), mode), vec![(70, 120)]);
+        assert_eq!(blocks(&sam(16, 11, "10M"), mode), vec![(0, 20)]);
+    }
+
+    #[test]
+    fn test_du_flips_only_read2_with_mapped_mate() {
+        // (flag, -du strand) per bedtools CoverageBam.
+        let cases = [
+            (65u16, false),   // read 1, forward
+            (81, true),       // read 1, reverse
+            (129, true),      // read 2, forward, mate mapped: flipped
+            (145, false),     // read 2, reverse, mate mapped: flipped
+            (137, false),     // read 2, forward, mate unmapped: not flipped
+            (153, true),      // read 2, reverse, mate unmapped: not flipped
+            (128 | 16, true), // read 2 flag without the paired flag: not flipped
+        ];
+        for (flag, want) in cases {
+            let rec = sam(flag, 11, "10M");
+            assert_eq!(filter_is_reverse(&rec, true), want, "flag {flag}");
+            assert_eq!(
+                filter_is_reverse(&rec, false),
+                rec.is_reverse(),
+                "flag {flag}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_track_strand_labels_swap_for_reverse_libraries() {
+        let strand = |t, s| TrackAccum::new(t, s).bedtools_strand();
+        assert_eq!(strand(BigwigTrack::Combined, Strandedness::Reverse), None);
+        assert_eq!(
+            strand(BigwigTrack::Forward, Strandedness::Forward),
+            Some('+')
+        );
+        assert_eq!(
+            strand(BigwigTrack::Reverse, Strandedness::Forward),
+            Some('-')
+        );
+        assert_eq!(
+            strand(BigwigTrack::Forward, Strandedness::Unstranded),
+            Some('+')
+        );
+        assert_eq!(
+            strand(BigwigTrack::Forward, Strandedness::Reverse),
+            Some('-')
+        );
+        assert_eq!(
+            strand(BigwigTrack::Reverse, Strandedness::Reverse),
+            Some('+')
+        );
+    }
+
+    fn run(
+        config: &BigwigConfig,
+        stranded: Strandedness,
+        reads: &[bam::Record],
+    ) -> GenomeCovResult {
+        let mut acc = GenomeCovAccum::new(config, stranded);
+        for r in reads {
+            acc.process_read(r, r.tid() as u32, SIZE);
+        }
+        acc.finish();
+        acc.into_result(vec![("c".to_string(), SIZE)])
+    }
+
+    fn track_bedgraph(result: &GenomeCovResult, i: usize) -> Vec<(u32, u32, u32)> {
+        result.tracks[i]
+            .intervals(&result.chrom_sizes, false)
+            .map(|(_, s, e, d)| (s, e, d))
+            .collect()
+    }
+
+    #[test]
+    fn test_fragment_lookback_keeps_window_open() {
+        // The reverse read at 101 reaches back to 70, behind the forward read
+        // at 81 that was processed first.
+        let config = BigwigConfig {
+            fragment_size: Some(50),
+            ..Default::default()
+        };
+        let reads = [sam(0, 81, "10M"), sam(16, 101, "20M")];
+        let result = run(&config, Strandedness::Unstranded, &reads);
+        assert_eq!(
+            track_bedgraph(&result, 0),
+            vec![(70, 80, 1), (80, 120, 2), (120, 130, 1)]
+        );
+    }
+
+    #[test]
+    fn test_unsorted_input_drops_tracks() {
+        let reads = [sam(0, 101, "10M"), sam(0, 51, "10M")];
+        let result = run(&BigwigConfig::default(), Strandedness::Unstranded, &reads);
+        assert!(result.unsorted);
+        assert!(track_bedgraph(&result, 0).is_empty());
+    }
+
+    #[test]
+    fn test_scaled_depth_matches_bedtools_printing() {
+        assert_eq!(scaled_depth(7, 1.0), 7.0);
+        assert_eq!(scaled_depth(3, 0.5), 1.5);
+        // float product 0.370370..., printed by bedtools as 0.37037
+        assert_eq!(scaled_depth(3, 0.123_456_7), 0.37037_f64 as f32);
+        assert_eq!(scaled_depth(1_234_567, 2.0), 2_469_130.0);
+        // Ties round half to even, as glibc printf does.
+        assert_eq!(scaled_depth(246_913, 0.5), 123_456.0);
     }
 }

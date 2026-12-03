@@ -279,6 +279,38 @@ fn run_rna(args: cli::RnaArgs, ui: &Ui) -> Result<()> {
         config.cram.decode_md = mode;
     }
 
+    if args.skip_bigwig {
+        config.bigwig.enabled = false;
+    }
+    if let Some(ref tracks) = args.bigwig_tracks {
+        config.bigwig.tracks = Some(tracks.clone());
+    }
+    if let Some(val) = args.bigwig_split {
+        config.bigwig.split = val;
+    }
+    if let Some(val) = args.bigwig_du {
+        config.bigwig.du = val;
+    }
+    if let Some(val) = args.bigwig_scale {
+        config.bigwig.scale = val;
+    }
+    if let Some(val) = args.bigwig_bga {
+        config.bigwig.bga = val;
+    }
+    if let Some(val) = args.bigwig_read_end {
+        config.bigwig.read_end = Some(val);
+    }
+    if let Some(val) = args.bigwig_fragment_size {
+        config.bigwig.fragment_size = Some(val);
+    }
+    if config.bigwig.enabled && !cfg!(feature = "bigwig") {
+        ui.warn(
+            "This build has no bigWig support (built without the `bigwig` feature), \
+             so no bigWig tracks will be written. Pass --skip-bigwig to hide this warning.",
+        );
+        config.bigwig.enabled = false;
+    }
+
     // Warn early if CRAM input is likely but no reference is provided
     if args.input.iter().any(|f| f.ends_with(".cram"))
         && args.reference.is_none()
@@ -1139,7 +1171,7 @@ fn process_single_bam(
             None
         },
         qualimap_index.as_ref(),
-        config.bigwig.enabled,
+        config.bigwig.enabled.then_some(&config.bigwig),
         config.cram_tags_for_counting(),
         rna::dupradar::counting::FeatureCountsOptions {
             count_multi_mapping: config.featurecounts.count_multi_mapping,
@@ -1524,25 +1556,39 @@ fn process_single_bam(
     }
 
     // === bigWig genome coverage tracks ===
+    #[cfg(feature = "bigwig")]
     if let Some(ref gc_result) = count_result.genomecov {
-        let bw_dir = if params.flat_output {
-            outdir.to_path_buf()
+        if gc_result.unsorted {
+            ui.warn(&format!(
+                "{bam_path} is not coordinate-sorted, so no bigWig tracks were written"
+            ));
         } else {
-            outdir.join("bigwig")
-        };
-
-        // Chromosome sizes are carried through from the count pass (BAM header
-        // order), so there is no need to re-open the BAM here.
-        let bw_outputs = rna::bigwig::write_bigwig_tracks(
-            &bw_dir,
-            &sample_name,
-            gc_result,
-            &gc_result.chrom_sizes,
-            threads,
-        )?;
-        for (label, path) in bw_outputs {
-            ui.output_item(&label, &path);
-            written_outputs.push((label, path));
+            let bw_dir = if params.flat_output {
+                outdir.to_path_buf()
+            } else {
+                outdir.join("bigwig")
+            };
+            let tracks = rna::bigwig::write_bigwig_tracks(
+                &bw_dir,
+                &sample_name,
+                gc_result,
+                config.bigwig.scale,
+                config.bigwig.bga,
+                threads,
+            )?;
+            for (track, path, written) in tracks {
+                let label = format!("bigWig ({track})");
+                if written {
+                    let p = path.display().to_string();
+                    ui.output_item(&label, &p);
+                    written_outputs.push((label, p));
+                } else {
+                    ui.warn(&format!(
+                        "{label}: no coverage, so {} was not written",
+                        path.display()
+                    ));
+                }
+            }
         }
     }
 

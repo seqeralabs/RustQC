@@ -1690,280 +1690,152 @@ fn test_parallel_cram_with_no_unplaced_reads() {
 }
 
 // ============================================================================
-// bigWig coverage track tests (bedtools genomecov + UCSC bedGraphToBigWig)
+// bigWig coverage tracks (bedtools genomecov + UCSC bedGraphToBigWig)
 // ============================================================================
+//
+// tests/expected/bigwig/test.bedGraph is real `bedtools genomecov -split -bg`
+// output (v2.31.1) for tests/data/test.bam; see tests/create_bigwig_test_data.sh.
+// The synthetic tests below pin bedtools' source semantics for the options
+// that have no real-bedtools fixture.
 
-/// Parse a 4-column bedGraph file into tuples.
-fn read_bedgraph(path: &Path) -> Vec<(String, u32, u32, u32)> {
-    fs::read_to_string(path)
-        .unwrap_or_else(|e| panic!("Failed to read bedGraph {}: {e}", path.display()))
-        .lines()
-        .filter(|l| !l.is_empty())
-        .map(|line| {
-            let parts: Vec<&str> = line.split('\t').collect();
+/// A bigWig read back base by base as merged `(chrom, start, end, value)`
+/// intervals. Undefined bases (NaN, a gap in a `-bg` track) are left out.
+#[cfg(feature = "bigwig")]
+fn read_bigwig(path: &Path, chroms: &[(String, u32)]) -> Vec<(String, u32, u32, f32)> {
+    let mut bw = bigtools::BigWigRead::open_file(path)
+        .unwrap_or_else(|e| panic!("cannot open {}: {e}", path.display()));
+    let mut out = Vec::new();
+    for (chrom, len) in chroms {
+        let values = bw.values(chrom, 0, *len).unwrap();
+        let mut i = 0;
+        while i < values.len() {
+            let (start, v) = (i, values[i]);
+            while i < values.len() && values[i].total_cmp(&v).is_eq() {
+                i += 1;
+            }
+            if !v.is_nan() {
+                out.push((chrom.clone(), start as u32, i as u32, v));
+            }
+        }
+    }
+    out
+}
+
+/// Reference names and lengths from an alignment header.
+#[cfg(feature = "bigwig")]
+fn bam_chroms(path: &str) -> Vec<(String, u32)> {
+    let reader = bam::Reader::from_path(path).unwrap();
+    let h = reader.header();
+    (0..h.target_count())
+        .map(|tid| {
             (
-                parts[0].to_string(),
-                parts[1].parse().unwrap(),
-                parts[2].parse().unwrap(),
-                parts[3].parse::<f64>().unwrap() as u32,
+                String::from_utf8_lossy(h.tid2name(tid)).to_string(),
+                h.target_len(tid).unwrap() as u32,
             )
         })
         .collect()
 }
 
-fn which_bedtools() -> Option<String> {
-    for candidate in ["/tmp/bedtools2/bin/bedtools", "bedtools"] {
-        if Command::new(candidate)
-            .arg("--version")
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false)
-        {
-            return Some(candidate.to_string());
-        }
-    }
-    None
+#[cfg(feature = "bigwig")]
+fn bedgraph(entries: &[(&str, u32, u32, f32)]) -> Vec<(String, u32, u32, f32)> {
+    entries
+        .iter()
+        .map(|&(c, s, e, v)| (c.to_string(), s, e, v))
+        .collect()
 }
 
-fn which_ucsc_tool(name: &str) -> Option<String> {
-    [format!("/tmp/{name}"), name.to_string()]
-        .into_iter()
-        .find(|candidate| Path::new(candidate).exists())
-}
-
-fn bigwig_to_bedgraph(bw: &Path, out: &Path) -> bool {
-    let bgtobg = match which_ucsc_tool("bigWigToBedGraph") {
-        Some(p) => p,
-        None => return false,
-    };
-    Command::new(&bgtobg)
-        .args([bw.to_str().unwrap(), out.to_str().unwrap()])
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
-}
-
-fn write_test_chrom_sizes(path: &Path) {
-    use rustqc::rna::bam::Read;
-    let r = bam::Reader::from_path("tests/data/test.bam").unwrap();
-    let h = r.header();
-    let mut sizes = String::new();
-    for tid in 0..h.target_count() {
-        let name = String::from_utf8_lossy(h.tid2name(tid as u32));
-        let len = h.target_len(tid as u32).unwrap_or(0);
-        sizes.push_str(&format!("{name}\t{len}\n"));
-    }
-    fs::write(path, sizes).unwrap();
-}
-
-fn sort_bedgraph_file(path: &Path) {
-    let sorted = fs::read_to_string(path).unwrap();
-    let mut lines: Vec<String> = sorted.lines().map(String::from).collect();
-    lines.sort_by(|a, b| {
-        let pa: Vec<&str> = a.split('\t').collect();
-        let pb: Vec<&str> = b.split('\t').collect();
-        pa[0].cmp(pb[0]).then_with(|| {
-            pa[1]
-                .parse::<u64>()
-                .unwrap()
-                .cmp(&pb[1].parse::<u64>().unwrap())
-        })
-    });
-    fs::write(path, lines.join("\n") + "\n").unwrap();
-}
-
-#[test]
-fn test_bigwig_combined_matches_bedtools_genomecov() {
-    if which_bedtools().is_none() || which_ucsc_tool("bigWigToBedGraph").is_none() {
-        eprintln!("Skipping bigWig cross-check: upstream tools not found");
-        return;
-    }
-
-    let root = unique_test_dir("bigwig");
-    fs::create_dir_all(&root).unwrap();
-    let chrom_sizes_path = root.join("chrom.sizes");
-    write_test_chrom_sizes(&chrom_sizes_path);
-
-    let bedtools = which_bedtools().unwrap();
-    let bg = root.join("combined.bedGraph");
-    let clip = root.join("combined.clip.bedGraph");
-    let ref_bw = root.join("ref.bigWig");
-
-    let status = Command::new(&bedtools)
-        .args(["genomecov", "-ibam", "tests/data/test.bam", "-split", "-bg"])
-        .stdout(std::process::Stdio::from(
-            std::fs::File::create(&bg).expect("create bedGraph"),
-        ))
-        .status()
-        .expect("bedtools");
-    assert!(status.success());
-    sort_bedgraph_file(&bg);
-
-    Command::new(which_ucsc_tool("bedClip").unwrap())
-        .args([
-            bg.to_str().unwrap(),
-            chrom_sizes_path.to_str().unwrap(),
-            clip.to_str().unwrap(),
-        ])
-        .status()
-        .unwrap();
-    Command::new(which_ucsc_tool("bedGraphToBigWig").unwrap())
-        .args([
-            clip.to_str().unwrap(),
-            chrom_sizes_path.to_str().unwrap(),
-            ref_bw.to_str().unwrap(),
-        ])
-        .status()
-        .unwrap();
-
-    let outdir = root.join("rustqc");
-    let output = run_rustqc_impl(outdir.to_str().unwrap(), "tests/data/test.bam", true);
-    assert!(
-        output.status.success(),
-        "rustqc failed:\n{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-
-    let rust_bw = outdir.join("bigwig/test.bigWig");
-    assert!(rust_bw.exists(), "RustQC bigWig missing");
-
-    let ref_bg = root.join("ref.bg");
-    let rust_bg = root.join("rust.bg");
-    assert!(bigwig_to_bedgraph(&ref_bw, &ref_bg));
-    assert!(bigwig_to_bedgraph(&rust_bw, &rust_bg));
-    assert_eq!(read_bedgraph(&ref_bg), read_bedgraph(&rust_bg));
-
-    let _ = fs::remove_dir_all(root);
-}
-
-#[test]
-fn test_bigwig_stranded_forward_matches_bedtools() {
-    if which_bedtools().is_none() || which_ucsc_tool("bigWigToBedGraph").is_none() {
-        eprintln!("Skipping stranded bigWig cross-check: upstream tools not found");
-        return;
-    }
-
-    let root = unique_test_dir("bigwig-stranded");
-    fs::create_dir_all(&root).unwrap();
-    let chrom_sizes_path = root.join("chrom.sizes");
-    write_test_chrom_sizes(&chrom_sizes_path);
-
-    let bedtools = which_bedtools().unwrap();
-    let bg = root.join("forward.bedGraph");
-    let clip = root.join("forward.clip.bedGraph");
-    let ref_bw = root.join("ref.forward.bigWig");
-
-    let status = Command::new(&bedtools)
-        .args([
-            "genomecov",
-            "-ibam",
-            "tests/data/test.bam",
-            "-split",
-            "-du",
-            "-strand",
-            "+",
-            "-bg",
-        ])
-        .stdout(std::process::Stdio::from(
-            std::fs::File::create(&bg).expect("create bedGraph"),
-        ))
-        .status()
-        .expect("bedtools");
-    assert!(status.success());
-    sort_bedgraph_file(&bg);
-
-    Command::new(which_ucsc_tool("bedClip").unwrap())
-        .args([
-            bg.to_str().unwrap(),
-            chrom_sizes_path.to_str().unwrap(),
-            clip.to_str().unwrap(),
-        ])
-        .status()
-        .unwrap();
-    Command::new(which_ucsc_tool("bedGraphToBigWig").unwrap())
-        .args([
-            clip.to_str().unwrap(),
-            chrom_sizes_path.to_str().unwrap(),
-            ref_bw.to_str().unwrap(),
-        ])
-        .status()
-        .unwrap();
-
-    let outdir = root.join("rustqc");
-    let binary = rustqc_binary();
-    let output = Command::new(&binary)
-        .args([
-            "rna",
-            "tests/data/test.bam",
-            "--gtf",
-            "tests/data/test.gtf",
-            "--outdir",
-            outdir.to_str().unwrap(),
-            "--stranded",
-            "forward",
-            "--skip-dup-check",
-        ])
+/// Run rustqc and return its output directory.
+fn run_bigwig(root: &Path, label: &str, bam: &Path, gtf: &Path, extra: &[&str]) -> PathBuf {
+    let outdir = root.join(label);
+    let output = Command::new(rustqc_binary())
+        .args(["rna", "--skip-dup-check", "--gtf"])
+        .arg(gtf)
+        .arg("--outdir")
+        .arg(&outdir)
+        .arg(bam)
+        .args(extra)
         .output()
-        .expect("rustqc");
+        .expect("Failed to execute rustqc");
     assert!(
         output.status.success(),
-        "rustqc failed:\n{}",
+        "rustqc failed ({label}):\n{}",
         String::from_utf8_lossy(&output.stderr)
     );
+    outdir
+}
 
-    let rust_bw = outdir.join("bigwig/test.forward.bigWig");
-    assert!(rust_bw.exists());
+/// The combined track, read back from the bigWig container, matches real
+/// `bedtools genomecov -split -bg` output on both the sequential and the
+/// parallel path; `-bga` and `-scale` follow from the same reference.
+#[cfg(feature = "bigwig")]
+#[test]
+fn test_bigwig_combined_matches_bedtools_fixture() {
+    let root = unique_test_dir("bigwig-fixture");
+    let bam = Path::new("tests/data/test.bam");
+    let gtf = Path::new("tests/data/test.gtf");
+    let chroms = bam_chroms("tests/data/test.bam");
+    let expected: Vec<(String, u32, u32, f32)> =
+        fs::read_to_string("tests/expected/bigwig/test.bedGraph")
+            .unwrap()
+            .lines()
+            .map(|line| {
+                let f: Vec<&str> = line.split('\t').collect();
+                (
+                    f[0].to_string(),
+                    f[1].parse().unwrap(),
+                    f[2].parse().unwrap(),
+                    f[3].parse().unwrap(),
+                )
+            })
+            .collect();
+    assert_eq!(expected.len(), 738);
 
-    let ref_bg = root.join("ref.bg");
-    let rust_bg = root.join("rust.bg");
-    assert!(bigwig_to_bedgraph(&ref_bw, &ref_bg));
-    assert!(bigwig_to_bedgraph(&rust_bw, &rust_bg));
-    assert_eq!(read_bedgraph(&ref_bg), read_bedgraph(&rust_bg));
+    for threads in ["1", "4"] {
+        let out = run_bigwig(&root, &format!("t{threads}"), bam, gtf, &["-t", threads]);
+        let got = read_bigwig(&out.join("bigwig/test.bigWig"), &chroms);
+        assert_eq!(got, expected, "combined track, threads={threads}");
+        assert!(!out.join("bigwig/test.forward.bigWig").exists());
+    }
+
+    // -bga: the same intervals with every gap (and untouched contig) at 0.
+    let out = run_bigwig(&root, "bga", bam, gtf, &["--bigwig-bga"]);
+    let got = read_bigwig(&out.join("bigwig/test.bigWig"), &chroms);
+    assert_eq!(
+        got.iter()
+            .filter(|r| r.3 != 0.0)
+            .cloned()
+            .collect::<Vec<_>>(),
+        expected
+    );
+    let covered: u32 = got.iter().map(|r| r.2 - r.1).sum();
+    assert_eq!(covered, chroms.iter().map(|c| c.1).sum::<u32>());
+
+    // -scale 0.5
+    let out = run_bigwig(&root, "scale", bam, gtf, &["--bigwig-scale", "0.5"]);
+    let got = read_bigwig(&out.join("bigwig/test.bigWig"), &chroms);
+    let halved: Vec<_> = expected
+        .iter()
+        .map(|(c, s, e, v)| (c.clone(), *s, *e, v * 0.5))
+        .collect();
+    assert_eq!(got, halved);
 
     let _ = fs::remove_dir_all(root);
 }
 
-/// Build a synthetic BAM exercising every bigWig strand/CIGAR/flag edge case,
-/// and confirm the combined and per-strand tracks match `bedtools genomecov`
-/// exactly. The reads deliberately cover:
-///
-/// - read-1 forward/reverse (never strand-flipped under `-du`)
-/// - read-2 forward/reverse with mate **mapped** (flipped under `-du`)
-/// - read-2 forward/reverse with mate **unmapped** (NOT flipped — the subtle
-///   case: bedtools only flips when the mate is mapped)
-/// - read-1 with an unmapped mate, and single-end reads (no flip)
-/// - spliced (`N`) and deletion (`D`) CIGARs (`-split` block boundaries)
-/// - a read overhanging the chromosome end (clamping)
-/// - secondary, duplicate, QC-fail and supplementary alignments (all counted)
-/// - a fully unmapped read (ignored)
-/// - a second chromosome (exercises the parallel per-chromosome merge)
-///
-/// Run at one and four threads to cover the sequential and parallel paths.
-#[test]
-fn test_bigwig_strand_edge_cases_match_bedtools() {
-    if which_bedtools().is_none()
-        || which_ucsc_tool("bigWigToBedGraph").is_none()
-        || which_ucsc_tool("bedClip").is_none()
-        || which_ucsc_tool("bedGraphToBigWig").is_none()
-    {
-        eprintln!("Skipping bigWig strand edge-case cross-check: upstream tools not found");
-        return;
-    }
-
-    let root = unique_test_dir("bigwig-strand-edge");
-    let bam = root.join("strand.bam");
-    let gtf = root.join("strand.gtf");
-    let chrom_sizes = root.join("chrom.sizes");
-
-    // SEQ/QUAL are 10 bases for every record (query length is 10 for 10M,
-    // 5M5N5M and 5M2D5M alike), so a single constant pair suffices.
+/// Synthetic BAM covering every strand, CIGAR and flag case that matters to
+/// `bedtools genomecov`: read 1/2 on each strand with the mate mapped and
+/// unmapped (`-du` flips read 2 only when its mate is mapped), single-end
+/// reads, `N` and `D` CIGARs, a read past the contig end (clipped),
+/// secondary/duplicate/QC-fail/supplementary records (all counted), an
+/// unmapped read (ignored) and a second contig.
+#[cfg(feature = "bigwig")]
+fn write_bigwig_edge_bam(root: &Path) -> (PathBuf, PathBuf) {
+    let bam = root.join("edge.bam");
+    let gtf = root.join("edge.gtf");
     write_bam_fixture(
         &bam,
         &[("chrTest", 300), ("chrTest2", 200)],
         &[
-            // chrTest — coordinate-sorted
             "r1_fwd_mm\t65\tchrTest\t11\t60\t10M\t*\t0\t0\tAAAAAAAAAA\tIIIIIIIIII",
             "r1_rev_mm\t81\tchrTest\t31\t60\t10M\t*\t0\t0\tAAAAAAAAAA\tIIIIIIIIII",
             "r2_fwd_mm\t129\tchrTest\t51\t60\t10M\t*\t0\t0\tAAAAAAAAAA\tIIIIIIIIII",
@@ -1980,130 +1852,184 @@ fn test_bigwig_strand_edge_cases_match_bedtools() {
             "qcfail_fwd\t512\tchrTest\t241\t60\t10M\t*\t0\t0\tAAAAAAAAAA\tIIIIIIIIII",
             "supp_fwd\t2048\tchrTest\t251\t60\t10M\t*\t0\t0\tAAAAAAAAAA\tIIIIIIIIII",
             "clipend_fwd\t0\tchrTest\t295\t60\t10M\t*\t0\t0\tAAAAAAAAAA\tIIIIIIIIII",
-            // chrTest2
             "t2_fwd\t0\tchrTest2\t11\t60\t10M\t*\t0\t0\tAAAAAAAAAA\tIIIIIIIIII",
             "t2_rev\t16\tchrTest2\t51\t60\t10M\t*\t0\t0\tAAAAAAAAAA\tIIIIIIIIII",
-            // unmapped read (sorted last) — must be ignored by both tools
             "unmapped\t4\t*\t0\t0\t*\t*\t0\t0\tAAAAAAAAAA\tIIIIIIIIII",
         ],
     );
     write_test_gtf(&gtf, &["chrTest", "chrTest2"]);
-    fs::write(&chrom_sizes, "chrTest\t300\nchrTest2\t200\n").unwrap();
+    (bam, gtf)
+}
 
-    let bedtools = which_bedtools().unwrap();
-    let binary = rustqc_binary();
+/// Default tracks (the nf-core/rnaseq set) on the edge-case BAM, for forward
+/// and reverse libraries and both code paths. Expected values follow bedtools
+/// `CoverageBam`: only unmapped reads are dropped, `-split` breaks at `N` and
+/// `D`, and `-du -strand` uses the flipped read-2 strand.
+#[cfg(feature = "bigwig")]
+#[test]
+fn test_bigwig_default_tracks_follow_bedtools_semantics() {
+    let root = unique_test_dir("bigwig-edge");
+    let (bam, gtf) = write_bigwig_edge_bam(&root);
+    let chroms = vec![("chrTest".to_string(), 300), ("chrTest2".to_string(), 200)];
 
-    // (track filename suffix, bedtools genomecov strand args)
-    let tracks: [(&str, &[&str]); 3] = [
-        ("strand.bigWig", &["-split"]),
-        ("strand.forward.bigWig", &["-split", "-du", "-strand", "+"]),
-        ("strand.reverse.bigWig", &["-split", "-du", "-strand", "-"]),
-    ];
+    // -split -bg
+    let combined = bedgraph(&[
+        ("chrTest", 10, 20, 1.0),
+        ("chrTest", 30, 40, 1.0),
+        ("chrTest", 50, 60, 1.0),
+        ("chrTest", 70, 80, 1.0),
+        ("chrTest", 90, 100, 1.0),
+        ("chrTest", 110, 120, 1.0),
+        ("chrTest", 130, 140, 1.0),
+        ("chrTest", 150, 160, 2.0),
+        ("chrTest", 170, 180, 1.0),
+        ("chrTest", 190, 195, 1.0),
+        ("chrTest", 200, 205, 1.0),
+        ("chrTest", 210, 215, 1.0),
+        ("chrTest", 217, 222, 1.0),
+        ("chrTest", 230, 260, 1.0),
+        ("chrTest", 294, 300, 1.0),
+        ("chrTest2", 10, 20, 1.0),
+        ("chrTest2", 50, 60, 1.0),
+    ]);
+    // -split -du -strand +
+    let plus = bedgraph(&[
+        ("chrTest", 10, 20, 1.0),
+        ("chrTest", 70, 80, 1.0),
+        ("chrTest", 90, 100, 1.0),
+        ("chrTest", 130, 140, 1.0),
+        ("chrTest", 150, 160, 2.0),
+        ("chrTest", 190, 195, 1.0),
+        ("chrTest", 200, 205, 1.0),
+        ("chrTest", 210, 215, 1.0),
+        ("chrTest", 217, 222, 1.0),
+        ("chrTest", 230, 260, 1.0),
+        ("chrTest", 294, 300, 1.0),
+        ("chrTest2", 10, 20, 1.0),
+    ]);
+    // -split -du -strand -
+    let minus = bedgraph(&[
+        ("chrTest", 30, 40, 1.0),
+        ("chrTest", 50, 60, 1.0),
+        ("chrTest", 110, 120, 1.0),
+        ("chrTest", 170, 180, 1.0),
+        ("chrTest2", 50, 60, 1.0),
+    ]);
 
     for threads in ["1", "4"] {
-        let outdir = root.join(format!("out_t{threads}"));
-        let output = Command::new(&binary)
-            .args([
-                "rna",
-                bam.to_str().unwrap(),
-                "--gtf",
-                gtf.to_str().unwrap(),
-                "--outdir",
-                outdir.to_str().unwrap(),
-                "--stranded",
-                "forward",
-                "--threads",
-                threads,
-                "--skip-dup-check",
-            ])
-            .output()
-            .expect("rustqc");
-        assert!(
-            output.status.success(),
-            "rustqc failed (threads={threads}):\n{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-
-        for (suffix, strand_args) in &tracks {
-            let label = format!("threads={threads} track={suffix}");
-
-            // Reference: bedtools genomecov -> bedClip -> bedGraphToBigWig.
-            let raw = root.join(format!("ref.{threads}.{suffix}.bg"));
-            let mut args: Vec<&str> = vec!["genomecov", "-ibam", bam.to_str().unwrap()];
-            args.extend_from_slice(strand_args);
-            args.push("-bg");
-            let status = Command::new(&bedtools)
-                .args(&args)
-                .stdout(std::process::Stdio::from(
-                    std::fs::File::create(&raw).expect("create bedGraph"),
-                ))
-                .status()
-                .expect("bedtools");
-            assert!(status.success(), "bedtools failed for {label}");
-            sort_bedgraph_file(&raw);
-
-            let clip = root.join(format!("ref.{threads}.{suffix}.clip.bg"));
-            Command::new(which_ucsc_tool("bedClip").unwrap())
-                .args([
-                    raw.to_str().unwrap(),
-                    chrom_sizes.to_str().unwrap(),
-                    clip.to_str().unwrap(),
-                ])
-                .status()
-                .unwrap();
-            let ref_bw = root.join(format!("ref.{threads}.{suffix}.bw"));
-            Command::new(which_ucsc_tool("bedGraphToBigWig").unwrap())
-                .args([
-                    clip.to_str().unwrap(),
-                    chrom_sizes.to_str().unwrap(),
-                    ref_bw.to_str().unwrap(),
-                ])
-                .status()
-                .unwrap();
-
-            // bedtools emits no per-strand track when there is zero coverage;
-            // RustQC likewise skips the file. Treat "no reference intervals"
-            // and "no RustQC file" as consistent.
-            let ref_bg = root.join(format!("ref.{threads}.{suffix}.dec.bg"));
-            let has_ref =
-                bigwig_to_bedgraph(&ref_bw, &ref_bg) && !read_bedgraph(&ref_bg).is_empty();
-
-            if !has_ref {
-                continue;
-            }
-            let rust_bw = outdir.join(format!("bigwig/{suffix}"));
-            assert!(rust_bw.exists(), "missing RustQC bigWig for {label}");
-            let rust_bg = root.join(format!("rust.{threads}.{suffix}.dec.bg"));
-            assert!(
-                bigwig_to_bedgraph(&rust_bw, &rust_bg),
-                "decode failed {label}"
-            );
-            assert_eq!(
-                read_bedgraph(&ref_bg),
-                read_bedgraph(&rust_bg),
-                "bedGraph mismatch for {label}"
-            );
+        for (lib, fwd, rev) in [("forward", &plus, &minus), ("reverse", &minus, &plus)] {
+            let label = format!("{lib}-t{threads}");
+            let out = run_bigwig(&root, &label, &bam, &gtf, &["-s", lib, "-t", threads]);
+            let read = |name: &str| read_bigwig(&out.join("bigwig").join(name), &chroms);
+            assert_eq!(read("edge.bigWig"), combined, "{label} combined");
+            assert_eq!(&read("edge.forward.bigWig"), fwd, "{label} forward");
+            assert_eq!(&read("edge.reverse.bigWig"), rev, "{label} reverse");
         }
     }
 
     let _ = fs::remove_dir_all(root);
 }
 
-/// Per-strand bigWig tracks are only produced when meaningful, and empty
-/// tracks are skipped rather than written as stubs. Uses a forward-only BAM:
-///
-/// - unstranded run -> only the combined `{sample}.bigWig`
-/// - `--stranded forward` run -> combined + forward present, but the reverse
-///   track has zero coverage and so its file is omitted
-///
-/// Tool-independent: asserts file presence/absence, not coverage values.
+/// Every non-default option on the edge-case BAM, one at a time.
+#[cfg(feature = "bigwig")]
+#[test]
+fn test_bigwig_options_follow_bedtools_semantics() {
+    let root = unique_test_dir("bigwig-options");
+    let (bam, gtf) = write_bigwig_edge_bam(&root);
+    let chroms = vec![("chrTest".to_string(), 300), ("chrTest2".to_string(), 200)];
+    let run = |label: &str, extra: &[&str], file: &str| {
+        let out = run_bigwig(&root, label, &bam, &gtf, extra);
+        read_bigwig(&out.join("bigwig").join(file), &chroms)
+    };
+
+    // No -split: the N gap is covered, the D gap is not (no -ignoreD).
+    let got = run("nosplit", &["--bigwig-split=false"], "edge.bigWig");
+    assert!(got.contains(&("chrTest".into(), 190, 205, 1.0)));
+    assert!(got.contains(&("chrTest".into(), 210, 215, 1.0)));
+
+    // No -du: read 2 keeps its own strand, so r2_fwd_mm (50-60) is on + and
+    // r2_rev_mm (70-80) on -.
+    let minus = run(
+        "nodu",
+        &[
+            "-s",
+            "forward",
+            "--bigwig-du=false",
+            "--bigwig-tracks",
+            "reverse",
+        ],
+        "edge.reverse.bigWig",
+    );
+    assert_eq!(
+        minus,
+        bedgraph(&[
+            ("chrTest", 30, 40, 1.0),
+            ("chrTest", 70, 80, 1.0),
+            ("chrTest", 110, 120, 1.0),
+            ("chrTest", 170, 180, 1.0),
+            ("chrTest2", 50, 60, 1.0),
+        ])
+    );
+
+    // -strand on an unstranded library: forward is genome +, no label swap.
+    let out = run_bigwig(
+        &root,
+        "unstranded-fwd",
+        &bam,
+        &gtf,
+        &["--bigwig-tracks", "forward"],
+    );
+    assert!(!out.join("bigwig/edge.bigWig").exists());
+    assert_eq!(
+        read_bigwig(&out.join("bigwig/edge.forward.bigWig"), &chroms)[0],
+        ("chrTest".into(), 10, 20, 1.0)
+    );
+
+    // -5: forward reads at their start, reverse reads at their last base.
+    let got = run("five", &["--bigwig-read-end", "5p"], "edge.bigWig");
+    assert_eq!(
+        &got[..5],
+        &bedgraph(&[
+            ("chrTest", 10, 11, 1.0),
+            ("chrTest", 39, 40, 1.0),
+            ("chrTest", 50, 51, 1.0),
+            ("chrTest", 79, 80, 1.0),
+            ("chrTest", 90, 91, 1.0),
+        ])[..]
+    );
+    // The spliced read's 5' end is its start, the clipped read's start is kept.
+    assert!(got.contains(&("chrTest".into(), 190, 191, 1.0)));
+    assert!(got.contains(&("chrTest".into(), 294, 295, 1.0)));
+
+    // -3: the spliced read ends at 205, the read past the contig end has its
+    // 3' end off the contig and adds nothing.
+    let got = run("three", &["--bigwig-read-end", "3p"], "edge.bigWig");
+    assert!(got.contains(&("chrTest".into(), 204, 205, 1.0)));
+    assert!(got.contains(&("chrTest".into(), 30, 31, 1.0)));
+    assert!(!got.iter().any(|r| r.0 == "chrTest" && r.2 > 260));
+
+    // -fs 25: forward reads extend right from their start, reverse reads left
+    // from their end (r1_rev_mm ends at 40, so 15-40).
+    let got = run("fs", &["--bigwig-fragment-size", "25"], "edge.bigWig");
+    assert_eq!(
+        &got[..3],
+        &bedgraph(&[
+            ("chrTest", 10, 15, 1.0),
+            ("chrTest", 15, 35, 2.0),
+            ("chrTest", 35, 40, 1.0),
+        ])[..]
+    );
+
+    let _ = fs::remove_dir_all(root);
+}
+
+/// An empty per-strand track is skipped with a warning rather than failing
+/// the run, and unstranded libraries get only the combined track.
 #[test]
 fn test_bigwig_per_strand_track_presence() {
     let root = unique_test_dir("bigwig-presence");
     let bam = root.join("fwdonly.bam");
     let gtf = root.join("fwdonly.gtf");
-
-    // Two forward single-end reads (FLAG 0): all coverage is on the + strand.
     write_bam_fixture(
         &bam,
         &[("chrP", 1000)],
@@ -2113,46 +2039,20 @@ fn test_bigwig_per_strand_track_presence() {
         ],
     );
     write_test_gtf(&gtf, &["chrP"]);
-    let binary = rustqc_binary();
 
-    let run = |outdir: &Path, stranded: Option<&str>| {
-        let mut args = vec![
-            "rna",
-            bam.to_str().unwrap(),
-            "--gtf",
-            gtf.to_str().unwrap(),
-            "--outdir",
-            outdir.to_str().unwrap(),
-            "--skip-dup-check",
-        ];
-        if let Some(s) = stranded {
-            args.push("--stranded");
-            args.push(s);
-        }
-        let output = Command::new(&binary).args(&args).output().expect("rustqc");
-        assert!(
-            output.status.success(),
-            "rustqc failed:\n{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-    };
+    let unstranded = run_bigwig(&root, "unstranded", &bam, &gtf, &[]);
+    let forward = run_bigwig(&root, "forward", &bam, &gtf, &["-s", "forward"]);
+    let skipped = run_bigwig(&root, "skipped", &bam, &gtf, &["--skip-bigwig"]);
+    let has = |dir: &Path, name: &str| dir.join("bigwig").join(name).exists();
 
-    // Unstranded: combined only, no per-strand tracks.
-    let unstranded = root.join("unstranded");
-    run(&unstranded, None);
-    assert!(unstranded.join("bigwig/fwdonly.bigWig").exists());
-    assert!(!unstranded.join("bigwig/fwdonly.forward.bigWig").exists());
-    assert!(!unstranded.join("bigwig/fwdonly.reverse.bigWig").exists());
-
-    // Stranded forward: forward populated, reverse empty -> file skipped.
-    let forward = root.join("forward");
-    run(&forward, Some("forward"));
-    assert!(forward.join("bigwig/fwdonly.bigWig").exists());
-    assert!(forward.join("bigwig/fwdonly.forward.bigWig").exists());
-    assert!(
-        !forward.join("bigwig/fwdonly.reverse.bigWig").exists(),
-        "empty reverse track should be skipped, not written as a stub"
-    );
+    let bigwig = cfg!(feature = "bigwig");
+    assert_eq!(has(&unstranded, "fwdonly.bigWig"), bigwig);
+    assert!(!has(&unstranded, "fwdonly.forward.bigWig"));
+    assert!(!has(&unstranded, "fwdonly.reverse.bigWig"));
+    assert_eq!(has(&forward, "fwdonly.bigWig"), bigwig);
+    assert_eq!(has(&forward, "fwdonly.forward.bigWig"), bigwig);
+    assert!(!has(&forward, "fwdonly.reverse.bigWig"));
+    assert!(!skipped.join("bigwig").exists());
 
     let _ = fs::remove_dir_all(root);
 }
