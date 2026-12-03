@@ -610,7 +610,7 @@ where
 /// - Y-axis values divided by 1000
 /// - No gridlines, black border around plot area
 /// - X-axis labels every 20% (matching R's default tick selection for 0–100)
-/// - Integer axis labels (no decimals)
+/// - Axis labels without trailing zeros (fractional only when R's ticks are)
 ///
 /// # Arguments
 /// * `result` — junction saturation analysis results
@@ -737,7 +737,9 @@ where
         .axis_desc_style(("sans-serif", ps(14.0)))
         .x_labels(6) // 0, 20, 40, 60, 80, 100
         .x_label_formatter(&|v| format!("{}", *v as i64))
-        .y_label_formatter(&|v| format!("{}", *v as i64))
+        // R picks fractional ticks for small ranges, so keep the decimals
+        // rather than truncating 0.5 to "0".
+        .y_label_formatter(&|v| format_tick(*v))
         .disable_mesh() // no gridlines (matching upstream R default)
         .draw()?;
 
@@ -1002,7 +1004,10 @@ where
         .axis_desc_style(("sans-serif", ps(12.0)))
         .x_labels(6) // 0, 100, 200, 300, 400, 500
         .x_label_formatter(&|v| format!("{}", *v as i64))
-        .y_label_formatter(&|v| format!("{}", *v as i64))
+        // axis(side=2, at=0:ym): one tick per integer. With the default tick
+        // count plotters picks a 0.5 step, which printed every integer twice.
+        .y_labels(ym as usize + 1)
+        .y_label_formatter(&|v| format_tick(*v))
         .disable_mesh() // no gridlines (matching upstream R default)
         .draw()?;
 
@@ -1191,6 +1196,20 @@ where
     Ok(())
 }
 
+/// Format an axis tick value without trailing zeros: 3.0 → "3", 2.5 → "2.5".
+///
+/// Rounds to six decimals first, so floating-point noise in tick positions
+/// (0.30000000000000004) doesn't leak into the label.
+fn format_tick(v: f64) -> String {
+    let s = format!("{:.6}", v);
+    let s = s.trim_end_matches('0').trim_end_matches('.');
+    if s == "-0" {
+        "0".to_string()
+    } else {
+        s.to_string()
+    }
+}
+
 // ============================================================================
 // Tests
 // ============================================================================
@@ -1198,6 +1217,16 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_format_tick() {
+        assert_eq!(format_tick(0.0), "0");
+        assert_eq!(format_tick(-0.0), "0");
+        assert_eq!(format_tick(3.0), "3");
+        assert_eq!(format_tick(2.5), "2.5");
+        assert_eq!(format_tick(0.1 + 0.2), "0.3");
+        assert_eq!(format_tick(150.0), "150");
+    }
 
     #[test]
     fn test_compute_weighted_mean_sd() {
