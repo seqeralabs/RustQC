@@ -124,6 +124,7 @@ fn render_inner_distance<DB: DrawingBackend>(
 where
     DB::ErrorType: 'static,
 {
+    crate::rna::fonts::ensure_registered();
     use plotters::style::text_anchor::{HPos, Pos, VPos};
 
     let ps = |v: f64| (v * pxs) as u32;
@@ -185,9 +186,8 @@ where
     top_area.draw(&Text::new(
         title_text,
         (cx, (pxs * 4.0) as i32),
-        ("sans-serif", ps(14.0))
+        ("sans-serif", ps(14.0), FontStyle::Bold)
             .into_font()
-            .style(FontStyle::Bold)
             .color(&BLACK)
             .pos(Pos::new(HPos::Center, VPos::Top)),
     ))?;
@@ -485,6 +485,7 @@ fn render_pie_chart<DB: DrawingBackend>(
 where
     DB::ErrorType: 'static,
 {
+    crate::rna::fonts::ensure_registered();
     use plotters::style::text_anchor::{HPos, Pos, VPos};
 
     let ps = |v: f64| (v * pxs) as i32;
@@ -666,6 +667,7 @@ fn render_junction_saturation<DB: DrawingBackend>(
 where
     DB::ErrorType: 'static,
 {
+    crate::rna::fonts::ensure_registered();
     let ps = |v: f64| (v * pxs) as u32;
 
     root.fill(&WHITE)?;
@@ -935,6 +937,7 @@ fn render_read_duplication<DB: DrawingBackend>(
 where
     DB::ErrorType: 'static,
 {
+    crate::rna::fonts::ensure_registered();
     use plotters::style::text_anchor::{HPos, Pos, VPos};
 
     let ps = |v: f64| (v * pxs) as u32;

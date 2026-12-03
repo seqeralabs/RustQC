@@ -110,6 +110,7 @@ fn render_coverage_profile<DB: DrawingBackend>(
 where
     DB::ErrorType: 'static,
 {
+    crate::rna::fonts::ensure_registered();
     let ps = |v: f64| (v * pxs) as u32;
 
     // Fill chart background
@@ -125,9 +126,8 @@ where
     // Use HPos::Center anchor so titles are truly centered across the full image width.
     use plotters::style::text_anchor::{HPos, Pos, VPos};
 
-    let title_style = ("sans-serif", ps(24.0) as f64)
+    let title_style = ("sans-serif", ps(24.0) as f64, FontStyle::Bold)
         .into_font()
-        .style(FontStyle::Bold)
         .color(&TITLE_COLOR)
         .pos(Pos::new(HPos::Center, VPos::Top));
     let subtitle_style = ("sans-serif", ps(16.0) as f64)
@@ -244,6 +244,7 @@ fn render_coverage_histogram<DB: DrawingBackend>(
 where
     DB::ErrorType: 'static,
 {
+    crate::rna::fonts::ensure_registered();
     let ps = |v: f64| (v * pxs) as u32;
 
     root.fill(&CHART_BG).map_err(|e| anyhow::anyhow!("{}", e))?;
@@ -254,9 +255,8 @@ where
     let title = "Coverage Histogram (0-50X)";
     use plotters::style::text_anchor::{HPos, Pos, VPos};
 
-    let title_style = ("sans-serif", ps(24.0) as f64)
+    let title_style = ("sans-serif", ps(24.0) as f64, FontStyle::Bold)
         .into_font()
-        .style(FontStyle::Bold)
         .color(&TITLE_COLOR)
         .pos(Pos::new(HPos::Center, VPos::Top));
     let subtitle_style = ("sans-serif", ps(16.0) as f64)
@@ -484,6 +484,7 @@ fn render_pie_chart<DB: DrawingBackend>(
 where
     DB::ErrorType: 'static,
 {
+    crate::rna::fonts::ensure_registered();
     let ps = |v: f64| (v * pxs) as i32;
     let psu = |v: f64| (v * pxs) as u32;
 
@@ -497,9 +498,8 @@ where
     // Use HPos::Center anchor so titles are truly centered across the full image width.
     use plotters::style::text_anchor::{HPos, Pos, VPos};
 
-    let title_style = ("sans-serif", ps(24.0) as f64)
+    let title_style = ("sans-serif", ps(24.0) as f64, FontStyle::Bold)
         .into_font()
-        .style(FontStyle::Bold)
         .color(&TITLE_COLOR)
         .pos(Pos::new(HPos::Center, VPos::Top));
     let subtitle_style = ("sans-serif", ps(16.0) as f64)
@@ -666,7 +666,15 @@ where
 
         // Label box dimensions — tighter padding to match JFreeChart
         let font_size = ps(14.0) as f64;
-        let text_w = estimate_text_width(label_text, font_size) as i32;
+        let text_style = ("sans-serif", font_size)
+            .into_font()
+            .color(&BLACK)
+            .into_text_style(root);
+        // Never narrower than the rendered text, so long labels cannot overflow the box.
+        let measured_w = root
+            .estimate_text_size(label_text, &text_style)
+            .map_or(0, |(tw, _)| tw as i32);
+        let text_w = (estimate_text_width(label_text, font_size) as i32).max(measured_w);
         let text_h = ps(14.0);
         let pad_x = ps(3.0);
         let pad_y = ps(2.0);
@@ -711,14 +719,17 @@ where
         ))
         .map_err(|e| anyhow::anyhow!("{}", e))?;
 
-        // Draw label text
-        let text_style = ("sans-serif", font_size)
-            .into_font()
-            .color(&BLACK)
-            .into_text_style(root);
-
-        root.draw_text(label_text, &text_style, (box_x + pad_x, box_y + pad_y))
-            .map_err(|e| anyhow::anyhow!("{}", e))?;
+        // Draw label text. For top-anchored text plotters' PNG (ab_glyph) backend
+        // puts the baseline only 0.5·size below the anchor, so DejaVu capitals
+        // (~0.63·size tall) would cross the box's top border; the SVG backend uses
+        // ~0.61·size. Shifting down by 0.2·size keeps the text inside the box in both.
+        let text_dy = (font_size * 0.2).round() as i32;
+        root.draw_text(
+            label_text,
+            &text_style,
+            (box_x + pad_x, box_y + pad_y + text_dy),
+        )
+        .map_err(|e| anyhow::anyhow!("{}", e))?;
     }
 
     Ok(())
