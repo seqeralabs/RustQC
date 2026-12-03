@@ -20,7 +20,7 @@ cargo build --release
 ```
 
 See the [Installation](../getting-started/installation/) page for system
-dependency requirements (libfontconfig).
+dependency requirements (only a Rust toolchain).
 
 ## Running tests
 

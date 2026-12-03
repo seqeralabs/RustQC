@@ -6,19 +6,7 @@ Thanks for your interest in contributing to RustQC! This document covers how to 
 
 ### Prerequisites
 
-You need a working Rust toolchain (stable) and libfontconfig (for plot rendering). BAM/SAM/CRAM I/O is handled by the pure-Rust [noodles](https://crates.io/crates/noodles) crate — no htslib or cmake required.
-
-On Ubuntu/Debian:
-
-```bash
-sudo apt-get install libfontconfig1-dev
-```
-
-On macOS (with Homebrew):
-
-```bash
-brew install fontconfig
-```
+You need a working Rust toolchain (stable); nothing else. BAM/SAM/CRAM I/O is handled by the pure-Rust [noodles](https://crates.io/crates/noodles) crate, and plot fonts are bundled, so no htslib, cmake, C++ compiler or fontconfig is required.
 
 ### Building
 

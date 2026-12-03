@@ -482,6 +482,7 @@ fn render_density_scatter<DB: DrawingBackend>(
 where
     DB::ErrorType: 'static,
 {
+    crate::rna::fonts::ensure_registered();
     let ps = |v: f64| (v * pxs) as u32;
 
     root.fill(&WHITE)?;
@@ -493,9 +494,8 @@ where
     top_area.draw(&Text::new(
         title.to_string(),
         (cx, (pxs * 4.0) as i32),
-        ("sans-serif", ps(18.0))
+        ("sans-serif", ps(18.0), FontStyle::Bold)
             .into_font()
-            .style(FontStyle::Bold)
             .color(&BLACK)
             .pos(plotters::style::text_anchor::Pos::new(
                 plotters::style::text_anchor::HPos::Center,
@@ -863,6 +863,7 @@ fn render_boxplot<DB: DrawingBackend>(
 where
     DB::ErrorType: 'static,
 {
+    crate::rna::fonts::ensure_registered();
     let ps = |v: f64| (v * pxs) as u32;
 
     root.fill(&WHITE)?;
@@ -874,9 +875,8 @@ where
     top_area.draw(&Text::new(
         title.to_string(),
         (cx, (pxs * 4.0) as i32),
-        ("sans-serif", ps(18.0))
+        ("sans-serif", ps(18.0), FontStyle::Bold)
             .into_font()
-            .style(FontStyle::Bold)
             .color(&BLACK)
             .pos(plotters::style::text_anchor::Pos::new(
                 plotters::style::text_anchor::HPos::Center,
@@ -1120,6 +1120,7 @@ fn render_histogram<DB: DrawingBackend>(
 where
     DB::ErrorType: 'static,
 {
+    crate::rna::fonts::ensure_registered();
     let ps = |v: f64| (v * pxs) as u32;
 
     root.fill(&WHITE)?;
@@ -1131,9 +1132,8 @@ where
     top_area.draw(&Text::new(
         title.to_string(),
         (cx, (pxs * 4.0) as i32),
-        ("sans-serif", ps(18.0))
+        ("sans-serif", ps(18.0), FontStyle::Bold)
             .into_font()
-            .style(FontStyle::Bold)
             .color(&BLACK)
             .pos(plotters::style::text_anchor::Pos::new(
                 plotters::style::text_anchor::HPos::Center,

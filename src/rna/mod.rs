@@ -7,6 +7,7 @@ pub mod bam;
 pub mod bam_flags;
 pub mod dupradar;
 pub mod featurecounts;
+pub(crate) mod fonts;
 pub mod preseq;
 pub mod qualimap;
 pub mod rng;

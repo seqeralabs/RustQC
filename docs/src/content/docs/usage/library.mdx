@@ -20,8 +20,8 @@ rustqc = "0.2.1"  # Or whatever the latest release is
 ```
 
 SAM/BAM/CRAM I/O is handled by the pure-Rust [noodles](https://crates.io/crates/noodles)
-crate. No C++ compiler, htslib or cmake is needed to build it. No runtime dependencies are added beyond what the
-binary already needs.
+crate and the plot fonts are bundled, so building it needs only a Rust toolchain: no C++ compiler,
+fontconfig, htslib or cmake. No runtime dependencies are added beyond what the binary already needs.
 
 ## What's in the library
 

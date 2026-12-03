@@ -129,18 +129,6 @@ jobs:
           toolchain: stable
           targets: ${{ matrix.target }}
 
-      # Linux build dependencies
-      - name: Install Linux build deps
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libfontconfig1-dev pkg-config
-
-      # macOS build dependencies
-      - name: Install macOS build deps
-        if: runner.os == 'macOS'
-        run: brew install fontconfig
-
       - name: Build
         run: >
           cargo build --release --target ${{ matrix.target }}
