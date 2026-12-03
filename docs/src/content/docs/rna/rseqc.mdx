@@ -788,13 +788,17 @@ library preparation or sequencing.
 
 ```
 GC%	read_count
-0.00	483
+28.12	14
+31.47	29
+...
 ```
 
 Filters match RSeQC's `readGC`: unmapped, QC-failed and below-MAPQ-cutoff reads
 are skipped, while secondary alignments and duplicates are counted (upstream
-does not filter them). GC percentages are formatted with two decimals, as
-upstream does.
+does not filter them). The percentage is `(G + C) / read length × 100`, so an
+`N` counts towards the length but never as GC. It is binned at two decimals the
+way upstream's `%4.2f` rounds: an exact tie goes to the even digit, so 9 GC
+bases in 32 (28.125%) lands in 28.12.
 
 Rows are sorted ascending by GC percentage. RSeQC emits Python dictionary order,
 which depends on the order reads appear in the BAM and is therefore not

@@ -3,9 +3,9 @@
 //! A collection of Rust-based QC tools for bioinformatics.
 //! The `rna` subcommand runs all RNA-Seq QC analyses in a single pass:
 //! dupRadar duplication rate analysis, featureCounts-compatible gene counting,
-//! 9 RSeQC-equivalent tools (bam_stat, infer_experiment, read_duplication,
+//! 11 RSeQC-equivalent tools (bam_stat, infer_experiment, read_duplication,
 //! read_distribution, junction_annotation, junction_saturation, inner_distance, TIN,
-//! and split_bam when a BED file is given),
+//! geneBody_coverage, read_GC, and split_bam when a BED file is given),
 //! preseq library complexity extrapolation, samtools-compatible outputs
 //! (flagstat, idxstats, stats), and Qualimap gene body coverage profiling.
 //! Individual tools can be disabled via the YAML config file.

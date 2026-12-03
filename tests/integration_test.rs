@@ -1786,3 +1786,48 @@ fn test_read_gc_table_matches_rseqc() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+/// read_GC on a BAM with real read sequences must equal RSeQC 5.0.4's
+/// `read_GC.py` output bin for bin. The RNA fixture's reads are all `A`, so
+/// only this fixture exercises the binning (including `%4.2f` ties).
+///
+/// `tests/data/read_gc/test.dna.bam` is a duplicate-marked human chr22 slice
+/// from nf-core/test-datasets; the reference is `read_GC.py -q 30` on it.
+#[test]
+fn test_read_gc_matches_rseqc_on_real_sequences() {
+    use rustqc::rna::bam::Read;
+    use rustqc::rna::rseqc::read_gc::ReadGcAccum;
+    use std::collections::BTreeMap;
+
+    let mut reader = bam::Reader::from_path("tests/data/read_gc/test.dna.bam").unwrap();
+    let mut accum = ReadGcAccum::new(30);
+    let mut record = bam::Record::new();
+    while let Some(result) = reader.read(&mut record) {
+        result.unwrap();
+        accum.process_read(&record);
+    }
+    let got: BTreeMap<String, u64> = accum.into_result().as_map().into_iter().collect();
+
+    // Upstream writes its rows in Python dict order, so compare as maps.
+    let expected: BTreeMap<String, u64> = fs::read_to_string("tests/expected/rseqc/read_gc.GC.xls")
+        .unwrap()
+        .lines()
+        .skip(1)
+        .map(|line| {
+            let (pct, count) = line.split_once('\t').unwrap();
+            (pct.trim().to_string(), count.parse().unwrap())
+        })
+        .collect();
+
+    assert_eq!(got.len(), expected.len(), "number of distinct GC values");
+    let diffs: Vec<_> = expected
+        .iter()
+        .filter(|(k, v)| got.get(*k) != Some(*v))
+        .map(|(k, v)| format!("{k}: expected {v}, got {:?}", got.get(k)))
+        .collect();
+    assert!(
+        diffs.is_empty(),
+        "GC bins differ from RSeQC:\n{}",
+        diffs.join("\n")
+    );
+}

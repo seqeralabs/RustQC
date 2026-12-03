@@ -6,9 +6,9 @@
 > - **dupRadar** duplicate rate analysis (reimplementation of
 >   [dupRadar](https://github.com/ssayols/dupRadar))
 > - **featureCounts**-compatible gene-level read counting with biotype summaries
-> - **9 RSeQC tools** integrated as built-in analyses: bam_stat, infer_experiment,
+> - **11 RSeQC tools** integrated as built-in analyses: bam_stat, infer_experiment,
 >   read_duplication, read_distribution, junction_annotation, junction_saturation,
->   inner_distance, TIN, and split_bam (reimplementations of [RSeQC](https://rseqc.sourceforge.net/);
+>   inner_distance, TIN, geneBody_coverage, read_GC and split_bam (reimplementations of [RSeQC](https://rseqc.sourceforge.net/);
 >   split_bam only runs when a BED file is given)
 > - **preseq** library complexity extrapolation (reimplementation of
 >   [preseq](https://github.com/smithlabcode/preseq) `lc_extrap`)
@@ -122,7 +122,7 @@ A GTF gene annotation file (`--gtf`) is required. This runs all analyses:
 dupRadar duplicate rate analysis, featureCounts-compatible gene counting,
 the RSeQC-equivalent tools (bam_stat, infer_experiment, read_duplication,
 read_distribution, junction_annotation, junction_saturation, inner_distance,
-TIN, and split_bam when `--split-bam-bed` is given), preseq library complexity extrapolation, samtools-compatible outputs
+TIN, geneBody_coverage, read_GC, and split_bam when `--split-bam-bed` is given), preseq library complexity extrapolation, samtools-compatible outputs
 (flagstat, idxstats, stats), and gene body coverage profiling with
 Qualimap-compatible output. The GTF parser extracts transcript-level
 structure (exons + CDS features) to derive all data needed by every tool.
@@ -293,9 +293,10 @@ forwarded to `count_reads()` as the `skip_dup_check: bool` parameter).
   under a top-level `rna:` key. Within `rna:`, output toggles are nested under
   `dupradar:` and `featurecounts:` keys. Each output file can be individually
   enabled/disabled (all default to `true`).
-- Under `rna:`, there are sections for each of the 9 RSeQC tools (`bam_stat:`,
+- Under `rna:`, there are sections for each of the 11 RSeQC tools (`bam_stat:`,
   `infer_experiment:`, `read_duplication:`, `read_distribution:`, `junction_annotation:`,
-  `junction_saturation:`, `inner_distance:`, `tin:`, `split_bam:`). Each has an `enabled: bool` toggle
+  `junction_saturation:`, `inner_distance:`, `tin:`, `split_bam:`, `gene_body_coverage:`,
+  `read_gc:`). Each has an `enabled: bool` toggle
   and tool-specific parameter overrides. CLI flags take precedence over config values.
   `split_bam:` also has `bed` (required for it to run) and `write_bams`; its BED
   chromosomes match alignment reference names, not GTF-mapped names.
@@ -306,7 +307,11 @@ forwarded to `count_reads()` as the `skip_dup_check: bool` parameter).
   round-half-to-even. Do not replace that with `f64::round` — it shifts sampled
   positions by a base and changes bin counts.
 - `read_gc` follows upstream `readGC` filters: skip unmapped/QC-fail/below-MAPQ,
-  but keep secondary alignments and duplicates.
+  but keep secondary alignments and duplicates. Bins follow Python's `%4.2f`
+  (ties to even), which Rust's `{:.2}` reproduces; do not bin with `f64::round`.
+- RSeQC 5.0.4 parity fixtures for these two (`tests/data/test_genes.bed`,
+  `tests/data/read_gc/test.dna.bam`, `tests/expected/rseqc/`) came from upstream
+  runs (`geneBody_coverage.py` on `tests/data/test.bam`, `read_GC.py -q 30`); do not edit by hand.
 - Under `rna:`, there are also sections for `preseq:`, `qualimap:`,
   `flagstat:`, `idxstats:`, and `samtools_stats:`. Each has an `enabled: bool` toggle.
   Preseq has additional parameters: `max_extrap`, `step_size`, `n_bootstraps`,

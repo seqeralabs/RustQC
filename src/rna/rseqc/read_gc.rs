@@ -5,21 +5,15 @@
 //! the distribution is the standard check for GC bias introduced by library
 //! preparation or sequencing.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::Write;
 use std::path::Path;
 
+use crate::rna::bam;
 use anyhow::{Context, Result};
 use log::debug;
-use rust_htslib::bam;
 
 use crate::rna::bam_flags::{BAM_FQCFAIL, BAM_FUNMAP};
-
-/// Number of GC-percentage buckets: one per 0.01% step over [0, 100].
-///
-/// RSeQC formats the percentage with `"%4.2f"`, so two decimal places is the
-/// full resolution of its output keys.
-const GC_BUCKETS: usize = 10_001;
 
 // ===================================================================
 // Accumulator
@@ -33,8 +27,10 @@ const GC_BUCKETS: usize = 10_001;
 /// upstream does not filter them either.
 #[derive(Debug, Clone)]
 pub struct ReadGcAccum {
-    /// Counts indexed by `round(gc_percent * 100)`.
-    counts: Vec<u64>,
+    /// Read counts keyed by `(G+C bases, sequence length)`. Binning waits for
+    /// [`Self::into_result`], so the percentage is formatted once per distinct
+    /// pair rather than once per read.
+    counts: HashMap<(u32, u32), u64>,
     /// MAPQ cutoff below which reads are ignored.
     mapq_cut: u8,
     /// Reads skipped because they carried no query sequence.
@@ -45,7 +41,7 @@ impl ReadGcAccum {
     /// Create an accumulator with the given MAPQ cutoff.
     pub fn new(mapq_cut: u8) -> Self {
         Self {
-            counts: vec![0; GC_BUCKETS],
+            counts: HashMap::new(),
             mapq_cut,
             missing_sequence: 0,
         }
@@ -70,42 +66,47 @@ impl ReadGcAccum {
             return;
         }
 
-        let mut gc = 0u64;
-        for i in 0..len {
-            // seq() decodes to uppercase IUPAC bytes
-            if matches!(seq[i], b'C' | b'G' | b'c' | b'g') {
-                gc += 1;
-            }
-        }
-
-        let pct = 100.0 * gc as f64 / len as f64;
-        let bucket = (pct * 100.0).round() as usize;
-        // pct <= 100 so bucket <= 10000, but clamp defensively
-        self.counts[bucket.min(GC_BUCKETS - 1)] += 1;
+        // 4-bit BAM codes: C=2, G=4. An N stays in the denominator, as upstream.
+        let gc = (0..len)
+            .filter(|&i| matches!(seq.encoded_base(i), 2 | 4))
+            .count();
+        *self.counts.entry((gc as u32, len as u32)).or_insert(0) += 1;
     }
 
     /// Merge another worker's counts into this accumulator.
     pub fn merge(&mut self, other: ReadGcAccum) {
-        for (a, b) in self.counts.iter_mut().zip(other.counts.iter()) {
-            *a += b;
+        for (key, count) in other.counts {
+            *self.counts.entry(key).or_insert(0) += count;
         }
         self.missing_sequence += other.missing_sequence;
     }
 
     /// Finalise into a sorted distribution.
     pub fn into_result(self) -> ReadGcResult {
-        let distribution: Vec<(f64, u64)> = self
-            .counts
-            .iter()
-            .enumerate()
-            .filter(|(_, &count)| count > 0)
-            .map(|(bucket, &count)| (bucket as f64 / 100.0, count))
-            .collect();
+        let mut bins: BTreeMap<u32, u64> = BTreeMap::new();
+        for ((gc, len), count) in self.counts {
+            *bins.entry(bin_key(gc, len)).or_insert(0) += count;
+        }
         ReadGcResult {
-            distribution,
+            distribution: bins
+                .into_iter()
+                .map(|(key, count)| (f64::from(key) / 100.0, count))
+                .collect(),
             missing_sequence: self.missing_sequence,
         }
     }
+}
+
+/// Histogram key (percentage × 100) for `gc` G/C bases in `len` bases.
+///
+/// Computed as upstream does, `gc / len * 100` then `"%4.2f"`, whose exact
+/// ties round to even: 9 of 32 bases is 28.125% and belongs in 28.12, not
+/// 28.13. Rust's `{:.2}` rounds the same way, so format and read back.
+fn bin_key(gc: u32, len: u32) -> u32 {
+    let pct = f64::from(gc) / f64::from(len) * 100.0;
+    let formatted = format!("{pct:.2}");
+    // Guard: `formatted` is always `<digits>.<2 digits>` for 0 <= pct <= 100.
+    formatted.replace('.', "").parse().unwrap()
 }
 
 /// GC distribution over all processed reads.
@@ -223,7 +224,7 @@ pub fn write_gc_r_script(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rust_htslib::bam::Read as BamRead;
+    use crate::rna::bam::Read as BamRead;
 
     fn write_temp_sam(content: &str) -> std::path::PathBuf {
         use std::sync::atomic::{AtomicU64, Ordering};
@@ -316,11 +317,23 @@ r1\t0\tchr1\t100\t60\t10M\t*\t0\t0\t*\t*\n";
     fn test_merge_combines_distributions() {
         let mut a = ReadGcAccum::new(0);
         let mut b = ReadGcAccum::new(0);
-        a.counts[5000] = 3;
-        b.counts[5000] = 4;
-        b.counts[10000] = 1;
+        a.counts.insert((5, 10), 3);
+        b.counts.insert((5, 10), 2);
+        b.counts.insert((1, 2), 2);
+        b.counts.insert((10, 10), 1);
         a.merge(b);
         let result = a.into_result();
         assert_eq!(result.distribution, vec![(50.0, 7), (100.0, 1)]);
+    }
+
+    #[test]
+    fn test_bin_key_rounds_ties_to_even_like_rseqc() {
+        assert_eq!(bin_key(9, 32), 2812, "28.125 -> 28.12");
+        assert_eq!(bin_key(1, 160), 62, "0.625 -> 0.62");
+        assert_eq!(bin_key(3, 160), 188, "1.875 -> 1.88");
+        assert_eq!(bin_key(1, 3), 3333);
+        assert_eq!(bin_key(2, 3), 6667);
+        assert_eq!(bin_key(0, 50), 0);
+        assert_eq!(bin_key(50, 50), 10000);
     }
 }

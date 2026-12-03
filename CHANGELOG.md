@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Features
+
+- Add RSeQC `geneBody_coverage` and `read_GC`, validated against RSeQC 5.0.4 (#127, #134)
+
 ### Other changes
 
 - Migrate BAM/SAM/CRAM I/O from rust-htslib to pure-Rust [noodles](https://crates.io/crates/noodles) (#113)

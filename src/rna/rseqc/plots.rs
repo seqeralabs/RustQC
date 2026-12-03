@@ -1194,65 +1194,6 @@ where
 }
 
 // ============================================================================
-// Tests
-// ============================================================================
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_compute_weighted_mean_sd() {
-        // Symmetric distribution centered at 0
-        let bins = vec![(-10, -5, 10), (-5, 0, 20), (0, 5, 20), (5, 10, 10)];
-        let (mean, sd) = compute_weighted_mean_sd(&bins, 5);
-        assert!(
-            mean.abs() < 1.0,
-            "Mean should be near 0 for symmetric data, got {}",
-            mean
-        );
-        assert!(sd > 0.0, "SD should be positive, got {}", sd);
-    }
-
-    #[test]
-    fn test_compute_weighted_mean_sd_empty() {
-        let bins: Vec<(i64, i64, u64)> = vec![];
-        let (mean, sd) = compute_weighted_mean_sd(&bins, 5);
-        assert_eq!(mean, 0.0);
-        assert_eq!(sd, 0.0);
-    }
-
-    #[test]
-    fn test_compute_density_curve_length() {
-        let bins = vec![(-10, -5, 10), (-5, 0, 20), (0, 5, 20), (5, 10, 10)];
-        let curve = compute_density_curve(&bins, 60, 10.0, -10.0, 10.0);
-        assert_eq!(curve.len(), 512, "Density curve should have 512 points");
-        // All density values should be non-negative
-        for &(_, y) in &curve {
-            assert!(y >= 0.0, "Density should be non-negative, got {}", y);
-        }
-    }
-
-    #[test]
-    fn test_compute_density_curve_integrates_roughly_to_one() {
-        let bins = vec![(0, 5, 50), (5, 10, 30), (10, 15, 20)];
-        let total: u64 = 100;
-        let curve = compute_density_curve(&bins, total, 5.0, 0.0, 15.0);
-
-        // Approximate integral using trapezoidal rule
-        let dx = (curve.last().unwrap().0 - curve.first().unwrap().0) / (curve.len() - 1) as f64;
-        let integral: f64 = curve.windows(2).map(|w| (w[0].1 + w[1].1) / 2.0 * dx).sum();
-
-        // Should be approximately 1.0 (within tolerance due to edge effects)
-        assert!(
-            (integral - 1.0).abs() < 0.15,
-            "Density should integrate to ~1.0, got {}",
-            integral
-        );
-    }
-}
-
-// ============================================================================
 // Gene body coverage
 // ============================================================================
 
@@ -1415,4 +1356,63 @@ where
     ))?;
 
     Ok(())
+}
+
+// ============================================================================
+// Tests
+// ============================================================================
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_compute_weighted_mean_sd() {
+        // Symmetric distribution centered at 0
+        let bins = vec![(-10, -5, 10), (-5, 0, 20), (0, 5, 20), (5, 10, 10)];
+        let (mean, sd) = compute_weighted_mean_sd(&bins, 5);
+        assert!(
+            mean.abs() < 1.0,
+            "Mean should be near 0 for symmetric data, got {}",
+            mean
+        );
+        assert!(sd > 0.0, "SD should be positive, got {}", sd);
+    }
+
+    #[test]
+    fn test_compute_weighted_mean_sd_empty() {
+        let bins: Vec<(i64, i64, u64)> = vec![];
+        let (mean, sd) = compute_weighted_mean_sd(&bins, 5);
+        assert_eq!(mean, 0.0);
+        assert_eq!(sd, 0.0);
+    }
+
+    #[test]
+    fn test_compute_density_curve_length() {
+        let bins = vec![(-10, -5, 10), (-5, 0, 20), (0, 5, 20), (5, 10, 10)];
+        let curve = compute_density_curve(&bins, 60, 10.0, -10.0, 10.0);
+        assert_eq!(curve.len(), 512, "Density curve should have 512 points");
+        // All density values should be non-negative
+        for &(_, y) in &curve {
+            assert!(y >= 0.0, "Density should be non-negative, got {}", y);
+        }
+    }
+
+    #[test]
+    fn test_compute_density_curve_integrates_roughly_to_one() {
+        let bins = vec![(0, 5, 50), (5, 10, 30), (10, 15, 20)];
+        let total: u64 = 100;
+        let curve = compute_density_curve(&bins, total, 5.0, 0.0, 15.0);
+
+        // Approximate integral using trapezoidal rule
+        let dx = (curve.last().unwrap().0 - curve.first().unwrap().0) / (curve.len() - 1) as f64;
+        let integral: f64 = curve.windows(2).map(|w| (w[0].1 + w[1].1) / 2.0 * dx).sum();
+
+        // Should be approximately 1.0 (within tolerance due to edge effects)
+        assert!(
+            (integral - 1.0).abs() < 0.15,
+            "Density should integrate to ~1.0, got {}",
+            integral
+        );
+    }
 }

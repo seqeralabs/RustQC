@@ -15,10 +15,10 @@ use std::collections::HashMap;
 use std::io::Write;
 use std::path::Path;
 
+use crate::rna::bam;
 use anyhow::{Context, Result};
 use indexmap::IndexMap;
 use log::debug;
-use rust_htslib::bam;
 
 use crate::gtf::Gene;
 use crate::rna::bam_flags::{BAM_FDUP, BAM_FQCFAIL, BAM_FSECONDARY, BAM_FUNMAP};
@@ -240,10 +240,11 @@ impl GeneBodyCoverageAccum {
         };
 
         // Walk the CIGAR, counting only reference-consuming aligned blocks
-        // (M/=/X). Deletions and reference skips leave the read uncovered.
+        // (M/=/X). htslib's pileup sets `is_del` for `N` as well as `D`, so
+        // RSeQC's `is_del` skip drops reads across an intron too.
         let mut ref_pos = record.pos() as u64; // 0-based
         for op in record.cigar().iter() {
-            use rust_htslib::bam::record::Cigar;
+            use crate::rna::bam::record::Cigar;
             match *op {
                 Cigar::Match(len) | Cigar::Equal(len) | Cigar::Diff(len) => {
                     // Convert to 1-based inclusive [start, end]
@@ -489,11 +490,13 @@ mod tests {
             attributes: Default::default(),
             transcripts: vec![Transcript {
                 transcript_id: "T1".to_string(),
+                has_transcript_id: true,
                 chrom: "chr1".to_string(),
                 start: 1,
                 end: 1000,
                 strand,
                 exons: vec![(1, 1000)],
+                first_exon_start: 1,
                 cds_start: None,
                 cds_end: None,
             }],
@@ -506,7 +509,7 @@ mod tests {
 
     #[test]
     fn test_coverage_profile_forward_strand() {
-        use rust_htslib::bam::Read as BamRead;
+        use crate::rna::bam::Read as BamRead;
         let (_genes, index) = single_gene_index('+');
         assert_eq!(index.num_transcripts(), 1);
 
@@ -542,7 +545,7 @@ r1\t0\tchr1\t1\t60\t50M\t*\t0\t0\t*\t*\n";
 
     #[test]
     fn test_coverage_profile_reverse_strand_is_flipped() {
-        use rust_htslib::bam::Read as BamRead;
+        use crate::rna::bam::Read as BamRead;
         let (_genes, index) = single_gene_index('-');
 
         // Same read at the low-coordinate end; on a - strand transcript that is
@@ -598,6 +601,102 @@ r1\t0\tchr1\t1\t60\t50M\t*\t0\t0\t*\t*\n";
         assert!(
             index.is_empty(),
             "50 bp transcript is below the 100 bp cutoff"
+        );
+    }
+
+    /// The aggregated curve must equal RSeQC 5.0.4's `geneBody_coverage.py`
+    /// output for `tests/data/test_genes.bed` over `tests/data/test.bam`.
+    /// GENE_OVERLAP has overlapping BED blocks; GENE_SMALL is 101 bp.
+    #[test]
+    fn test_matches_rseqc_on_bed_fixture() {
+        use crate::gtf::{Exon, Transcript};
+        use crate::rna::bam::Read as BamRead;
+
+        let mut genes = IndexMap::new();
+        let bed = std::fs::read_to_string("tests/data/test_genes.bed").unwrap();
+        for line in bed.lines().filter(|l| !l.is_empty()) {
+            let f: Vec<&str> = line.split('\t').collect();
+            let start: u64 = f[1].parse().unwrap();
+            let strand = f[5].chars().next().unwrap();
+            let nums = |s: &str| -> Vec<u64> {
+                s.trim_end_matches(',')
+                    .split(',')
+                    .map(|v| v.parse().unwrap())
+                    .collect()
+            };
+            // BED12 blocks are 0-based half-open; GTF exons are 1-based inclusive.
+            let blocks: Vec<(u64, u64)> = nums(f[11])
+                .iter()
+                .zip(nums(f[10]))
+                .map(|(off, size)| (start + off + 1, start + off + size))
+                .collect();
+            let gene = Gene {
+                gene_id: f[3].to_string(),
+                chrom: f[0].to_string(),
+                start: blocks[0].0,
+                end: blocks.iter().map(|b| b.1).max().unwrap(),
+                strand,
+                exons: blocks
+                    .iter()
+                    .map(|&(s, e)| Exon {
+                        chrom: f[0].to_string(),
+                        start: s,
+                        end: e,
+                        strand,
+                    })
+                    .collect(),
+                effective_length: 0,
+                attributes: Default::default(),
+                transcripts: vec![Transcript {
+                    transcript_id: f[3].to_string(),
+                    has_transcript_id: true,
+                    chrom: f[0].to_string(),
+                    start: blocks[0].0,
+                    end: blocks.iter().map(|b| b.1).max().unwrap(),
+                    strand,
+                    exons: blocks.clone(),
+                    first_exon_start: blocks[0].0,
+                    cds_start: None,
+                    cds_end: None,
+                }],
+            };
+            genes.insert(f[3].to_string(), gene);
+        }
+        let index = GeneBodyIndex::from_genes(&genes);
+
+        let mut reader = bam::Reader::from_path("tests/data/test.bam").unwrap();
+        let names: Vec<String> = (0..reader.header().target_count())
+            .map(|tid| String::from_utf8_lossy(reader.header().tid2name(tid)).to_uppercase())
+            .collect();
+        let mut accum = GeneBodyCoverageAccum::new(&index);
+        let mut record = bam::Record::new();
+        while let Some(result) = reader.read(&mut record) {
+            result.unwrap();
+            if record.tid() >= 0 {
+                accum.process_read(&record, &names[record.tid() as usize], &index);
+            }
+        }
+        let got = accum.into_result(&index).coverage;
+
+        let expected =
+            std::fs::read_to_string("tests/expected/rseqc/geneBodyCoverage.txt").unwrap();
+        let want: Vec<u64> = expected
+            .lines()
+            .nth(1)
+            .unwrap()
+            .split('\t')
+            .skip(1)
+            .map(|v| v.parse::<f64>().unwrap() as u64)
+            .collect();
+        assert_eq!(want.len(), 100);
+        let diffs: Vec<String> = (0..100)
+            .filter(|&i| got[i] != want[i])
+            .map(|i| format!("bin {}: expected {}, got {}", i + 1, want[i], got[i]))
+            .collect();
+        assert!(
+            diffs.is_empty(),
+            "differs from RSeQC:\n{}",
+            diffs.join("\n")
         );
     }
 }
