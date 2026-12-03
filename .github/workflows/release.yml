@@ -12,7 +12,6 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  CXX: g++
   IMAGE_NAME: ${{ github.repository }}
 
 jobs:
@@ -135,7 +134,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y g++ libfontconfig1-dev pkg-config
+          sudo apt-get install -y libfontconfig1-dev pkg-config
 
       # macOS build dependencies
       - name: Install macOS build deps

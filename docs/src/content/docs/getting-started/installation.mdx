@@ -91,12 +91,10 @@ docker run -v $(pwd):/data ghcr.io/seqeralabs/rustqc:latest-sve \
 
 ## Build from source
 
-Building from source requires the Rust toolchain, a C++ compiler, and
-libfontconfig (for plot rendering). SAM/BAM/CRAM I/O is handled by the pure-Rust
-[noodles](https://crates.io/crates/noodles) crate — no htslib or cmake required.
-The C++ compiler is used by RustQC's preseq FFI shim (a small C++ wrapper that
-links against the host's `std::mt19937` and `std::binomial_distribution` for exact
-bootstrap compatibility with upstream preseq).
+Building from source requires the Rust toolchain and libfontconfig (for plot
+rendering). SAM/BAM/CRAM I/O is handled by the pure-Rust
+[noodles](https://crates.io/crates/noodles) crate — no htslib, cmake or C++
+compiler required.
 
 ### Install from crates.io
 
@@ -132,7 +130,7 @@ Select your operating system for build instructions:
   <TabItem label="Ubuntu / Debian" icon="linux">
     ```bash
     # Install system dependencies
-    sudo apt install g++ libfontconfig1-dev pkg-config
+    sudo apt install gcc libfontconfig1-dev pkg-config
 
     # Install Rust (if not already installed)
     curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
@@ -148,7 +146,7 @@ Select your operating system for build instructions:
   <TabItem label="Fedora / RHEL" icon="linux">
     ```bash
     # Install system dependencies
-    sudo dnf install gcc-c++ fontconfig-devel pkg-config
+    sudo dnf install gcc fontconfig-devel pkg-config
 
     # Install Rust (if not already installed)
     curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
@@ -165,7 +163,7 @@ Select your operating system for build instructions:
 
 The compiled binary is at `target/release/rustqc`. You can copy it to a directory on your `PATH` for convenient access. Release builds use link-time optimization (LTO) and symbol stripping for better performance and a smaller binary.
 
-The system dependencies are: a C++ compiler (`g++` or `clang++`) and libfontconfig.
+The system dependencies are libfontconfig and pkg-config, plus the C linker (`gcc` or `clang`) that the Rust toolchain uses.
 
 ### Extra performance
 

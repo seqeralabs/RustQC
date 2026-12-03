@@ -10,7 +10,6 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  CXX: g++
 
 jobs:
   test:
@@ -41,7 +40,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y g++ libfontconfig1-dev pkg-config
+          sudo apt-get install -y libfontconfig1-dev pkg-config
 
       - name: Install macOS build deps
         if: runner.os == 'macOS'
@@ -97,7 +96,7 @@ jobs:
       - name: Install Linux build deps
         run: |
           sudo apt-get update
-          sudo apt-get install -y g++ libfontconfig1-dev pkg-config
+          sudo apt-get install -y libfontconfig1-dev pkg-config
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
@@ -119,7 +118,7 @@ jobs:
       - name: Install Linux build deps
         run: |
           sudo apt-get update
-          sudo apt-get install -y g++ libfontconfig1-dev pkg-config
+          sudo apt-get install -y libfontconfig1-dev pkg-config
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 

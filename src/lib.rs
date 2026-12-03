@@ -13,7 +13,7 @@
 //! ```
 //!
 //! The library uses [noodles](https://crates.io/crates/noodles) for BAM/SAM/CRAM I/O
-//! (pure Rust, no htslib dependency) and a small C++ component used by the preseq tool
+//! (pure Rust, no htslib dependency). It has no C or C++ build dependencies.
 //!
 //! # Modules
 //!

@@ -20,7 +20,7 @@ cargo build --release
 ```
 
 See the [Installation](../getting-started/installation/) page for system
-dependency requirements (C++ compiler and libfontconfig).
+dependency requirements (libfontconfig).
 
 ## Running tests
 
