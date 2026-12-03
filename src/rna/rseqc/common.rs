@@ -27,8 +27,8 @@ use crate::gtf::Gene;
 ///
 /// # Returns
 /// Vector of `(intron_start, intron_end)` tuples (0-based coordinates).
-pub fn fetch_introns(start_pos: u64, cigar: &[rust_htslib::bam::record::Cigar]) -> Vec<(u64, u64)> {
-    use rust_htslib::bam::record::Cigar::*;
+pub fn fetch_introns(start_pos: u64, cigar: &[crate::rna::bam::record::Cigar]) -> Vec<(u64, u64)> {
+    use crate::rna::bam::record::Cigar::*;
 
     let mut pos = start_pos;
     let mut introns = Vec::new();
@@ -101,6 +101,11 @@ pub fn classify_junction(
 pub struct KnownJunctionSet {
     /// Junction keys in `"CHROM:start-end"` format (uppercased chromosome).
     pub junctions: HashSet<String>,
+    /// Uppercased names of chromosomes with at least one annotated transcript.
+    ///
+    /// RSeQC's junction_saturation ignores reads on chromosomes that are not in
+    /// its BED gene model, which has one line per transcript.
+    pub chroms: HashSet<String>,
 }
 
 // ===================================================================
@@ -166,11 +171,12 @@ pub fn build_known_junctions_from_genes(genes: &IndexMap<String, Gene>) -> Known
 
     for gene in genes.values() {
         for tx in &gene.transcripts {
-            if tx.exons.len() <= 1 {
+            if tx.exons.is_empty() {
                 continue;
             }
 
             let chrom = tx.chrom.to_uppercase();
+            result.chroms.insert(chrom.clone());
 
             // Same coordinate conversion as build_reference_junctions_from_genes
             for i in 0..tx.exons.len() - 1 {
@@ -202,7 +208,7 @@ mod tests {
 
     #[test]
     fn test_fetch_introns_simple() {
-        use rust_htslib::bam::record::Cigar::*;
+        use crate::rna::bam::record::Cigar::*;
         // 50M500N50M — one intron at position 100+50=150 to 150+500=650
         let cigar = vec![Match(50), RefSkip(500), Match(50)];
         let introns = fetch_introns(100, &cigar);
@@ -212,7 +218,7 @@ mod tests {
 
     #[test]
     fn test_fetch_introns_multiple() {
-        use rust_htslib::bam::record::Cigar::*;
+        use crate::rna::bam::record::Cigar::*;
         // 10M500N20M300N10M — two introns
         let cigar = vec![Match(10), RefSkip(500), Match(20), RefSkip(300), Match(10)];
         let introns = fetch_introns(100, &cigar);
@@ -223,7 +229,7 @@ mod tests {
 
     #[test]
     fn test_fetch_introns_with_deletions() {
-        use rust_htslib::bam::record::Cigar::*;
+        use crate::rna::bam::record::Cigar::*;
         // 10M5D10M500N10M
         let cigar = vec![Match(10), Del(5), Match(10), RefSkip(500), Match(10)];
         let introns = fetch_introns(100, &cigar);
@@ -233,7 +239,7 @@ mod tests {
 
     #[test]
     fn test_fetch_introns_no_introns() {
-        use rust_htslib::bam::record::Cigar::*;
+        use crate::rna::bam::record::Cigar::*;
         let cigar = vec![Match(100)];
         let introns = fetch_introns(100, &cigar);
         assert!(introns.is_empty());
@@ -241,7 +247,7 @@ mod tests {
 
     #[test]
     fn test_fetch_introns_soft_clip_no_advance() {
-        use rust_htslib::bam::record::Cigar::*;
+        use crate::rna::bam::record::Cigar::*;
         // 5S50M500N50M — soft clip should NOT advance position
         let cigar = vec![SoftClip(5), Match(50), RefSkip(500), Match(50)];
         let introns = fetch_introns(100, &cigar);
@@ -291,12 +297,14 @@ mod tests {
         // Introns: [200, 300) and [400, 500)
         let tx = Transcript {
             transcript_id: "TX1".to_string(),
+            has_transcript_id: true,
 
             chrom: "chr1".to_string(),
             start: 101,
             end: 600,
             strand: '+',
             exons: vec![(101, 200), (301, 400), (501, 600)],
+            first_exon_start: 101,
             cds_start: None,
             cds_end: None,
         };
@@ -323,12 +331,14 @@ mod tests {
     fn test_build_known_junctions_from_genes() {
         let tx = Transcript {
             transcript_id: "TX1".to_string(),
+            has_transcript_id: true,
 
             chrom: "chr1".to_string(),
             start: 101,
             end: 600,
             strand: '+',
             exons: vec![(101, 200), (301, 400), (501, 600)],
+            first_exon_start: 101,
             cds_start: None,
             cds_end: None,
         };
@@ -348,12 +358,14 @@ mod tests {
     fn test_build_junctions_skips_single_exon() {
         let tx = Transcript {
             transcript_id: "TX1".to_string(),
+            has_transcript_id: true,
 
             chrom: "chr1".to_string(),
             start: 101,
             end: 200,
             strand: '+',
             exons: vec![(101, 200)],
+            first_exon_start: 101,
             cds_start: None,
             cds_end: None,
         };
@@ -367,6 +379,8 @@ mod tests {
 
         let known = build_known_junctions_from_genes(&genes);
         assert!(known.junctions.is_empty());
+        // The chromosome still counts as annotated (RSeQC's BED has the transcript).
+        assert!(known.chroms.contains("CHR1"));
     }
 
     #[test]
@@ -374,24 +388,28 @@ mod tests {
         // Two transcripts with different splicing patterns
         let tx1 = Transcript {
             transcript_id: "TX1".to_string(),
+            has_transcript_id: true,
 
             chrom: "chr1".to_string(),
             start: 101,
             end: 600,
             strand: '+',
             exons: vec![(101, 200), (301, 600)],
+            first_exon_start: 101,
             cds_start: None,
             cds_end: None,
         };
 
         let tx2 = Transcript {
             transcript_id: "TX2".to_string(),
+            has_transcript_id: true,
 
             chrom: "chr1".to_string(),
             start: 101,
             end: 600,
             strand: '+',
             exons: vec![(101, 250), (401, 600)],
+            first_exon_start: 101,
             cds_start: None,
             cds_end: None,
         };
