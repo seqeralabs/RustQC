@@ -1,8 +1,8 @@
 //! CLI regression for enabled preseq analyses that cannot estimate complexity.
 //! A skipped analysis must leave an explicit status, without a numeric curve.
 
-use rust_htslib::bam;
-use rust_htslib::bam::header::HeaderRecord;
+use rustqc::rna::bam;
+use rustqc::rna::bam::header::HeaderRecord;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -42,9 +42,9 @@ impl Fixture {
         header.push_record(
             HeaderRecord::new(b"SQ")
                 .push_tag(b"SN", "chr1")
-                .push_tag(b"LN", 100000),
+                .push_tag(b"LN", "100000"),
         );
-        let view = bam::HeaderView::from_header(&header);
+        let view = bam::header::HeaderView::from_header(&header);
         let mut writer = bam::Writer::from_path(&bam_path, &header, bam::Format::Bam).unwrap();
         for (molecule, &copies) in multiplicities.iter().enumerate() {
             for copy in 0..copies {
