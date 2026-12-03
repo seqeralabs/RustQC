@@ -303,14 +303,6 @@ fn run_rna(args: cli::RnaArgs, ui: &Ui) -> Result<()> {
     if let Some(val) = args.bigwig_fragment_size {
         config.bigwig.fragment_size = Some(val);
     }
-    if config.bigwig.enabled && !cfg!(feature = "bigwig") {
-        ui.warn(
-            "This build has no bigWig support (built without the `bigwig` feature), \
-             so no bigWig tracks will be written. Pass --skip-bigwig to hide this warning.",
-        );
-        config.bigwig.enabled = false;
-    }
-
     // Warn early if CRAM input is likely but no reference is provided
     if args.input.iter().any(|f| f.ends_with(".cram"))
         && args.reference.is_none()
@@ -1556,7 +1548,6 @@ fn process_single_bam(
     }
 
     // === bigWig genome coverage tracks ===
-    #[cfg(feature = "bigwig")]
     if let Some(ref gc_result) = count_result.genomecov {
         if gc_result.unsorted {
             ui.warn(&format!(
@@ -1574,7 +1565,6 @@ fn process_single_bam(
                 gc_result,
                 config.bigwig.scale,
                 config.bigwig.bga,
-                threads,
             )?;
             for (track, path, written) in tracks {
                 let label = format!("bigWig ({track})");

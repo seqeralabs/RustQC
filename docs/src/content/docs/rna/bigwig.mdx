@@ -29,7 +29,9 @@ track:
 
 RustQC accumulates the coverage in the read loop that the other tools already
 use, clips it to the chromosome ends (what `bedClip` does), and writes the
-bigWig with the [`bigtools`](https://github.com/jackh726/bigtools) crate.
+bigWig itself. The writer follows `bedGraphToBigWig`: the same file layout,
+the same zoom levels and the same zoom summaries, so genome browsers and
+`bigWigSummary` show the same values as for a `bedGraphToBigWig` file.
 
 ## Output files
 
@@ -185,34 +187,22 @@ files, turn the other tools off in the config file.
   `-pc` needs the end of read 1 and the start of its mate, which can be far
   apart, so it does not fit the single streaming pass.
 
-## Build without bigWig support
-
-bigWig writing uses the `bigwig` cargo feature, which is on by default. It
-adds `bigtools` and `tokio`, and `bigtools` compiles the C library libdeflate
-with the C compiler that Rust links with. To build without it:
-
-```bash
-cargo build --release --no-default-features
-```
-
-That build compiles no C code. It runs all the other tools, and shows a
-warning that no bigWig tracks are written (`--skip-bigwig` hides it).
-
 ## Validation
 
-- The combined track is compared with real `bedtools genomecov -split -bg`
-  v2.31.1 output for the test BAM (`tests/expected/bigwig/test.bedGraph`). The
-  test reads the written bigWig back with `bigtools`, so it checks the file
-  format as well as the intervals. It runs on the single-threaded and the
-  parallel code path. The `bga` and `scale` tests use the same reference.
-- A synthetic BAM checks the strand tracks for forward and reverse libraries,
-  and every other option, against the bedtools source. It has reads 1 and 2 on
-  both strands with mapped and unmapped mates, `N` and `D` CIGARs, a read past
-  the chromosome end, and secondary, duplicate, QC-failed and supplementary
-  records.
-- The `.bigWig` files are not byte-identical to `bedGraphToBigWig` output,
-  because `bigtools` encodes them. The values and interval boundaries are
-  identical.
+- Each track and option is compared with real bedtools 2.31.1
+  `genomecov` output (`tests/expected/bigwig/`, made by
+  `tests/create_bigwig_test_data.sh`), on the single-threaded and the parallel
+  code path. There are two test BAMs: the single-end test BAM, and a small BAM
+  with reads 1 and 2 on both strands with mapped and unmapped mates, `N` and
+  `D` CIGARs, a read past the chromosome end, and secondary, duplicate,
+  QC-failed and supplementary records. The tests decode the written bigWig
+  files, so they check the file format as well as the intervals.
+- UCSC `bigWigToBedGraph` decodes RustQC's files to the same intervals as the
+  bedtools tracks, and `bigWigInfo` and `bigWigSummary` give the same zoom
+  levels and summary values as for `bedGraphToBigWig` files made from the
+  same bedGraph.
+- The `.bigWig` files are not byte-identical to `bedGraphToBigWig` output:
+  the zlib compression and some unused index padding differ.
 
 ## References
 
@@ -222,6 +212,3 @@ warning that no bigWig tracks are written (`--skip-bigwig` hides it).
 - **bigWig format:** Kent WJ, Zweig AS, Barber G, Hinrichs AS, Karolchik D.
   BigWig and BigBed: enabling browsing of large distributed datasets.
   *Bioinformatics*. 2010;26(17):2204-2207.
-- **bigtools:** Huey JD, Abdennur N. Bigtools: a high-performance BigWig and
-  BigBed library in Rust. *Bioinformatics*. 2024;40(6):btae350.
-  [bigtools on GitHub](https://github.com/jackh726/bigtools)

@@ -58,7 +58,7 @@ It currently includes:
 | idxstats            | [samtools](http://www.htslib.org/) `idxstats`                                           | Per-chromosome read counts                                            |
 | stats               | [samtools](http://www.htslib.org/) `stats`                                              | Full samtools stats output including all histogram sections           |
 
-Most outputs are format- and numerically identical to the upstream tools, and compatible with [MultiQC](https://multiqc.info/) for reporting. bigWig coverage matches [bedtools](https://github.com/arq5x/bedtools2) `genomecov` exactly; the `.bigWig` files use a different encoder from UCSC `bedGraphToBigWig` but hold the same values (see [bigWig docs](https://seqeralabs.github.io/RustQC/rna/bigwig/)).
+Most outputs are format- and numerically identical to the upstream tools, and compatible with [MultiQC](https://multiqc.info/) for reporting. bigWig coverage matches [bedtools](https://github.com/arq5x/bedtools2) `genomecov` exactly; the `.bigWig` files have the same layout and zoom levels as UCSC `bedGraphToBigWig` output (see [bigWig docs](https://seqeralabs.github.io/RustQC/rna/bigwig/)).
 
 ## Quick start
 

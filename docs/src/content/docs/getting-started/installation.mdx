@@ -91,11 +91,10 @@ docker run -v $(pwd):/data ghcr.io/seqeralabs/rustqc:latest-sve \
 
 ## Build from source
 
-Building from source requires only the Rust toolchain and the C compiler it
-links with. SAM/BAM/CRAM I/O is handled by the pure-Rust
-[noodles](https://crates.io/crates/noodles) crate, the preseq random number
-generator is a pure-Rust port, and plot fonts are bundled, so no htslib, cmake,
-C++ compiler or fontconfig is required.
+Building from source requires only the Rust toolchain. SAM/BAM/CRAM I/O is
+handled by the pure-Rust [noodles](https://crates.io/crates/noodles) crate, the
+preseq random number generator is a pure-Rust port, and plot fonts are bundled,
+so no htslib, cmake, C++ compiler or fontconfig is required.
 
 ### Install from crates.io
 
@@ -161,7 +160,7 @@ Select your operating system for build instructions:
 
 The compiled binary is at `target/release/rustqc`. You can copy it to a directory on your `PATH` for convenient access. Release builds use link-time optimization (LTO) and symbol stripping for better performance and a smaller binary.
 
-There are no system library dependencies: besides the Rust toolchain, you only need the C compiler (`gcc` or `clang`) that Rust itself uses to link binaries. The default build also uses it to compile libdeflate for the bigWig writer ([bigtools](https://github.com/jackh726/bigtools)). Add `--no-default-features` to `cargo build` or `cargo install` for a build that compiles no C code; it has no [bigWig output](../rna/bigwig/#build-without-bigwig-support).
+There are no system library dependencies: besides the Rust toolchain, you only need the C linker (`gcc` or `clang`) that Rust itself uses to link binaries.
 
 ### Extra performance
 

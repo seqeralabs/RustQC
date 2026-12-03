@@ -127,7 +127,7 @@ impl TrackAccum {
         &'a self,
         chrom_sizes: &'a [(String, u64)],
         bga: bool,
-    ) -> impl Iterator<Item = (usize, u32, u32, u32)> + 'a {
+    ) -> impl Iterator<Item = (usize, u32, u32, u32)> + Clone + 'a {
         let by_tid: HashMap<u32, &Runs> = self.chroms.iter().map(|(t, r)| (*t, r)).collect();
         chrom_sizes
             .iter()
