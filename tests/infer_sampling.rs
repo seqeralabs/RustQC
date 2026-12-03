@@ -4,9 +4,12 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use rust_htslib::bam;
-use rust_htslib::bam::header::HeaderRecord;
-use rust_htslib::bam::HeaderView;
+use noodles::sam::alignment::io::Write as _;
+use noodles::sam::alignment::Record as _;
+use noodles::{core::Position, cram, fasta, sam};
+use rustqc::rna::bam;
+use rustqc::rna::bam::header::{HeaderRecord, HeaderView};
+use std::collections::BTreeMap;
 
 fn root(label: &str) -> PathBuf {
     let nonce = SystemTime::now()
@@ -21,34 +24,28 @@ fn root(label: &str) -> PathBuf {
     path
 }
 
-fn write_alignment(
-    path: &Path,
-    chroms: &[(&str, u64)],
-    rows: &[(String, u64)],
-    format: bam::Format,
-    reference: Option<&Path>,
-) {
+fn sam_line(fields: &str) -> String {
+    format!("{fields}\t{}\t{}", "A".repeat(50), "I".repeat(50))
+}
+
+fn write_bam(path: &Path, chroms: &[(&str, u64)], rows: &[(String, u64)]) {
     let mut header = bam::Header::new();
     header.push_record(
         HeaderRecord::new(b"HD")
-            .push_tag(b"VN", &"1.6")
-            .push_tag(b"SO", &"coordinate"),
+            .push_tag(b"VN", "1.6")
+            .push_tag(b"SO", "coordinate"),
     );
     for (chrom, length) in chroms {
         header.push_record(
             HeaderRecord::new(b"SQ")
-                .push_tag(b"SN", chrom)
-                .push_tag(b"LN", length),
+                .push_tag(b"SN", *chrom)
+                .push_tag(b"LN", length.to_string()),
         );
     }
     let view = HeaderView::from_header(&header);
-    let mut writer = bam::Writer::from_path(path, &header, format).unwrap();
-    if let Some(reference) = reference {
-        writer.set_reference(reference).unwrap();
-    }
+    let mut writer = bam::Writer::from_path(path, &header, bam::Format::Bam).unwrap();
     for (fields, count) in rows {
-        let line = format!("{fields}\t{}\t{}", "A".repeat(50), "I".repeat(50));
-        let record = bam::Record::from_sam(&view, line.as_bytes()).unwrap();
+        let record = bam::Record::from_sam(&view, sam_line(fields).as_bytes()).unwrap();
         for _ in 0..*count {
             writer.write(&record).unwrap();
         }
@@ -57,8 +54,102 @@ fn write_alignment(
     bam::index::build(path, None, bam::index::Type::Bai, 1).unwrap();
 }
 
-fn write_bam(path: &Path, chroms: &[(&str, u64)], rows: &[(String, u64)]) {
-    write_alignment(path, chroms, rows, bam::Format::Bam, None);
+fn reference_repository(reference: &Path) -> fasta::Repository {
+    let records: Vec<_> = fasta::io::reader::Builder
+        .build_from_path(reference)
+        .unwrap()
+        .records()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    fasta::Repository::new(records)
+}
+
+/// Build a .crai like `cram::fs::index`, but decode with the reference.
+///
+/// The noodles writer puts both contigs in one multi-reference slice, and
+/// `cram::fs::index` decodes those without a reference, which panics.
+fn index_cram(path: &Path, repository: &fasta::Repository) -> Vec<cram::crai::Record> {
+    let mut reader = cram::io::Reader::new(fs::File::open(path).unwrap());
+    let header = reader.read_header().unwrap();
+    let mut index = Vec::new();
+    let mut container = cram::io::reader::Container::default();
+    let mut offset = reader.position().unwrap();
+    loop {
+        let container_len = reader.read_container(&mut container).unwrap();
+        if container_len == 0 {
+            break;
+        }
+        let compression_header = container.compression_header().unwrap();
+        let landmarks = container.header().landmarks().to_vec();
+        for (i, slice) in container.slices().enumerate() {
+            let slice = slice.unwrap();
+            let landmark = landmarks[i];
+            let slice_len = landmarks.get(i + 1).copied().unwrap_or(container_len) - landmark;
+            let (core, external) = slice.decode_blocks().unwrap();
+            let records = slice
+                .records(
+                    repository.clone(),
+                    &header,
+                    &compression_header,
+                    &core,
+                    &external,
+                )
+                .unwrap();
+            let mut spans: BTreeMap<Option<usize>, (usize, usize)> = BTreeMap::new();
+            for record in &records {
+                let id = record.reference_sequence_id(&header).transpose().unwrap();
+                let start = record.alignment_start().transpose().unwrap();
+                let end = record.alignment_end().transpose().unwrap();
+                let span = spans.entry(id).or_insert((usize::MAX, 0));
+                if let (Some(start), Some(end)) = (start, end) {
+                    span.0 = span.0.min(usize::from(start));
+                    span.1 = span.1.max(usize::from(end));
+                }
+            }
+            for (id, (start, end)) in spans {
+                let (start, span) = match id {
+                    Some(_) => (Position::new(start), end - start + 1),
+                    None => (None, 0),
+                };
+                index.push(cram::crai::Record::new(
+                    id,
+                    start,
+                    span,
+                    offset,
+                    landmark as u64,
+                    slice_len as u64,
+                ));
+            }
+        }
+        offset = reader.position().unwrap();
+    }
+    index
+}
+
+/// Write a reference-based CRAM plus its .crai, and index the FASTA, with noodles.
+fn write_cram(path: &Path, chroms: &[(&str, u64)], rows: &[(String, u64)], reference: &Path) {
+    let mut text = String::from("@HD\tVN:1.6\tSO:coordinate\n");
+    for (chrom, length) in chroms {
+        text.push_str(&format!("@SQ\tSN:{chrom}\tLN:{length}\n"));
+    }
+    let header: sam::Header = text.parse().unwrap();
+    let repository = reference_repository(reference);
+    let mut writer = cram::io::writer::Builder::default()
+        .set_reference_sequence_repository(repository.clone())
+        .build_from_path(path)
+        .unwrap();
+    writer.write_header(&header).unwrap();
+    for (fields, count) in rows {
+        let record = sam::Record::try_from(sam_line(fields).as_bytes()).unwrap();
+        for _ in 0..*count {
+            writer.write_alignment_record(&header, &record).unwrap();
+        }
+    }
+    writer.try_finish(&header).unwrap();
+    let crai = PathBuf::from(format!("{}.crai", path.display()));
+    cram::crai::fs::write(crai, &index_cram(path, &repository)).unwrap();
+    let fai = PathBuf::from(format!("{}.fai", reference.display()));
+    fasta::fai::fs::write(fai, &fasta::fs::index(reference).unwrap()).unwrap();
 }
 
 fn run(
@@ -267,7 +358,6 @@ fn test_explicit_caps_keep_cram_reference_configuration() {
         format!(">chr1\n{}\n>chr2\n{}\n", "A".repeat(1000), "A".repeat(1000)),
     )
     .unwrap();
-    rust_htslib::faidx::build(&reference).unwrap();
     let rows: Vec<_> = [
         "first\t0\tchr1\t101\t60\t50M\t*\t0\t0",
         "anti1\t16\tchr1\t201\t60\t50M\t*\t0\t0",
@@ -280,13 +370,7 @@ fn test_explicit_caps_keep_cram_reference_configuration() {
     .map(|line| (line.to_owned(), 1))
     .collect();
     let cram = root.join("s.cram");
-    write_alignment(
-        &cram,
-        &[("chr1", 1000), ("chr2", 1000)],
-        &rows,
-        bam::Format::Cram,
-        Some(&reference),
-    );
+    write_cram(&cram, &[("chr1", 1000), ("chr2", 1000)], &rows, &reference);
     let config = root.join("config.yaml");
     fs::write(&config, include_str!("data/infer_exp_sampling.yaml")).unwrap();
     for threads in [1, 2, 4, 8] {

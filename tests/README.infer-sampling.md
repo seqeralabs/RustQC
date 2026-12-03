@@ -12,8 +12,8 @@ all records and reports 0.8533/0.1467. That population change can change a
 downstream strandedness/QC decision.
 
 The tests invoke Cargo's compile-time binary path. They generate indexed BAMs
-and a reference-backed indexed CRAM with rust-htslib, including the FASTA index;
-no noodles-only fixture, external executable or test dependency is required.
+with RustQC's own BAM writer, and a reference-backed indexed CRAM plus the FASTA
+index with noodles; no external executable or extra test dependency is required.
 Expected positive-cap fractions and the exact zero frame were checked against
 native RSeQC 5.0.4. Paired cap 3 stops midpair after three records. Other controls
 cover filtered and ambiguous reads, supplementary eligibility, CLI/YAML
