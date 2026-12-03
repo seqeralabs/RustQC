@@ -6,7 +6,12 @@ use rustqc::rna::bam::header::HeaderRecord;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+/// Tests run in parallel, and on macOS the clock only has microsecond
+/// resolution, so the timestamp alone can give two fixtures the same directory.
+static FIXTURE_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
 struct Fixture {
     root: PathBuf,
@@ -20,8 +25,9 @@ impl Fixture {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        let n = FIXTURE_COUNTER.fetch_add(1, Ordering::Relaxed);
         let root = std::env::temp_dir().join(format!(
-            "rustqc-preseq-output-{}-{nonce}",
+            "rustqc-preseq-output-{}-{nonce}-{n}",
             std::process::id()
         ));
         fs::create_dir_all(&root).unwrap();
