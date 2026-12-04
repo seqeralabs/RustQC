@@ -91,6 +91,7 @@ pub fn write_counts_file(
         )?;
     }
 
+    w.flush()?;
     Ok(())
 }
 
@@ -131,6 +132,7 @@ pub fn write_summary_file(path: &Path, counts: &CountResult, bam_path: &str) -> 
     writeln!(w, "Unassigned_Overlapping_Length\t0")?;
     writeln!(w, "Unassigned_Ambiguity\t{}", ambiguous)?;
 
+    w.flush()?;
     Ok(())
 }
 
@@ -168,6 +170,7 @@ pub fn write_biotype_summary_file(path: &Path, counts: &CountResult, bam_path: &
     writeln!(w, "Unassigned_Overlapping_Length\t0")?;
     writeln!(w, "Unassigned_Ambiguity\t{}", counts.fc_biotype_ambiguous)?;
 
+    w.flush()?;
     Ok(())
 }
 
@@ -204,6 +207,7 @@ pub fn write_biotype_counts(path: &Path, biotype_counts: &IndexMap<String, u64>)
         writeln!(w, "{}\t{}", biotype, count)?;
     }
 
+    w.flush()?;
     Ok(())
 }
 
@@ -239,6 +243,7 @@ pub fn write_biotype_counts_mqc(path: &Path, biotype_counts: &IndexMap<String, u
         writeln!(w, "{}\t{}", biotype, count)?;
     }
 
+    w.flush()?;
     Ok(())
 }
 
@@ -278,6 +283,7 @@ pub fn write_biotype_rrna_mqc(
     writeln!(w, "Sample\tpercent_rRNA")?;
     writeln!(w, "'{}'\t{}", sample_name, rrna_pct)?;
 
+    w.flush()?;
     Ok(())
 }
 

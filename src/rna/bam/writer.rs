@@ -91,6 +91,15 @@ impl Writer {
         self.inner
             .write_alignment_record(&self.header, record_buf_for_writer(record))
     }
+
+    /// Write the final BGZF block and EOF marker, reporting any I/O error
+    /// that dropping the writer would discard.
+    pub fn finish(self) -> io::Result<()> {
+        // bgzf's `finish` takes the file; `try_finish` would leave it for
+        // Drop to write a second EOF block.
+        self.inner.into_inner().finish()?;
+        Ok(())
+    }
 }
 
 impl Header {

@@ -421,6 +421,11 @@ pub fn write_split_bams(
             .context("Failed to write split_bam record")?;
         counts.add(class);
     }
+    for writer in [in_writer, ex_writer, junk_writer] {
+        writer
+            .finish()
+            .context("Failed to finish split_bam output")?;
+    }
     Ok(counts)
 }
 
