@@ -1,0 +1,142 @@
+---
+title: Output accuracy
+description: How closely each RustQC output matches the upstream tool it replaces, how we check it, and every known difference.
+---
+
+import { Card, CardGrid } from "@astrojs/starlight/components";
+import AccuracyOverview from "../../../components/AccuracyOverview.astro";
+
+RustQC writes the same files as the tools it replaces, in the versions that
+nf-core/rnaseq uses, so MultiQC and any downstream script read them unchanged.
+Most outputs are byte-identical to the original tool's. This page lists how
+close each one is, how we test that, and where and why the rest differ.
+
+<AccuracyOverview />
+
+## How we check
+
+<CardGrid>
+  <Card title="Against the real tools" icon="seti:shell">
+    The [RustQC-benchmarks](https://github.com/seqeralabs/RustQC-benchmarks)
+    pipeline runs each upstream tool through its nf-core module, then RustQC on
+    the same BAM and GTF, and compares the outputs. Wherever RustQC reproduces
+    the upstream bytes, the check is an md5 sum.
+  </Card>
+  <Card title="On every change" icon="approve-check">
+    RustQC's own test suite compares its output with files the real tools
+    wrote, for samtools, split_bam, geneBody_coverage, read_GC and bigWig among
+    others. Nobody edits those reference files by hand; scripts in the
+    repository regenerate them from the upstream tools.
+  </Card>
+  <Card title="Same answer on any thread count" icon="random">
+    Every output is the same with `--threads 1` as with 2 or 6, apart from
+    timestamps. RustQC keeps reads in file order wherever the result depends on
+    it.
+  </Card>
+  <Card title="Snapshots catch changes" icon="magnifier">
+    Regression snapshots of every RustQC output make any change in a number,
+    a line or the formatting fail the tests until someone reviews it.
+  </Card>
+</CardGrid>
+
+## Known differences
+
+Each section below covers a linked row in the overview: an output that differs, or one that is byte-identical only on some platforms.
+
+### dupRadar fit
+
+R fits the duplication-rate curve with `glm()`, and RustQC with its own solver.
+The intercept and slope agree to within 1.3e-8 (relative) on the full-size
+benchmark, so they and the MultiQC curve can differ in the last digits. The
+duplication matrix itself is byte-identical.
+
+### samtools stats
+
+Every data line matches samtools 1.25; only the `#` comment lines differ. In one
+rare case RustQC skips a position: when the read at the last start before a gap
+or the end of a contig has an aligned block ending exactly 1,500 × 2<sup>k</sup>
+bases after its start. It has not happened on any test BAM.
+
+### infer_experiment
+
+`infer_experiment.py` looks at the first 200,000 reads that overlap a
+transcript, and RustQC looks at all of them. On a large coordinate-sorted BAM
+those first reads come from the first chromosomes, so the strand fractions
+differ: on the GM12878 benchmark BAM, RSeQC reports 92.1% antisense and RustQC
+87.6%. Both call it reverse-stranded. To sample a fixed number of reads, set
+`--infer-experiment-sample-size`. On the same reads, the output is byte-identical.
+
+### junction_saturation
+
+Both tools count the known and novel junctions in random subsets of 5%, 10%
+and so on up to 100% of the junction reads. RSeQC draws those subsets without a
+seed, so its points below 100% change every time it runs. RustQC draws them
+with a seed (`--junction-saturation-seed`, 42 by default), so its points are
+reproducible, but they are not the same draws as RSeQC's. The percentages, the
+100% point and the known and novel totals match exactly.
+
+### TIN
+
+TIN is byte-identical to `tin.py` on x86-64 CPUs with FMA and on ARM. On older
+x86-64 CPUs, glibc's `log()` and `exp()` round differently, which changes the
+last digit of about one TIN in a thousand for `tin.py` itself.
+
+### geneBody_coverage
+
+RSeQC profiles every transcript in a BED file, usually a housekeeping-gene set.
+RustQC takes one transcript per gene from the GTF, the one with the most exonic
+bases, as its TIN analysis does. For the same set of transcripts the 100 bins
+match RSeQC exactly.
+
+### read_GC
+
+The counts are the same. RustQC sorts the rows by GC percentage; RSeQC writes
+them in Python dictionary order, which depends on the order of the reads in the
+BAM.
+
+### preseq
+
+Byte-identical on Linux. On macOS the system maths library can round a
+bootstrap step differently from glibc, as it does for preseq itself.
+
+### Qualimap
+
+Every value in `rnaseq_qc_results.txt` matches Qualimap 2.3, apart from the
+input file names. RustQC lists junction motifs with equal counts
+alphabetically; Qualimap's order comes from a Java `HashMap`.
+
+### bigWig
+
+The files decode to the same intervals and values as UCSC `bedGraphToBigWig`
+output, and `bigWigSummary` gives the same answers. The compressed bytes and
+some unused index padding differ.
+
+## Plots
+
+RustQC draws its plots itself, as PNG and SVG, so you don't need R or Python.
+They show the same data as the upstream plots but look a little different. It
+also writes RSeQC's R scripts, so you can redraw any plot the original way.
+
+RustQC labels the read_duplication plot correctly. RSeQC's
+`read_duplication.py` swaps the two legend labels.
+
+## Versions
+
+| Tool                    | Version | Used for                                                     |
+| ----------------------- | ------- | ------------------------------------------------------------ |
+| Subread featureCounts   | 2.1.1   | featureCounts                                                |
+| dupRadar                | 1.38.0  | dupRadar                                                     |
+| samtools                | 1.25    | flagstat, idxstats, stats                                    |
+| RSeQC                   | 5.0.4   | All 11 RSeQC tools                                           |
+| preseq                  | 3.2.0   | lc_extrap                                                    |
+| Qualimap                | 2.3     | rnaseq                                                       |
+| bedtools and UCSC tools | 2.31.1  | bigWig (`genomecov`, then `bedClip` and `bedGraphToBigWig`)  |
+
+These are the versions in nf-core/rnaseq. When the pipeline moves to a new
+version, RustQC follows it.
+
+## Found a difference?
+
+[Open an issue](https://github.com/seqeralabs/RustQC/issues/new) with the
+command you ran, the RustQC and upstream versions, and the lines that differ.
+A small BAM that shows it helps most.

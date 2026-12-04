@@ -26,3 +26,131 @@
 :root[data-theme='dark'] .only-light {
   display: none !important;
 }
+
+/* Benchmark charts */
+.bench-viz {
+  --series-old: #257de0;
+  --series-new: #f47230;
+  --viz-ink: var(--sl-color-white);
+  --viz-ink-2: var(--sl-color-gray-3);
+  --viz-grid: var(--sl-color-hairline);
+  --viz-axis: var(--sl-color-gray-5);
+  /* room after the longest bar for its value label */
+  --room: 3.75rem;
+  position: relative;
+  font-size: var(--sl-text-sm);
+  color: var(--viz-ink);
+}
+:root[data-theme='dark'] .bench-viz {
+  --series-old: #338ced;
+  --series-new: #e76624;
+}
+.bench-viz .swatch {
+  display: inline-block;
+  width: 0.75rem;
+  height: 0.75rem;
+  border-radius: 3px;
+  vertical-align: -0.05rem;
+  margin-inline-end: 0.35rem;
+}
+.bench-viz .swatch.old,
+.bench-viz .mark.old {
+  background: var(--series-old);
+}
+.bench-viz .swatch.new,
+.bench-viz .mark.new {
+  background: var(--series-new);
+}
+.bench-viz .legend {
+  display: flex;
+  gap: 1.25rem;
+  justify-content: flex-end;
+  color: var(--viz-ink-2);
+  margin-bottom: 0.5rem;
+}
+.bench-viz .line {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  height: 0.75rem;
+}
+.bench-viz .mark {
+  display: block;
+  flex: none;
+  height: 100%;
+  width: calc((100% - var(--room)) * var(--f));
+  border-radius: 0 4px 4px 0;
+}
+.bench-viz .mark:hover {
+  filter: brightness(1.15);
+}
+.bench-viz .val {
+  font-size: var(--sl-text-xs);
+  line-height: 1;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.chart-tip {
+  display: none;
+  position: absolute;
+  z-index: 10;
+  pointer-events: none;
+  max-width: 18rem;
+  padding: 0.35rem 0.6rem;
+  border-radius: 6px;
+  background: var(--sl-color-gray-6);
+  color: var(--sl-color-white);
+  border: 1px solid var(--sl-color-hairline);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2);
+  font-size: var(--sl-text-xs);
+  line-height: 1.4;
+}
+.bench-viz details {
+  margin-top: 0.75rem;
+}
+.bench-viz summary {
+  cursor: pointer;
+  color: var(--viz-ink-2);
+}
+
+/* A card's closing button shouldn't add its own bottom margin to the card's padding */
+.card .body > .sl-link-button:last-child {
+  margin-bottom: 0;
+}
+
+/* Separate columns, so cards don't share row heights */
+.card-columns,
+.card-columns > div {
+  display: grid;
+  gap: 1rem;
+}
+.card-columns > div,
+.card-columns .card {
+  margin-top: 0;
+}
+@media (min-width: 50rem) {
+  .card-columns {
+    grid-template-columns: 1fr 1fr;
+    align-items: start;
+  }
+  .card-columns,
+  .card-columns > div {
+    gap: 1.5rem;
+  }
+  .card-columns > div:last-child {
+    margin-top: 5rem;
+  }
+}
+/* Card colours come from nth-child; keep each card's colour from its place in the 2x2 order */
+.card-columns > :first-child > .card:nth-child(2) {
+  --sl-card-border: var(--sl-color-green);
+  --sl-card-bg: var(--sl-color-green-low);
+}
+.card-columns > :last-child > .card:nth-child(1) {
+  --sl-card-border: var(--sl-color-purple);
+  --sl-card-bg: var(--sl-color-purple-low);
+}
+.card-columns > :last-child > .card:nth-child(2) {
+  --sl-card-border: var(--sl-color-red);
+  --sl-card-bg: var(--sl-color-red-low);
+}

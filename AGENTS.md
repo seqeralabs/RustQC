@@ -117,6 +117,8 @@ tests/
   create_test_data.R   — R script to regenerate test data + references
 scripts/
   benchmark_per_tool.py — per-tool speed/memory benchmark (docs: usage/performance)
+  update_docs_plots.py  — copies a release's plots from the benchmark run into docs/public
+  gene_body_bed.py      — BED of RustQC's geneBody transcripts, for the upstream docs plot
 ```
 
 Nested module structure — top-level modules (`cli`, `config`, `io`, `gtf`, `rna`) declared
@@ -259,8 +261,12 @@ To prepare a release:
 1. Update `version` in `Cargo.toml`.
 2. Run `cargo update --package rustqc` to sync `Cargo.lock`.
 3. Add a new section to `CHANGELOG.md` following the existing format.
-4. Commit and push to `main`.
-5. Trigger the Release workflow via GitHub Actions.
+4. Rerun `scripts/benchmark_per_tool.py --keep-warmup-output` with the release build
+   and update `docs/src/data/per-tool-benchmarks.json` from its results. Then run
+   `scripts/update_docs_plots.py WORKDIR/out_warmup`, so every RustQC plot in the docs
+   comes from the release, and look over the tool pages.
+5. Commit and push to `main`.
+6. Trigger the Release workflow via GitHub Actions.
 
 ## Key Dependencies
 
@@ -310,10 +316,16 @@ is not running (only dupRadar needs duplicate-marked input).
 - Benchmark results are produced by the [RustQC-benchmarks](https://github.com/seqeralabs/RustQC-benchmarks)
   Nextflow pipeline. When benchmarks are re-run, verify that all results referenced in the docs
   and the top-level `README.md` are updated to reflect the new numbers.
-- The per-tool table in `docs/src/content/docs/usage/performance.mdx` comes from
-  `scripts/benchmark_per_tool.py`, run locally; that page documents the inputs and
-  how to run it. The GM12878 BAM is GRCh37, so use the GRCh37 Ensembl GTF (not
+- The per-tool charts in `docs/src/content/docs/usage/performance.mdx` and the changelog
+  pages read `docs/src/data/per-tool-benchmarks.json`, from `scripts/benchmark_per_tool.py`
+  run locally; the performance page documents the inputs and how to run it. The GM12878 BAM is GRCh37, so use the GRCh37 Ensembl GTF (not
   GENCODE), check that the `.bai` covers every record, and keep the BAM on a local SSD.
+- The tool pages show each RustQC plot next to the upstream tool's plot for the same
+  GM12878 BAM (`docs/public/benchmarks/large/`). `scripts/update_docs_plots.py` refreshes
+  the RustQC side for each release. The upstream side changes only when nf-core/rnaseq
+  moves to a new tool version; RSeQC's geneBody_coverage plot is drawn from a BED of
+  RustQC's transcripts (`scripts/gene_body_bed.py`), and its read_GC plot from
+  `read_GC.py`'s R script rendered at 1024×1024 like the others.
 - The YAML config mirrors the CLI subcommand hierarchy: all RNA-Seq settings live
   under a top-level `rna:` key. `rna.tools` is the config form of `--tools`.
   When adding a tool, add a `Tool` variant (named after its config section) and

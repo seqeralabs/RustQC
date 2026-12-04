@@ -3,6 +3,9 @@ title: Performance & Tuning
 description: Per-tool cost breakdown and guidance on tuning RustQC for speed by disabling unneeded tools or adjusting thread counts.
 ---
 
+import FullRunChart from "../../../components/FullRunChart.astro";
+import PerToolChart from "../../../components/PerToolChart.astro";
+
 export const base = import.meta.env.BASE_URL;
 
 RustQC runs all RNA-seq QC analyses in a single pass over the BAM file.
@@ -64,8 +67,8 @@ The per-tool benchmarks were measured with the following setup:
 | **split_bam BED** | The 566 genes with `gene_biotype "rRNA"` in that GTF, one BED12 block per gene            |
 | **Hardware**      | Apple M1 Pro (8 performance + 2 efficiency cores), 16 GB RAM, input on the internal SSD   |
 | **OS**            | macOS 27.2.1                                                                              |
-| **RustQC**        | 1.0.0 (commit `bc3e692`) and 0.2.1 (commit `96b1f46`)                                     |
-| **Build**         | Both built with `cargo build --release` and rustc 1.100.1 (generic aarch64, not the Apple M1 build) |
+| **RustQC**        | 1.0.0 (commit `bc3e692`)                                                                  |
+| **Build**         | `cargo build --release` with rustc 1.100.1 (generic aarch64, not the Apple M1 build)      |
 | **Threads**       | 8 (`-t 8`)                                                                                |
 | **Strandedness**  | Reverse (`-s reverse`)                                                                    |
 | **Mode**          | Paired-end (`-p`)                                                                         |
@@ -74,71 +77,45 @@ The per-tool benchmarks were measured with the following setup:
 
 ### Results
 
-Each tool was run on its own, with `--tools <name>` in 1.0.0 and a config
-file that turns every other tool off in 0.2.1. RustQC 1.0.0 has no mode
-that reads the BAM with every tool turned off, so there is no separate
-baseline run for it. Its cheapest tools (split_bam, idxstats, flagstat and
-bam_stat) take about 30 seconds, which is close to the cost of reading and
-decoding the BAM that every run pays. Tools that are new in 1.0.0 show
-"n/a" for 0.2.1.
+Each tool was run on its own with `--tools <name>`. Hover over a bar for
+its CPU time and memory.
 
-| Tool                           |    0.2.1 |    1.0.0 |  RSS 0.2.1 |  RSS 1.0.0 |
-| ------------------------------ | -------: | -------: | ---------: | ---------: |
-| bigwig                         |      n/a |     0:55 |        n/a |     1.0 GB |
-| qualimap                       |     0:59 |     0:52 |     3.5 GB |     3.8 GB |
-| read_duplication               |     1:00 |     0:49 |     5.7 GB |     5.7 GB |
-| samtools_stats                 |     1:01 |     0:46 |     1.0 GB |     0.2 GB |
-| infer_experiment               |     0:54 |     0:44 |     1.0 GB |     0.5 GB |
-| tin                            |     1:43 |     0:39 |     2.7 GB |     2.8 GB |
-| dupradar                       |     0:39 |     0:39 |     1.1 GB |     1.3 GB |
-| featurecounts                  |     0:39 |     0:39 |     1.2 GB |     1.3 GB |
-| preseq                         |     0:45 |     0:34 |     2.8 GB |     2.0 GB |
-| inner_distance                 |     1:05 |     0:32 |     1.9 GB |     1.7 GB |
-| junction_saturation            |     0:39 |     0:32 |     1.4 GB |     0.8 GB |
-| read_distribution              |     0:40 |     0:31 |     1.3 GB |     0.5 GB |
-| junction_annotation            |     1:36 |     0:31 |     1.2 GB |     0.6 GB |
-| gene_body_coverage             |      n/a |     0:31 |        n/a |     0.8 GB |
-| read_gc                        |      n/a |     0:31 |        n/a |     0.1 GB |
-| bam_stat                       |     1:01 |     0:30 |     1.0 GB |     0.1 GB |
-| flagstat                       |     1:00 |     0:30 |     1.0 GB |     0.1 GB |
-| idxstats                       |     1:01 |     0:30 |     1.0 GB |     0.1 GB |
-| split_bam                      |      n/a |     0:29 |        n/a |     0.1 GB |
-| none (every tool off)          |     0:39 |      n/a |     1.2 GB |        n/a |
-| **All tools (default run)**    | **4:53** | **3:10** | **7.5 GB** | **7.1 GB** |
+<PerToolChart metric="wall" />
 
-In 0.2.1 a run with every tool off still took 39 seconds, because it always
-counted reads per gene, and switching on any one of the simple counters
-(bam_stat, flagstat, idxstats, samtools_stats) took it to about a minute.
-1.0.0 skips the work of tools that are not selected, so those counters now
-cost about the same as reading the BAM.
+Every run pays for reading and decoding the BAM, about 30 seconds here,
+which is what the cheapest tools (split_bam, idxstats, flagstat and
+bam_stat) take. The rest of each bar is the tool's own work. RustQC cannot
+run with every tool turned off, so there is no separate baseline run.
 
-> **Do the single-tool times add up to the full run?**
-> Roughly. Take the ~29 seconds of BAM reading off each single-tool time
-> in 1.0.0 and the remainders sum to about 2:29. Adding the reading cost
-> back once gives 2:58, 12 seconds short of the measured 3:10. No single
-> tool slows the others down disproportionately when they run together.
+<PerToolChart metric="rss" />
+
+read_duplication, which keeps every distinct read sequence and position,
+and qualimap need the most memory. The simple counters need less than
+100 MB.
+
+:::note[Do the single-tool times add up to the full run?]
+Roughly. Take the ~29 seconds of BAM reading off each single-tool time and
+the remainders sum to about 2:29. Adding the reading cost back once gives
+2:58, 12 seconds short of the measured 3:10. No single tool slows the
+others down disproportionately when they run together.
+:::
+
+:::tip[Comparing releases]
+The [RustQC 1.0 release notes](../../changelog/v1-0/#performance) compare
+these numbers with 0.2.1, measured on the same machine and data.
+:::
 
 ## All tools enabled
 
 The default run, with every tool active as nf-core/rnaseq runs it (so
-without split_bam, which needs a BED file), takes **3:10** with 1.0.0 and
-peaks at about **7 GB RSS**. Its default run has three more tools than
-0.2.1's (bigwig, gene_body_coverage and read_gc) and still finishes about
-a third sooner:
+without split_bam, which needs a BED file):
 
-|                            |    0.2.1 |    1.0.0 | Change |
-| -------------------------- | -------: | -------: | -----: |
-| Wall time                  |     4:53 |     3:10 |   -35% |
-| CPU time (user + system)   |   1257 s |    953 s |   -24% |
-| Average cores busy         |      4.3 |      5.0 |        |
-| Peak RSS                   |   7.5 GB |   7.1 GB |    -5% |
-| Instructions (trillions)   |     14.8 |      9.9 |   -33% |
-| CPU cycles (trillions)     |      3.7 |      2.8 |   -24% |
+<FullRunChart />
 
 ## Running the per-tool benchmarks
 
 `scripts/benchmark_per_tool.py` in the RustQC repository produces the
-tables above. It needs only Python 3 and runs one untimed warm-up, then
+numbers above. It needs only Python 3 and runs one untimed warm-up, then
 the default run and each tool on its own, three times each, timing every
 run with `/usr/bin/time`. It works with releases that have `--tools`
 (1.0.0 and later) and with older ones, which it drives with a generated

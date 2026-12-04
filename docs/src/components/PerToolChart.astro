@@ -1,0 +1,271 @@
+---
+// Per-tool wall time or peak RSS from src/data/per-tool-benchmarks.json, for one release
+// or (with `compare`) the previous release against the current one.
+import data from "../data/per-tool-benchmarks.json";
+import { gb } from "../scripts/format";
+
+interface Props {
+  metric: "wall" | "rss";
+  compare?: boolean;
+}
+const { metric, compare = false } = Astro.props;
+
+type Run = { wall_s: number; cpu_s: number; cores: number; rss_gb: number };
+const [OLD, NEW] = data.versions;
+const series = compare
+  ? [
+      { version: OLD, cls: "old" },
+      { version: NEW, cls: "new" },
+    ]
+  : [{ version: NEW, cls: "new" }];
+const configs = data.configs as Record<string, Partial<Record<string, Run>>>;
+
+const secs = (v: number) => `${Math.round(v)} s`;
+const M = {
+  wall: {
+    value: (r: Run) => r.wall_s,
+    fmt: secs,
+    step: compare ? 20 : 10,
+    title: "Wall time of each tool run on its own",
+    unit: "seconds",
+    columns: [
+      { head: "Wall (s)", cell: (r: Run) => Math.round(r.wall_s) },
+      { head: "CPU (s)", cell: (r: Run) => Math.round(r.cpu_s) },
+      { head: "Cores", cell: (r: Run) => r.cores.toFixed(1) },
+    ],
+  },
+  rss: {
+    value: (r: Run) => r.rss_gb,
+    fmt: (v: number) => gb(v),
+    step: 1,
+    title: "Peak memory (RSS) of each tool run on its own",
+    unit: "GB",
+    columns: [{ head: "Peak RSS", cell: (r: Run) => gb(r.rss_gb, 2) }],
+  },
+}[metric];
+const tip = (tool: string, version: string, r: Run) =>
+  `${tool}, ${version}: ${secs(r.wall_s)} wall, ${secs(r.cpu_s)} CPU ` +
+  `(${r.cores.toFixed(1)} cores), ${gb(r.rss_gb, 2)} peak RSS`;
+
+const rows = Object.entries(configs)
+  .filter(([name]) => name !== "all_tools")
+  .map(([name, runs]) => ({
+    name,
+    label: name === "none" ? "every tool off" : name,
+    runs: series.map((s) => runs[s.version]),
+  }))
+  .filter((row) => row.runs.some(Boolean))
+  .sort((a, b) => {
+    // Tools the current release has first, by its value; then the ones it dropped
+    const cur = (r: typeof a) => r.runs.at(-1);
+    if (!cur(a) !== !cur(b)) return cur(a) ? -1 : 1;
+    const first = (r: typeof a) => M.value((cur(r) ?? r.runs.find(Boolean))!);
+    return first(b) - first(a);
+  });
+
+const peak = Math.max(...rows.flatMap((r) => r.runs.filter(Boolean).map((x) => M.value(x!))));
+const max = Math.ceil(peak / M.step) * M.step;
+const ticks = Array.from({ length: max / M.step + 1 }, (_, i) => i * M.step);
+const frac = (v: number) => (v / max).toFixed(4);
+
+// Every run pays for reading the BAM; the cheapest tools show what that costs.
+const readCost =
+  metric === "wall"
+    ? Math.min(...rows.flatMap((r) => (r.runs.at(-1) ? [r.runs.at(-1)!.wall_s] : [])))
+    : undefined;
+
+const title =
+  M.title + (compare ? `, RustQC ${OLD} and ${NEW}` : `, RustQC ${NEW}`) + " (median of three runs)";
+const na = (version: string) => (version === OLD ? `new in ${NEW}` : "not available");
+---
+
+<figure class="bench-viz ptc" data-chart aria-label={title}>
+  {
+    compare && (
+      <figcaption class="legend not-content">
+        {series.map((s) => (
+          <span>
+            <span class={`swatch ${s.cls}`} />
+            RustQC {s.version}
+          </span>
+        ))}
+      </figcaption>
+    )
+  }
+  <div class="ptc-plot not-content" style={`--rows: ${rows.length}`}>
+    <div class="ptc-grid" aria-hidden="true">
+      {ticks.map((t) => <span class="gridline" style={`--f: ${frac(t)}`} />)}
+      {
+        readCost !== undefined && (
+          <span class="refline" style={`--f: ${frac(readCost)}`}>
+            <span class="reflabel">reading the BAM, ~{Math.round(readCost)} s</span>
+          </span>
+        )
+      }
+    </div>
+    {
+      rows.map((row, i) => (
+        <>
+          <div class="ptc-label" style={`grid-row: ${i + 1}`}>
+            <code set:html={row.label.replaceAll("_", "_<wbr>")} />
+          </div>
+          <div class="ptc-bars" style={`grid-row: ${i + 1}`}>
+            {series.map((s, j) => {
+              const run = row.runs[j];
+              return (
+                <div class="line">
+                  {run ? (
+                    <>
+                      <span
+                        class={`mark ${s.cls}`}
+                        style={`--f: ${frac(M.value(run))}`}
+                        data-tip={tip(row.name, s.version, run)}
+                      />
+                      <span class="val">{M.fmt(M.value(run))}</span>
+                    </>
+                  ) : (
+                    <span class="val missing">{na(s.version)}</span>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </>
+      ))
+    }
+    <div class="ptc-axis" aria-hidden="true" style={`grid-row: ${rows.length + 1}`}>
+      {ticks.map((t) => <span style={`--f: ${frac(t)}`}>{t}</span>)}
+    </div>
+    <div class="ptc-axis-title" aria-hidden="true" style={`grid-row: ${rows.length + 2}`}>
+      {M.unit}
+    </div>
+  </div>
+  <details>
+    <summary>Show the numbers</summary>
+    <table>
+      <thead>
+        <tr>
+          <th>Tool</th>
+          {series.map((s) => M.columns.map((c) => <th>{c.head}{compare && ` ${s.version}`}</th>))}
+        </tr>
+      </thead>
+      <tbody>
+        {
+          rows.map((row) => (
+            <tr>
+              <td>
+                <code>{row.label}</code>
+              </td>
+              {row.runs.map((run) => M.columns.map((c) => <td>{run ? c.cell(run) : "n/a"}</td>))}
+            </tr>
+          ))
+        }
+      </tbody>
+    </table>
+  </details>
+</figure>
+
+<script>
+  import "../scripts/chart-tooltip.ts";
+</script>
+
+<style>
+  .ptc {
+    margin: 1.5rem 0;
+  }
+  .ptc-plot {
+    position: relative;
+    /* room for the reference line's label */
+    margin-top: 1.25rem;
+    display: grid;
+    grid-template-columns: minmax(6.5rem, 11rem) 1fr;
+    column-gap: 0.75rem;
+  }
+  .ptc-grid {
+    grid-column: 2;
+    grid-row: 1 / span var(--rows);
+    position: relative;
+    pointer-events: none;
+  }
+  .gridline,
+  .refline {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: calc((100% - var(--room)) * var(--f));
+    border-left: 1px solid var(--viz-grid);
+  }
+  .gridline:first-child {
+    border-left-color: var(--viz-axis);
+  }
+  .refline {
+    border-left: 1px dashed var(--viz-ink-2);
+  }
+  .reflabel {
+    position: absolute;
+    bottom: 100%;
+    left: -1px;
+    padding-bottom: 0.15rem;
+    white-space: nowrap;
+    font-size: var(--sl-text-xs);
+    color: var(--viz-ink-2);
+  }
+  .ptc-label {
+    grid-column: 1;
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    text-align: right;
+    padding-block: 0.4rem;
+    min-width: 0;
+  }
+  .ptc-label code {
+    font-size: var(--sl-text-xs);
+    line-height: 1.25;
+    background: none;
+    padding: 0;
+  }
+  .ptc-bars {
+    grid-column: 2;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 2px;
+    padding-block: 0.4rem;
+    position: relative;
+  }
+  .missing {
+    color: var(--viz-ink-2);
+    font-style: italic;
+  }
+  .ptc-axis {
+    grid-column: 2;
+    position: relative;
+    height: 1.4rem;
+    color: var(--viz-ink-2);
+    font-size: var(--sl-text-xs);
+    font-variant-numeric: tabular-nums;
+  }
+  .ptc-axis span {
+    position: absolute;
+    top: 0.25rem;
+    left: calc((100% - var(--room)) * var(--f));
+    transform: translateX(-50%);
+  }
+  .ptc-axis-title {
+    grid-column: 2;
+    color: var(--viz-ink-2);
+    font-size: var(--sl-text-xs);
+    padding-inline-end: var(--room);
+    text-align: center;
+  }
+  @media (max-width: 40rem) {
+    .ptc-plot {
+      grid-template-columns: minmax(5.5rem, 8rem) 1fr;
+      column-gap: 0.5rem;
+    }
+    .ptc-axis span:nth-child(even) {
+      display: none;
+    }
+  }
+</style>

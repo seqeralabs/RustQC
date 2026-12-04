@@ -1,0 +1,71 @@
+---
+title: RustQC 0.1
+description: The first release of RustQC, on 1 April 2026. One command, 15 RNA-seq QC analyses in a single pass over the BAM, as a single binary with output for MultiQC.
+---
+
+import BenchmarkChart from "../../../components/BenchmarkChart.astro";
+
+RustQC 0.1.0, released on 1 April 2026, was the first public release. It
+introduced `rustqc rna`: one command that runs the RNA-seq QC analyses of
+nf-core/rnaseq in a single pass over the BAM file. The pipeline ran a
+separate tool for each of them, and each tool read the whole BAM again.
+
+Each analysis reimplements an established tool and writes the same output
+files, so existing reports and [MultiQC](https://multiqc.info/) keep working.
+
+## Faster than the tools it replaces
+
+RustQC ran every analysis in under 15 minutes on a large human RNA-seq BAM.
+Running the original tools one after another on the same file took more than
+15 hours, most of it in RSeQC's TIN.
+
+<BenchmarkChart />
+
+These numbers were measured on AWS with the code as it stood shortly before
+the release. Later releases are faster still: see
+[RustQC 1.0](../v1-0/#performance).
+
+## 15 analyses in one command
+
+| Group         | Analyses                                                                                                                                        | Reimplements                                                     |
+| ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
+| dupRadar      | Duplicate rate against expression, with the duplication matrix, model fit and plots                                                             | [dupRadar](https://github.com/ssayols/dupRadar) (R)              |
+| featureCounts | Gene-level read counts, assignment summary and biotype counts                                                                                   | [Subread featureCounts](https://subread.sourceforge.net/)        |
+| RSeQC         | bam_stat, infer_experiment, read_duplication, read_distribution, junction_annotation, junction_saturation, inner_distance and TIN, with plots    | [RSeQC](https://rseqc.sourceforge.net/)                          |
+| preseq        | Library complexity extrapolation (`lc_extrap`)                                                                                                  | [preseq](https://smithlabresearch.org/software/preseq/) 3.2.0    |
+| Qualimap      | Gene body coverage, read genomic origin, junction analysis and transcript coverage bias                                                         | [Qualimap](http://qualimap.conesalab.org/) `rnaseq`              |
+| samtools      | `flagstat`, `idxstats` and the full `stats` output with every histogram section                                                                 | [samtools](https://www.htslib.org/)                              |
+
+RustQC drew every plot itself, so it needed neither R nor Python. Plots were
+written as both PNG and SVG.
+
+## Features
+
+- Release binaries for Linux and macOS, on x86_64 and aarch64,
+  a Docker image at `ghcr.io/seqeralabs/rustqc`, and the `rustqc` crate on
+  crates.io.
+- SAM, BAM and CRAM input, detected automatically, with reads processed
+  on several threads (`--threads`).
+- Plain or gzip-compressed GTF annotation.
+- A YAML config file to turn outputs on and off, map chromosome names
+  between the BAM and the GTF, and set tool parameters. See
+  [Configuration File](../../usage/configuration/).
+- Several BAM files in one command, processed one after another.
+- `--sample-name` to name output files after the sample rather than the
+  BAM file.
+- Seeds for the random sampling in TIN, junction_saturation and preseq
+  (`--tin-seed`, `--junction-saturation-seed`, `--preseq-seed`), so results
+  can be reproduced exactly.
+
+## What came next
+
+- 0.1.1 fixed the featureCounts summary and the inner_distance
+  histogram.
+- 0.2.0 added builds optimised for newer CPUs, wrote a `CITATIONS.md`
+  for the tools RustQC reimplements, and looked for a config file in the
+  standard user config folder.
+- [1.0](../v1-0/) added geneBody_coverage, read_GC, split_bam and bigWig
+  tracks, `--tools`, and a pure-Rust build.
+
+The [full changelog](https://github.com/seqeralabs/RustQC/blob/main/CHANGELOG.md)
+lists every change.
