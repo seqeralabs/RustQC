@@ -1113,6 +1113,7 @@ dependencies = [
  "indexmap",
  "indicatif",
  "log",
+ "memchr",
  "noodles",
  "number_prefix",
  "ouroboros",
