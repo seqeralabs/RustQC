@@ -1265,6 +1265,7 @@ fn render_gene_body_coverage<DB: DrawingBackend>(
 where
     DB::ErrorType: 'static,
 {
+    crate::rna::fonts::ensure_registered();
     let ps = |v: f64| (v * pxs) as u32;
 
     root.fill(&WHITE)?;
@@ -1340,6 +1341,7 @@ fn render_read_gc<DB: DrawingBackend>(
 where
     DB::ErrorType: 'static,
 {
+    crate::rna::fonts::ensure_registered();
     let ps = |v: f64| (v * pxs) as u32;
 
     root.fill(&WHITE)?;
