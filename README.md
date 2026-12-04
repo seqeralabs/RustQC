@@ -51,6 +51,8 @@ It currently includes:
 | inner_distance      | [RSeQC](https://rseqc.sourceforge.net/#inner-distance-py) `inner_distance.py`           | Paired-end inner distance distribution                                |
 | TIN                 | [RSeQC](https://rseqc.sourceforge.net/#tin-py) `tin.py`                                 | Transcript Integrity Number                                           |
 | split_bam           | [RSeQC](https://rseqc.sourceforge.net/#split-bam-py) `split_bam.py`                     | BED-region (e.g. rRNA) read classification, needs `--split-bam-bed`   |
+| geneBody_coverage   | [RSeQC](https://rseqc.sourceforge.net/#genebody-coverage-py) `geneBody_coverage.py`     | 5'→3' coverage in 100 percentile bins                                 |
+| read_GC             | [RSeQC](https://rseqc.sourceforge.net/#read-gc-py) `read_GC.py`                         | GC content distribution of mapped reads                               |
 | preseq              | [preseq](http://smithlabresearch.org/software/preseq/) `lc_extrap`                      | Library complexity extrapolation                                      |
 | Qualimap rnaseq     | [Qualimap](http://qualimap.conesalab.org/) `rnaseq`                                     | Gene body coverage, read origin, strand specificity                   |
 | flagstat            | [samtools](http://www.htslib.org/) `flagstat`                                           | Alignment flag summary                                                |

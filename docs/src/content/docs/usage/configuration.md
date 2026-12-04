@@ -158,6 +158,8 @@ Run `rustqc rna --help` to see the associated environment variable for each flag
 | `RUSTQC_SKIP_READ_DUPLICATION` | `--skip-read-duplication` |
 | `RUSTQC_SPLIT_BAM_BED` | `--split-bam-bed` |
 | `RUSTQC_SPLIT_BAM_WRITE_BAMS` | `--split-bam-write-bams` |
+| `RUSTQC_SKIP_GENE_BODY_COVERAGE` | `--skip-gene-body-coverage` |
+| `RUSTQC_SKIP_READ_GC` | `--skip-read-gc` |
 | `RUSTQC_SKIP_PRESEQ` | `--skip-preseq` |
 | `RUSTQC_PRESEQ_SEED` | `--preseq-seed` |
 | `RUSTQC_PRESEQ_MAX_EXTRAP` | `--preseq-max-extrap` |
@@ -577,6 +579,32 @@ even if `enabled: false`; `--split-bam-write-bams` sets `write_bams`. BED
 chromosome names are matched case-insensitively against the alignment file's
 reference names; `chromosome_prefix` / `chromosome_mapping` do not apply. See
 [split_bam](../rna/rseqc/#split_bam).
+
+### gene_body_coverage
+
+```yaml
+rna:
+  gene_body_coverage:
+    enabled: true # Set to false to skip gene body coverage profiling
+```
+
+Requires annotation (`--gtf`). Profiles read coverage along the gene body from
+5' to 3' in 100 percentile bins, matching RSeQC's `geneBody_coverage.py`.
+
+> **CLI shortcut:** Use `--skip-gene-body-coverage` to disable without a config file.
+
+### read_gc
+
+```yaml
+rna:
+  read_gc:
+    enabled: true # Set to false to skip the read GC distribution
+```
+
+GC-content distribution of mapped reads, matching RSeQC's `read_GC.py`. Uses the
+`--mapq` cutoff.
+
+> **CLI shortcut:** Use `--skip-read-gc` to disable without a config file.
 
 ## qualimap
 
