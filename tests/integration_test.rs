@@ -1583,6 +1583,56 @@ fn test_parallel_cram_multi_reference_slice_counts_each_record_once() {
     }
 }
 
+/// CRAM 3.1 with samtools' default codecs decodes on worker threads (#151).
+#[test]
+fn test_cram_31_default_codecs_on_worker_threads() {
+    let data = Path::new("tests/data/cram31");
+    let root = unique_test_dir("cram31");
+
+    let bam_out = root.join("bam");
+    let output = Command::new(rustqc_binary())
+        .args(["rna", "--skip-dup-check", "--threads", "1", "--gtf"])
+        .arg("tests/data/test.gtf")
+        .arg("--outdir")
+        .arg(&bam_out)
+        .arg("tests/data/test.bam")
+        .output()
+        .expect("Failed to execute rustqc");
+    assert!(
+        output.status.success(),
+        "rustqc failed on the BAM:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let expected = fs::read_to_string(bam_out.join("samtools/test.flagstat")).unwrap();
+
+    for threads in [1, 4] {
+        let outdir = root.join(format!("cram-t{threads}"));
+        let output = Command::new(rustqc_binary())
+            .args(["rna", "--skip-dup-check", "--cram-decode-md", "never"])
+            .args(["--threads", &threads.to_string()])
+            .arg("--reference")
+            .arg(data.join("ref.fa"))
+            .arg("--gtf")
+            .arg("tests/data/test.gtf")
+            .arg("--outdir")
+            .arg(&outdir)
+            .arg(data.join("test.cram"))
+            .output()
+            .expect("Failed to execute rustqc");
+        assert!(
+            output.status.success(),
+            "rustqc failed on CRAM 3.1 with --threads {threads}:\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let flagstat = fs::read_to_string(outdir.join("samtools/test.flagstat")).unwrap();
+        assert_eq!(
+            flagstat, expected,
+            "CRAM 3.1 flagstat with --threads {threads}"
+        );
+    }
+    let _ = fs::remove_dir_all(root);
+}
+
 /// Multiple CRAI slice entries for one reference/container must not duplicate reads.
 #[test]
 fn test_parallel_cram_same_reference_multi_slice_counts_each_record_once() {
