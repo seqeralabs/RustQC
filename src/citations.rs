@@ -229,6 +229,10 @@ mod tests {
                 enabled: false
             tin:
                 enabled: false
+            gene_body_coverage:
+                enabled: false
+            read_gc:
+                enabled: false
             flagstat:
                 enabled: false
             idxstats:

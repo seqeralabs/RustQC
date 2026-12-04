@@ -106,6 +106,9 @@ pub struct RseqcConfig {
     pub inner_distance_step: i64,
     /// Whether bam_stat analysis is enabled.
     pub bam_stat_enabled: bool,
+    /// Whether the samtools stats counters are collected (the bam_stat
+    /// accumulator also serves bam_stat, flagstat and idxstats).
+    pub samtools_stats_enabled: bool,
     /// Whether infer_experiment analysis is enabled.
     pub infer_experiment_enabled: bool,
     /// Whether read_duplication analysis is enabled.
@@ -347,6 +350,9 @@ pub struct BamStatAccum {
     gcd_pos: i64,
     /// Chromosome tid of the current GCD bin.
     gcd_tid: i32,
+    /// Collect the samtools stats counters (CHK and everything in
+    /// `process_stats_read`). Off when only bam_stat / flagstat / idxstats run.
+    collect_stats: bool,
 }
 
 impl Default for BamStatAccum {
@@ -437,6 +443,7 @@ impl Default for BamStatAccum {
             gcd_cur: None,
             gcd_pos: -1,
             gcd_tid: -1,
+            collect_stats: true,
         }
     }
 }
@@ -529,7 +536,7 @@ impl BamStatAccum {
         // supplementary). Matches samtools stats.c update_checksum() which
         // is called before the secondary-read early return.
         // =================================================================
-        {
+        if self.collect_stats {
             let qname = record.qname();
             let name_crc = crc32fast::hash(qname);
             self.chk[0] = self.chk[0].wrapping_add(name_crc);
@@ -567,7 +574,7 @@ impl BamStatAccum {
         // "non-primary alignments" and the CHK checksums above, and records
         // without a sequence stop here, as in samtools `collect_stats`.
         // =================================================================
-        if !is_secondary && seq_len > 0 {
+        if self.collect_stats && !is_secondary && seq_len > 0 {
             self.process_stats_read(record, flags, seq_len);
         }
 
@@ -2059,7 +2066,10 @@ impl RseqcAccumulators {
     pub fn new(config: &RseqcConfig, annotations: Option<&RseqcAnnotations>) -> Self {
         RseqcAccumulators {
             bam_stat: if config.bam_stat_enabled {
-                Some(BamStatAccum::default())
+                Some(BamStatAccum {
+                    collect_stats: config.samtools_stats_enabled,
+                    ..BamStatAccum::default()
+                })
             } else {
                 None
             },

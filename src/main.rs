@@ -16,6 +16,7 @@ mod cli;
 mod ui;
 
 use anyhow::{ensure, Context, Result};
+use clap::ValueEnum;
 use indexmap::IndexMap;
 use log::debug;
 use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
@@ -23,6 +24,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+use rustqc::config::Tool;
 use rustqc::io::{format_count, format_duration, format_pct};
 use rustqc::{config, cpu, gtf, rna, summary};
 
@@ -107,7 +109,9 @@ fn reconstruct_command_line(args: &cli::RnaArgs) -> String {
             .collect::<Vec<_>>()
             .join(" "),
     )];
-    parts.push(format!("--gtf {}", shell_escape(&args.gtf)));
+    if let Some(ref gtf) = args.gtf {
+        parts.push(format!("--gtf {}", shell_escape(gtf)));
+    }
     if let Some(s) = args.stranded {
         parts.push(format!("-s {}", s));
     }
@@ -193,22 +197,6 @@ fn run_rna(args: cli::RnaArgs, ui: &Ui) -> Result<()> {
         }
     }
 
-    // Apply CLI overrides to skip flags
-    if args.skip_tin {
-        config.tin.enabled = false;
-    }
-    if args.skip_read_duplication {
-        config.read_duplication.enabled = false;
-    }
-    if args.skip_gene_body_coverage {
-        config.gene_body_coverage.enabled = false;
-    }
-    if args.skip_read_gc {
-        config.read_gc.enabled = false;
-    }
-    if args.skip_preseq {
-        config.preseq.enabled = false;
-    }
     if let Some(val) = args.preseq_max_extrap {
         config.preseq.max_extrap = val;
     }
@@ -285,9 +273,6 @@ fn run_rna(args: cli::RnaArgs, ui: &Ui) -> Result<()> {
         config.cram.decode_md = mode;
     }
 
-    if args.skip_bigwig {
-        config.bigwig.enabled = false;
-    }
     if let Some(ref tracks) = args.bigwig_tracks {
         config.bigwig.tracks = Some(tracks.clone());
     }
@@ -308,6 +293,65 @@ fn run_rna(args: cli::RnaArgs, ui: &Ui) -> Result<()> {
     }
     if let Some(val) = args.bigwig_fragment_size {
         config.bigwig.fragment_size = Some(val);
+    }
+
+    // A tool list (CLI over config) decides what runs; --skip-* flags then
+    // still remove tools from it.
+    let selected_tools = args.tools.clone().or_else(|| config.tools.clone());
+    if let Some(ref tools) = selected_tools {
+        config.select_tools(tools);
+    }
+    if args.skip_tin {
+        config.tin.enabled = false;
+    }
+    if args.skip_read_duplication {
+        config.read_duplication.enabled = false;
+    }
+    if args.skip_gene_body_coverage {
+        config.gene_body_coverage.enabled = false;
+    }
+    if args.skip_read_gc {
+        config.read_gc.enabled = false;
+    }
+    if args.skip_preseq {
+        config.preseq.enabled = false;
+    }
+    if args.skip_bigwig {
+        config.bigwig.enabled = false;
+    }
+
+    if selected_tools
+        .as_ref()
+        .is_some_and(|t| t.contains(&Tool::SplitBam))
+        && config.split_bam.bed.is_none()
+    {
+        anyhow::bail!(
+            "split_bam needs a BED file of regions: pass --split-bam-bed <BED> \
+             or set split_bam.bed in the config file"
+        );
+    }
+    let enabled_tools = config.enabled_tools();
+    ensure!(
+        !enabled_tools.is_empty(),
+        "No tools left to run: the tool selection and --skip-* flags turn every tool off"
+    );
+    let gtf_tools: Vec<String> = enabled_tools
+        .iter()
+        .filter(|t| t.needs_gtf())
+        .map(|t| t.to_string())
+        .collect();
+    if args.gtf.is_none() && !gtf_tools.is_empty() {
+        let no_gtf: Vec<String> = Tool::value_variants()
+            .iter()
+            .filter(|t| !t.needs_gtf())
+            .map(|t| t.to_string())
+            .collect();
+        anyhow::bail!(
+            "--gtf is required by: {}.\n\
+             Pass --gtf <GTF>, or use --tools to run only tools that need no annotation: {}",
+            gtf_tools.join(", "),
+            no_gtf.join(", ")
+        );
     }
     // Warn early if CRAM input is likely but no reference is provided
     if args.input.iter().any(|f| f.ends_with(".cram"))
@@ -380,7 +424,15 @@ fn run_rna(args: cli::RnaArgs, ui: &Ui) -> Result<()> {
             ui.detail(&format!("  {f}"));
         }
     }
-    ui.config("Annotation", &args.gtf);
+    match (&args.gtf, gtf_tools.is_empty()) {
+        (Some(gtf), false) => ui.config("Annotation", gtf),
+        (Some(gtf), true) => ui.config("Annotation", &format!("{gtf} (not used)")),
+        (None, _) => {}
+    }
+    if selected_tools.is_some() {
+        let names: Vec<String> = enabled_tools.iter().map(|t| t.to_string()).collect();
+        ui.config("Tools", &names.join(", "));
+    }
     if let Some(ref reference) = args.reference {
         ui.config("Reference", reference);
     }
@@ -406,7 +458,7 @@ fn run_rna(args: cli::RnaArgs, ui: &Ui) -> Result<()> {
     let need_biotype = config.any_biotype_output();
 
     // Detect biotype attributes in GTF
-    let gtf_path = &args.gtf;
+    let gtf_path = args.gtf.as_deref().unwrap_or_default();
     if need_biotype {
         // Check if the configured biotype attribute exists in the GTF.
         // If not found and the user didn't explicitly set it, try common alternatives:
@@ -461,15 +513,20 @@ fn run_rna(args: cli::RnaArgs, ui: &Ui) -> Result<()> {
     }
 
     // Step 1: Parse GTF annotation (shared across all BAM files)
-    ui.blank();
-    ui.step("Parsing GTF annotation...");
-    let gtf_start = Instant::now();
-    let genes = gtf::parse_gtf(gtf_path, &extra_attributes)?;
-    ui.detail(&format!(
-        "Parsed {} genes in {}",
-        format_count(genes.len() as u64),
-        format_duration(gtf_start.elapsed()),
-    ));
+    let genes = if gtf_tools.is_empty() {
+        IndexMap::new()
+    } else {
+        ui.blank();
+        ui.step("Parsing GTF annotation...");
+        let gtf_start = Instant::now();
+        let genes = gtf::parse_gtf(gtf_path, &extra_attributes)?;
+        ui.detail(&format!(
+            "Parsed {} genes in {}",
+            format_count(genes.len() as u64),
+            format_duration(gtf_start.elapsed()),
+        ));
+        genes
+    };
 
     // Build RSeQC data structures from GTF annotation.
     // These are built once and shared across all BAM files.
@@ -667,7 +724,7 @@ fn run_rna(args: cli::RnaArgs, ui: &Ui) -> Result<()> {
         tin_sample_size,
         tin_min_coverage: config.tin.min_coverage.unwrap_or(10),
         split_bam_regions: split_bam_regions.as_ref(),
-        gtf_path: &args.gtf,
+        gtf_path,
         sample_name_override: effective_sample_name,
         gene_body_index: gene_body_index.as_ref(),
     };
@@ -931,6 +988,9 @@ struct SharedParams<'a> {
 struct BamResult {
     /// Wall-clock processing time.
     duration: std::time::Duration,
+    /// Whether the gene counting pass ran (the counting fields below are
+    /// zero otherwise).
+    counted: bool,
     /// Total reads in the BAM.
     total_reads: u64,
     /// Total fragments (pairs or single reads).
@@ -966,7 +1026,7 @@ struct BamResult {
 impl BamResult {
     /// Convert to a JSON-serializable InputSummary.
     fn to_input_summary(&self, bam_path: &str) -> summary::InputSummary {
-        let counting = Some(summary::CountingSummary {
+        let counting = self.counted.then(|| summary::CountingSummary {
             total_reads: self.total_reads,
             mapped_reads: self.mapped_reads,
             fragments: self.total_fragments,
@@ -1106,6 +1166,7 @@ fn process_single_bam(
             || config.flagstat.enabled
             || config.idxstats.enabled
             || config.samtools_stats.enabled,
+        samtools_stats_enabled: config.samtools_stats.enabled,
         infer_experiment_enabled: config.infer_experiment.enabled && params.gene_model.is_some(),
         read_duplication_enabled: config.read_duplication.enabled,
         read_distribution_enabled: config.read_distribution.enabled && params.rd_regions.is_some(),
@@ -1161,6 +1222,7 @@ fn process_single_bam(
     };
 
     // === dupRadar counting ===
+    let count_genes = config.any_gene_counting_output();
     ui.blank();
     ui.section(&format!("Processing {}", bam_path));
     let pb = ui.progress_bar();
@@ -1174,7 +1236,8 @@ fn process_single_bam(
         params.chrom_mapping,
         params.chrom_prefix,
         params.reference,
-        params.skip_dup_check,
+        params.skip_dup_check || !config.any_dupradar_output(),
+        count_genes,
         params.biotype_attribute,
         if any_rseqc_enabled {
             Some(&rseqc_config)
@@ -1208,50 +1271,58 @@ fn process_single_bam(
     // Summary box
     ui.summary_box(
         &format!("{} — Counting Summary", sample_name),
-        &[
-            (
+        &if !count_genes {
+            vec![(
                 "Total reads:",
                 format_count(count_result.stat_total_reads),
-                format!(
-                    "({} fragments)",
-                    format_count(count_result.stat_total_fragments)
+                String::new(),
+            )]
+        } else {
+            vec![
+                (
+                    "Total reads:",
+                    format_count(count_result.stat_total_reads),
+                    format!(
+                        "({} fragments)",
+                        format_count(count_result.stat_total_fragments)
+                    ),
                 ),
-            ),
-            (
-                "Assigned:",
-                format_count(count_result.stat_assigned),
-                format_pct(
-                    count_result.stat_assigned,
-                    count_result.stat_total_fragments,
+                (
+                    "Assigned:",
+                    format_count(count_result.stat_assigned),
+                    format_pct(
+                        count_result.stat_assigned,
+                        count_result.stat_total_fragments,
+                    ),
                 ),
-            ),
-            (
-                "No features:",
-                format_count(count_result.stat_no_features),
-                format_pct(
-                    count_result.stat_no_features,
-                    count_result.stat_total_fragments,
+                (
+                    "No features:",
+                    format_count(count_result.stat_no_features),
+                    format_pct(
+                        count_result.stat_no_features,
+                        count_result.stat_total_fragments,
+                    ),
                 ),
-            ),
-            (
-                "Ambiguous:",
-                format_count(count_result.stat_ambiguous),
-                format_pct(
-                    count_result.stat_ambiguous,
-                    count_result.stat_total_fragments,
+                (
+                    "Ambiguous:",
+                    format_count(count_result.stat_ambiguous),
+                    format_pct(
+                        count_result.stat_ambiguous,
+                        count_result.stat_total_fragments,
+                    ),
                 ),
-            ),
-            (
-                "Duplicates:",
-                format_count(total_dup),
-                format_pct(total_dup, total_mapped),
-            ),
-            (
-                "Multimappers:",
-                format_count(count_result.stat_total_multi),
-                format_pct(count_result.stat_total_multi, count_result.stat_total_reads),
-            ),
-        ],
+                (
+                    "Duplicates:",
+                    format_count(total_dup),
+                    format_pct(total_dup, total_mapped),
+                ),
+                (
+                    "Multimappers:",
+                    format_count(count_result.stat_total_multi),
+                    format_pct(count_result.stat_total_multi, count_result.stat_total_reads),
+                ),
+            ]
+        },
     );
 
     // Output directories: nested subdirectories by default, flat if requested
@@ -1626,6 +1697,7 @@ fn process_single_bam(
 
     Ok(BamResult {
         duration: bam_duration,
+        counted: count_genes,
         total_reads: count_result.stat_total_reads,
         total_fragments: count_result.stat_total_fragments,
         mapped_reads: total_mapped,
