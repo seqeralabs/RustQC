@@ -161,8 +161,9 @@ impl ReadGcResult {
 /// (upstream emits Python dictionary order, which is BAM-order dependent and
 /// therefore not reproducible under parallel processing).
 pub fn write_gc_table(result: &ReadGcResult, output_path: &Path) -> Result<()> {
-    let mut out = std::fs::File::create(output_path)
+    let out = std::fs::File::create(output_path)
         .with_context(|| format!("Failed to create GC table: {}", output_path.display()))?;
+    let mut out = std::io::BufWriter::new(out);
 
     writeln!(out, "GC%\tread_count")?;
     for &(pct, count) in &result.distribution {
@@ -174,6 +175,7 @@ pub fn write_gc_table(result: &ReadGcResult, output_path: &Path) -> Result<()> {
         output_path.display(),
         result.distribution.len()
     );
+    out.flush()?;
     Ok(())
 }
 
@@ -186,8 +188,9 @@ pub fn write_gc_r_script(
     output_prefix: &str,
     output_path: &Path,
 ) -> Result<()> {
-    let mut out = std::fs::File::create(output_path)
+    let out = std::fs::File::create(output_path)
         .with_context(|| format!("Failed to create GC R script: {}", output_path.display()))?;
+    let mut out = std::io::BufWriter::new(out);
 
     // Emit the distribution as rep(values, times=counts) rather than one entry
     // per read: identical to upstream's vector, but linear in the number of
@@ -214,6 +217,7 @@ pub fn write_gc_r_script(
     writeln!(out, "dev.off()")?;
 
     debug!("Wrote read GC R script to {}", output_path.display());
+    out.flush()?;
     Ok(())
 }
 

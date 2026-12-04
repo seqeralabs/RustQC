@@ -1290,13 +1290,15 @@ pub fn write_intercept_slope(
     path: &std::path::Path,
 ) -> Result<()> {
     use std::io::Write;
-    let mut f = std::fs::File::create(path)?;
+    let f = std::fs::File::create(path)?;
+    let mut f = std::io::BufWriter::new(f);
     write!(
         f,
         "{sample_name} - dupRadar Int (duprate at low read counts): {}\n\
          {sample_name} - dupRadar Sl (progression of the duplication rate): {}\n",
         fit.intercept, fit.slope
     )?;
+    f.flush()?;
     Ok(())
 }
 

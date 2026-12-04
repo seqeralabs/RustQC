@@ -347,12 +347,13 @@ pub fn write_gene_body_coverage(
     sample_name: &str,
     output_path: &Path,
 ) -> Result<()> {
-    let mut out = std::fs::File::create(output_path).with_context(|| {
+    let out = std::fs::File::create(output_path).with_context(|| {
         format!(
             "Failed to create gene body coverage file: {}",
             output_path.display()
         )
     })?;
+    let mut out = std::io::BufWriter::new(out);
 
     let header: Vec<String> = (1..=NUM_BINS).map(|i| i.to_string()).collect();
     writeln!(out, "Percentile\t{}", header.join("\t"))?;
@@ -378,6 +379,7 @@ pub fn write_gene_body_coverage(
         output_path.display(),
         result.num_transcripts
     );
+    out.flush()?;
     Ok(())
 }
 
@@ -391,12 +393,13 @@ pub fn write_gene_body_r_script(
     output_prefix: &str,
     output_path: &Path,
 ) -> Result<()> {
-    let mut out = std::fs::File::create(output_path).with_context(|| {
+    let out = std::fs::File::create(output_path).with_context(|| {
         format!(
             "Failed to create gene body coverage R script: {}",
             output_path.display()
         )
     })?;
+    let mut out = std::io::BufWriter::new(out);
 
     let normalised: Vec<String> = result
         .normalised()
@@ -414,6 +417,7 @@ pub fn write_gene_body_r_script(
     )?;
     writeln!(out, "dev.off()")?;
 
+    out.flush()?;
     Ok(())
 }
 

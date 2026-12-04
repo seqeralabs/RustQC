@@ -182,6 +182,7 @@ impl DupMatrix {
             )?;
         }
 
+        writer.flush()?;
         Ok(())
     }
 

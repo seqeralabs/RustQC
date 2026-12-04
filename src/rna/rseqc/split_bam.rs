@@ -330,8 +330,9 @@ impl SplitBamAccum {
 /// * `prefix` - Output prefix shown in the `.in.bam` / `.ex.bam` / `.junk.bam` labels
 /// * `path` - File to write
 pub fn write_split_bam_stats(counts: &SplitBamCounts, prefix: &str, path: &Path) -> Result<()> {
-    let mut out = std::fs::File::create(path)
+    let out = std::fs::File::create(path)
         .with_context(|| format!("Failed to create split_bam output: {}", path.display()))?;
+    let mut out = std::io::BufWriter::new(out);
     let lines = [
         ("Total records:".to_string(), counts.total),
         (
@@ -350,6 +351,7 @@ pub fn write_split_bam_stats(counts: &SplitBamCounts, prefix: &str, path: &Path)
     for (label, n) in lines {
         writeln!(out, "{label:<55}{n}")?;
     }
+    out.flush()?;
     Ok(())
 }
 
@@ -418,6 +420,11 @@ pub fn write_split_bams(
             .write(&record)
             .context("Failed to write split_bam record")?;
         counts.add(class);
+    }
+    for writer in [in_writer, ex_writer, junk_writer] {
+        writer
+            .finish()
+            .context("Failed to finish split_bam output")?;
     }
     Ok(counts)
 }
