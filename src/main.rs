@@ -618,7 +618,7 @@ fn run_rna(args: cli::RnaArgs, ui: &Ui) -> Result<()> {
         exon_bitset: exon_bitset.as_ref(),
         transcript_tree: transcript_tree.as_ref(),
         mapq_cut: args.mapq_cut,
-        infer_experiment_sample_size: config.infer_experiment.sample_size.unwrap_or(200_000),
+        infer_experiment_sample_size: config.infer_experiment.sample_size.unwrap_or(u64::MAX),
         min_intron: config.junction_annotation.min_intron.unwrap_or(50),
         junction_saturation_min_coverage: config.junction_saturation.min_coverage.unwrap_or(1),
         junction_saturation_percentile_floor: config
@@ -2000,6 +2000,7 @@ fn write_rseqc_outputs(
         };
         std::fs::create_dir_all(&preseq_dir)?;
         let output_path = preseq_dir.join(format!("{}.lc_extrap.txt", sample_name));
+        let skipped_path = preseq_dir.join(format!("{}.preseq_skipped.txt", sample_name));
         accum.finalize();
         let total_reads = accum.total_fragments;
         let n_distinct = accum.n_distinct();
@@ -2022,6 +2023,7 @@ fn write_rseqc_outputs(
                     &output_path,
                     params.config.preseq.confidence_level,
                 )?;
+                remove_stale_preseq_output(&skipped_path)?;
                 let p = output_path.display().to_string();
                 ui.output_item("preseq", &p);
                 ui.output_detail(&format!("{} extrapolation points", result.curve.len(),));
@@ -2029,6 +2031,11 @@ fn write_rseqc_outputs(
             }
             Err(e) => {
                 ui.warn(&format!("preseq: skipped — {}", e));
+                rna::preseq::write_skipped_output(&skipped_path, &e.to_string())?;
+                remove_stale_preseq_output(&output_path)?;
+                let p = skipped_path.display().to_string();
+                ui.output_item("preseq status", &p);
+                written.push(("preseq status".into(), p));
             }
         }
     }
@@ -2106,4 +2113,13 @@ fn write_rseqc_outputs(
         written,
         infer_experiment: infer_experiment_result,
     })
+}
+
+fn remove_stale_preseq_output(path: &Path) -> Result<()> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e)
+            .with_context(|| format!("Failed to remove stale preseq output: {}", path.display())),
+    }
 }

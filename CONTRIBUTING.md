@@ -6,19 +6,7 @@ Thanks for your interest in contributing to RustQC! This document covers how to 
 
 ### Prerequisites
 
-You need a working Rust toolchain (stable), a C++ compiler (for the preseq RNG FFI shim), and libfontconfig (for plot rendering). BAM/SAM/CRAM I/O is handled by the pure-Rust [noodles](https://crates.io/crates/noodles) crate — no htslib or cmake required.
-
-On Ubuntu/Debian:
-
-```bash
-sudo apt-get install g++ libfontconfig1-dev
-```
-
-On macOS (with Homebrew):
-
-```bash
-brew install fontconfig
-```
+You need a working Rust toolchain (stable); nothing else. BAM/SAM/CRAM I/O is handled by the pure-Rust [noodles](https://crates.io/crates/noodles) crate, and plot fonts are bundled, so no htslib, cmake, C++ compiler or fontconfig is required.
 
 ### Building
 
@@ -79,10 +67,9 @@ src/
   io.rs                          Shared I/O utilities (gzip-transparent file reading)
   gtf.rs                         GTF annotation file parser
   rna/
-    mod.rs                       Re-exports all submodules (bam_flags, cpp_rng, dupradar,
-                                   featurecounts, preseq, qualimap, rseqc)
+    mod.rs                       Re-exports all submodules (bam_flags, dupradar, featurecounts,
+                                   preseq, qualimap, rng, rseqc)
     bam_flags.rs                 BAM flag constants
-    cpp_rng.rs                   C++ RNG FFI shim for preseq bootstrap reproducibility
     dupradar/
       mod.rs                     Re-exports counting, dupmatrix, fitting, plots
       counting.rs                BAM read counting engine (4-mode counting)
@@ -93,6 +80,7 @@ src/
       mod.rs                     Re-exports output
       output.rs                  featureCounts-format output and biotype counting
     preseq.rs                    preseq lc_extrap library complexity extrapolation
+    rng.rs                       MT19937 + libstdc++ binomial port for preseq bootstrap
     qualimap/
       mod.rs                     Re-exports accumulator, coverage, index, output, plots, report
       accumulator.rs             Gene body coverage accumulator
