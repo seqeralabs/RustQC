@@ -1073,6 +1073,7 @@ fn process_chromosome_batch(
     chrom_prefix: Option<&str>,
     global_read_counter: &AtomicU64,
     reference: Option<&str>,
+    count_genes: bool,
     rseqc_config: Option<&RseqcConfig>,
     rseqc_annotations: Option<&RseqcAnnotations>,
     htslib_threads: usize,
@@ -1172,6 +1173,10 @@ fn process_chromosome_batch(
                 if let Some(&len) = usize::try_from(tid).ok().and_then(|t| tid_to_len.get(t)) {
                     gc.process_read(&record, tid as u32, len);
                 }
+            }
+
+            if !count_genes {
+                continue;
             }
 
             // Resolve chromosome for gene counting
@@ -1322,6 +1327,8 @@ fn sample_infer_experiment(
 /// * `threads` - Number of threads for alignment processing
 /// * `reference` - Optional path to reference FASTA (required for CRAM files)
 /// * `skip_dup_check` - If true, skip duplicate-flag validation
+/// * `count_genes` - If false, skip gene overlap, featureCounts / dupRadar
+///   counting and mate pairing; only the other accumulators run
 #[allow(clippy::too_many_arguments)]
 pub fn count_reads(
     bam_path: &str,
@@ -1333,6 +1340,7 @@ pub fn count_reads(
     chrom_prefix: Option<&str>,
     reference: Option<&str>,
     skip_dup_check: bool,
+    count_genes: bool,
     biotype_attribute: &str,
     rseqc_config: Option<&RseqcConfig>,
     rseqc_annotations: Option<&RseqcAnnotations>,
@@ -1346,7 +1354,11 @@ pub fn count_reads(
     let interner = GeneIdInterner::from_genes(genes);
 
     // Build spatial index (uses interned gene indices)
-    let index = build_index(genes, &interner);
+    let index = if count_genes {
+        build_index(genes, &interner)
+    } else {
+        HashMap::new()
+    };
 
     // Get chromosome names from header using a temporary reader.
     let (tid_to_name, tid_to_len): (Vec<String>, Vec<u64>) = {
@@ -1396,7 +1408,7 @@ pub fn count_reads(
     let rseqc_config = worker_rseqc_config.as_ref();
 
     if skip_dup_check {
-        log::info!("Skipping duplicate-marking verification (--skip-dup-check)");
+        log::info!("Skipping duplicate-marking verification");
     }
 
     // Check if an alignment index is available for parallel processing
@@ -1512,6 +1524,7 @@ pub fn count_reads(
                         chrom_prefix,
                         &global_read_counter,
                         reference,
+                        count_genes,
                         rseqc_config,
                         rseqc_annotations,
                         htslib_threads,
@@ -1633,6 +1646,10 @@ pub fn count_reads(
                 if let Some(&len) = usize::try_from(tid).ok().and_then(|t| tid_to_len.get(t)) {
                     gc.process_read(&record, tid as u32, len);
                 }
+            }
+
+            if !count_genes {
+                continue;
             }
 
             // Resolve chromosome for gene counting
