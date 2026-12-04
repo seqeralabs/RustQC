@@ -115,6 +115,8 @@ tests/
   data/                — Test BAM/GTF input files
   expected/            — R-generated reference outputs
   create_test_data.R   — R script to regenerate test data + references
+scripts/
+  benchmark_per_tool.py — per-tool speed/memory benchmark (docs: usage/performance)
 ```
 
 Nested module structure — top-level modules (`cli`, `config`, `io`, `gtf`, `rna`) declared
@@ -308,6 +310,10 @@ is not running (only dupRadar needs duplicate-marked input).
 - Benchmark results are produced by the [RustQC-benchmarks](https://github.com/seqeralabs/RustQC-benchmarks)
   Nextflow pipeline. When benchmarks are re-run, verify that all results referenced in the docs
   and the top-level `README.md` are updated to reflect the new numbers.
+- The per-tool table in `docs/src/content/docs/usage/performance.mdx` comes from
+  `scripts/benchmark_per_tool.py`, run locally; that page documents the inputs and
+  how to run it. The GM12878 BAM is GRCh37, so use the GRCh37 Ensembl GTF (not
+  GENCODE), check that the `.bai` covers every record, and keep the BAM on a local SSD.
 - The YAML config mirrors the CLI subcommand hierarchy: all RNA-Seq settings live
   under a top-level `rna:` key. `rna.tools` is the config form of `--tools`.
   When adding a tool, add a `Tool` variant (named after its config section) and
