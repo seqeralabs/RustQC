@@ -1484,6 +1484,7 @@ pub fn count_reads(
         // Configure rayon thread pool
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(num_workers)
+            .stack_size(crate::rna::bam::READER_THREAD_STACK_SIZE)
             .build()
             .context("Failed to build rayon thread pool")?;
 

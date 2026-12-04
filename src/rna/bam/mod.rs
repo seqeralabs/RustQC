@@ -16,6 +16,12 @@ pub use align_record::{Aux, Record, Seq};
 pub use io::{FetchDefinition, IndexedReader, Reader};
 pub use md_nm::CramTags;
 
+/// Stack size for threads that read alignments.
+///
+/// noodles' CRAM 3.1 rANS-Nx16 decoder needs more than Rust's 2 MiB default
+/// thread stack; samtools writes CRAM 3.1 with that codec by default.
+pub const READER_THREAD_STACK_SIZE: usize = 8 * 1024 * 1024;
+
 /// Trait mirroring `rust_htslib::bam::Read`.
 pub use io::Read;
 

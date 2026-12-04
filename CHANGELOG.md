@@ -15,6 +15,10 @@
   - Options for `-split`, `-du`, `-strand` (track selection), `-scale`, `-bga`, `-5`/`-3` and `-fs`, under `rna.bigwig` in the config and as `--bigwig-*` flags; `--skip-bigwig` turns the tracks off
   - Pure-Rust bigWig writer with `bedGraphToBigWig`'s file layout, zoom levels and zoom summaries; no C dependencies
 
+### Bug fixes
+
+- Fix a stack overflow when reading CRAM 3.1 files written with samtools' default codecs using more than one thread (#151)
+
 ### Other changes
 
 - Migrate BAM/SAM/CRAM I/O from rust-htslib to pure-Rust [noodles](https://crates.io/crates/noodles) (#113)

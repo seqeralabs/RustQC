@@ -740,6 +740,7 @@ fn run_rna(args: cli::RnaArgs, ui: &Ui) -> Result<()> {
         // Multiple files: process in parallel with a dedicated rayon pool
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(n_parallel)
+            .stack_size(crate::rna::bam::READER_THREAD_STACK_SIZE)
             .build()
             .context("Failed to create rayon thread pool for parallel BAM processing")?;
 
