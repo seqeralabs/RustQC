@@ -110,6 +110,7 @@ fn render_coverage_profile<DB: DrawingBackend>(
 where
     DB::ErrorType: 'static,
 {
+    crate::rna::fonts::ensure_registered();
     let ps = |v: f64| (v * pxs) as u32;
 
     // Fill chart background
@@ -125,9 +126,8 @@ where
     // Use HPos::Center anchor so titles are truly centered across the full image width.
     use plotters::style::text_anchor::{HPos, Pos, VPos};
 
-    let title_style = ("sans-serif", ps(24.0) as f64)
+    let title_style = ("sans-serif", ps(24.0) as f64, FontStyle::Bold)
         .into_font()
-        .style(FontStyle::Bold)
         .color(&TITLE_COLOR)
         .pos(Pos::new(HPos::Center, VPos::Top));
     let subtitle_style = ("sans-serif", ps(16.0) as f64)
@@ -244,6 +244,7 @@ fn render_coverage_histogram<DB: DrawingBackend>(
 where
     DB::ErrorType: 'static,
 {
+    crate::rna::fonts::ensure_registered();
     let ps = |v: f64| (v * pxs) as u32;
 
     root.fill(&CHART_BG).map_err(|e| anyhow::anyhow!("{}", e))?;
@@ -254,9 +255,8 @@ where
     let title = "Coverage Histogram (0-50X)";
     use plotters::style::text_anchor::{HPos, Pos, VPos};
 
-    let title_style = ("sans-serif", ps(24.0) as f64)
+    let title_style = ("sans-serif", ps(24.0) as f64, FontStyle::Bold)
         .into_font()
-        .style(FontStyle::Bold)
         .color(&TITLE_COLOR)
         .pos(Pos::new(HPos::Center, VPos::Top));
     let subtitle_style = ("sans-serif", ps(16.0) as f64)
@@ -484,6 +484,7 @@ fn render_pie_chart<DB: DrawingBackend>(
 where
     DB::ErrorType: 'static,
 {
+    crate::rna::fonts::ensure_registered();
     let ps = |v: f64| (v * pxs) as i32;
     let psu = |v: f64| (v * pxs) as u32;
 
@@ -497,9 +498,8 @@ where
     // Use HPos::Center anchor so titles are truly centered across the full image width.
     use plotters::style::text_anchor::{HPos, Pos, VPos};
 
-    let title_style = ("sans-serif", ps(24.0) as f64)
+    let title_style = ("sans-serif", ps(24.0) as f64, FontStyle::Bold)
         .into_font()
-        .style(FontStyle::Bold)
         .color(&TITLE_COLOR)
         .pos(Pos::new(HPos::Center, VPos::Top));
     let subtitle_style = ("sans-serif", ps(16.0) as f64)
@@ -666,7 +666,15 @@ where
 
         // Label box dimensions — tighter padding to match JFreeChart
         let font_size = ps(14.0) as f64;
-        let text_w = estimate_text_width(label_text, font_size) as i32;
+        let text_style = ("sans-serif", font_size)
+            .into_font()
+            .color(&BLACK)
+            .into_text_style(root);
+        // Never narrower than the rendered text, so long labels cannot overflow the box.
+        let measured_w = root
+            .estimate_text_size(label_text, &text_style)
+            .map_or(0, |(tw, _)| tw as i32);
+        let text_w = (estimate_text_width(label_text, font_size) as i32).max(measured_w);
         let text_h = ps(14.0);
         let pad_x = ps(3.0);
         let pad_y = ps(2.0);
@@ -711,14 +719,17 @@ where
         ))
         .map_err(|e| anyhow::anyhow!("{}", e))?;
 
-        // Draw label text
-        let text_style = ("sans-serif", font_size)
-            .into_font()
-            .color(&BLACK)
-            .into_text_style(root);
-
-        root.draw_text(label_text, &text_style, (box_x + pad_x, box_y + pad_y))
-            .map_err(|e| anyhow::anyhow!("{}", e))?;
+        // Draw label text. For top-anchored text plotters' PNG (ab_glyph) backend
+        // puts the baseline only 0.5·size below the anchor, so DejaVu capitals
+        // (~0.63·size tall) would cross the box's top border; the SVG backend uses
+        // ~0.61·size. Shifting down by 0.2·size keeps the text inside the box in both.
+        let text_dy = (font_size * 0.2).round() as i32;
+        root.draw_text(
+            label_text,
+            &text_style,
+            (box_x + pad_x, box_y + pad_y + text_dy),
+        )
+        .map_err(|e| anyhow::anyhow!("{}", e))?;
     }
 
     Ok(())
@@ -727,35 +738,36 @@ where
 // ============================= Helpers =========================================
 
 /// Format Y-axis labels with comma separators (e.g., 675000 → "675,000").
+///
+/// Fractional ticks keep up to two decimals (2.5 → "2.5") instead of being
+/// rounded, which used to print the same integer for neighbouring ticks.
 fn format_y_label(val: f64) -> String {
-    if val == 0.0 {
+    let s = format!("{:.2}", val);
+    let s = s.trim_end_matches('0').trim_end_matches('.');
+    if s == "-0" || s.is_empty() {
         return "0".to_string();
     }
 
-    // For small values (< 1), show decimal
-    if val.abs() < 1.0 {
-        let s = format!("{:.2}", val);
-        return s.trim_end_matches('0').trim_end_matches('.').to_string();
-    }
+    let (sign, unsigned) = match s.strip_prefix('-') {
+        Some(rest) => ("-", rest),
+        None => ("", s),
+    };
+    let (int_part, frac_part) = match unsigned.split_once('.') {
+        Some((i, f)) => (i, Some(f)),
+        None => (unsigned, None),
+    };
 
-    let n = val.round() as i64;
-    let s = n.to_string();
-    let bytes = s.as_bytes();
-    let len = bytes.len();
-    let negative = bytes[0] == b'-';
-    let start = if negative { 1 } else { 0 };
-    let digit_len = len - start;
-
-    if digit_len <= 3 {
-        return s;
-    }
-
-    let mut result = String::with_capacity(len + (digit_len - 1) / 3);
-    for (i, &b) in bytes.iter().enumerate() {
-        if i > start && (len - i).is_multiple_of(3) {
+    let mut result = String::with_capacity(s.len() + int_part.len() / 3);
+    result.push_str(sign);
+    for (i, c) in int_part.chars().enumerate() {
+        if i > 0 && (int_part.len() - i).is_multiple_of(3) {
             result.push(',');
         }
-        result.push(b as char);
+        result.push(c);
+    }
+    if let Some(f) = frac_part {
+        result.push('.');
+        result.push_str(f);
     }
     result
 }
@@ -831,6 +843,11 @@ mod tests {
         assert_eq!(format_y_label(1000.0), "1,000");
         assert_eq!(format_y_label(675000.0), "675,000");
         assert_eq!(format_y_label(1234567.0), "1,234,567");
+        assert_eq!(format_y_label(0.25), "0.25");
+        assert_eq!(format_y_label(1.5), "1.5");
+        assert_eq!(format_y_label(2.0), "2");
+        assert_eq!(format_y_label(2500.5), "2,500.5");
+        assert_eq!(format_y_label(-1500.0), "-1,500");
     }
 
     #[test]

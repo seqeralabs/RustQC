@@ -6,13 +6,16 @@
 > - **dupRadar** duplicate rate analysis (reimplementation of
 >   [dupRadar](https://github.com/ssayols/dupRadar))
 > - **featureCounts**-compatible gene-level read counting with biotype summaries
-> - **8 RSeQC tools** integrated as built-in analyses: bam_stat, infer_experiment,
+> - **11 RSeQC tools** integrated as built-in analyses: bam_stat, infer_experiment,
 >   read_duplication, read_distribution, junction_annotation, junction_saturation,
->   inner_distance, and TIN (reimplementations of [RSeQC](https://rseqc.sourceforge.net/))
+>   inner_distance, TIN, geneBody_coverage, read_GC and split_bam (reimplementations of [RSeQC](https://rseqc.sourceforge.net/);
+>   split_bam only runs when a BED file is given)
 > - **preseq** library complexity extrapolation (reimplementation of
 >   [preseq](https://github.com/smithlabcode/preseq) `lc_extrap`)
 > - **samtools-compatible** flagstat, idxstats, and full stats output
 > - **Gene body coverage** profiling with Qualimap-compatible output
+> - **bigWig** genome coverage tracks (bedtools `genomecov` + UCSC `bedClip` /
+>   `bedGraphToBigWig`; nf-core/rnaseq's three files by default)
 >
 > Binary crate (`rustqc`), Rust edition 2021.
 
@@ -63,9 +66,8 @@ src/
   io.rs             — Shared I/O utilities (gzip-transparent file reading)
   gtf.rs            — GTF annotation file parser (with configurable attribute extraction)
   rna/
-    mod.rs          — Re-exports all submodules (dupradar, featurecounts, rseqc, bam_flags, cpp_rng, preseq, qualimap)
+    mod.rs          — Re-exports all submodules (dupradar, featurecounts, rseqc, bam_flags, preseq, qualimap, rng, bigwig)
     bam_flags.rs    — BAM flag constants
-    cpp_rng.rs      — C++ RNG FFI shim for preseq bootstrap reproducibility
     dupradar/
       mod.rs        — Re-exports counting, dupmatrix, fitting, plots
       counting.rs   — BAM read counting engine (largest module)
@@ -76,6 +78,12 @@ src/
       mod.rs        — Re-exports output
       output.rs     — featureCounts-format output & biotype counting
     preseq.rs       — preseq lc_extrap library complexity extrapolation
+    bigwig/
+      mod.rs        — Re-exports accumulator, output and writer
+      accumulator.rs — Streaming bedtools genomecov coverage (memory bounded by read span)
+      output.rs     — Per-track bigWig output (file names, bedtools-style scaling)
+      writer.rs     — bigWig writer following UCSC bedGraphToBigWig (trees, zlib sections, zooms)
+    rng.rs          — MT19937 + libstdc++ binomial port for preseq bootstrap reproducibility
     qualimap/
       mod.rs        — Re-exports all Qualimap modules
       accumulator.rs — Gene body coverage accumulation logic
@@ -97,7 +105,9 @@ src/
       junction_saturation.rs — junction_saturation.py reimplementation
       plots.rs              — RSeQC plot generation (duplication, junctions, etc.)
       read_distribution.rs  — read_distribution.py reimplementation
+      gene_body_coverage.rs — geneBody_coverage.py reimplementation (5'->3' profile)
       read_duplication.rs   — read_duplication.py reimplementation
+      read_gc.rs            — read_GC.py reimplementation (GC distribution)
       stats.rs              — samtools stats full output (SN + all histogram sections)
       tin.rs                — TIN (Transcript Integrity Number) analysis
 tests/
@@ -117,11 +127,12 @@ The CLI uses a single subcommand:
 
 A GTF gene annotation file (`--gtf`) is required. This runs all analyses:
 dupRadar duplicate rate analysis, featureCounts-compatible gene counting,
-all 8 RSeQC-equivalent tools (bam_stat, infer_experiment, read_duplication,
+the RSeQC-equivalent tools (bam_stat, infer_experiment, read_duplication,
 read_distribution, junction_annotation, junction_saturation, inner_distance,
-TIN), preseq library complexity extrapolation, samtools-compatible outputs
-(flagstat, idxstats, stats), and gene body coverage profiling with
-Qualimap-compatible output. The GTF parser extracts transcript-level
+TIN, geneBody_coverage, read_GC, and split_bam when `--split-bam-bed` is given), preseq library complexity extrapolation, samtools-compatible outputs
+(flagstat, idxstats, stats), gene body coverage profiling with
+Qualimap-compatible output, and nf-core/rnaseq-compatible bigWig coverage
+tracks. The GTF parser extracts transcript-level
 structure (exons + CDS features) to derive all data needed by every tool.
 
 Individual tools can be disabled via the YAML config file (each has an `enabled`
@@ -244,7 +255,7 @@ To prepare a release:
 | Crate                  | Purpose                               |
 | ---------------------- | ------------------------------------- |
 | `clap` v4              | CLI argument parsing (derive)         |
-| `rust-htslib`          | BAM file I/O (statically linked)      |
+| `noodles`              | BAM/SAM/CRAM file I/O (pure Rust)     |
 | `plotters`             | Chart generation (PNG + SVG)          |
 | `serde`                | YAML config deserialization           |
 | `anyhow`               | Error handling                        |
@@ -282,7 +293,7 @@ forwarded to `count_reads()` as the `skip_dup_check: bool` parameter).
 - Test data is generated by `tests/create_test_data.R` — do not modify `tests/expected/` by hand.
 - Float output formatting must match R's behavior (15 significant digits, "NA" for NaN, trailing-zero trimming).
 - The pipeline processes BAM files which can be very large — performance matters.
-- System dependencies needed for building: cmake, zlib, bz2, lzma, curl, ssl, clang (for `rust-htslib`).
+- System dependencies needed for building: none beyond the Rust toolchain. noodles handles BAM/SAM/CRAM I/O, `src/rna/rng.rs` ports the C++ RNG that preseq's bootstrap needs, and plot text uses plotters' `ab_glyph` backend with DejaVu Sans bundled in `assets/fonts/` (registered in `src/rna/fonts.rs`), all in pure Rust.
 - Benchmark results are produced by the [RustQC-benchmarks](https://github.com/seqeralabs/RustQC-benchmarks)
   Nextflow pipeline. When benchmarks are re-run, verify that all results referenced in the docs
   and the top-level `README.md` are updated to reflect the new numbers.
@@ -290,12 +301,38 @@ forwarded to `count_reads()` as the `skip_dup_check: bool` parameter).
   under a top-level `rna:` key. Within `rna:`, output toggles are nested under
   `dupradar:` and `featurecounts:` keys. Each output file can be individually
   enabled/disabled (all default to `true`).
-- Under `rna:`, there are sections for each of the 8 RSeQC tools (`bam_stat:`,
+- Under `rna:`, there are sections for each of the 11 RSeQC tools (`bam_stat:`,
   `infer_experiment:`, `read_duplication:`, `read_distribution:`, `junction_annotation:`,
-  `junction_saturation:`, `inner_distance:`, `tin:`). Each has an `enabled: bool` toggle
+  `junction_saturation:`, `inner_distance:`, `tin:`, `split_bam:`, `gene_body_coverage:`,
+  `read_gc:`). Each has an `enabled: bool` toggle
   and tool-specific parameter overrides. CLI flags take precedence over config values.
-- Under `rna:`, there are also sections for `preseq:`, `qualimap:`,
+  `split_bam:` also has `bed` (required for it to run) and `write_bams`; its BED
+  chromosomes match alignment reference names, not GTF-mapped names.
+- `split_bam` parity fixtures (`tests/data/split_bam_test.*`, `tests/expected/split_bam/`)
+  are generated by `tests/create_split_bam_test_data.sh` with RSeQC 5.0.4; do not edit by hand.
+- `gene_body_coverage` samples 100 percentile positions per representative transcript
+  using a direct port of RSeQC's `mystat.percentile_list`, including Python's
+  round-half-to-even. Do not replace that with `f64::round` — it shifts sampled
+  positions by a base and changes bin counts.
+- `read_gc` follows upstream `readGC` filters: skip unmapped/QC-fail/below-MAPQ,
+  but keep secondary alignments and duplicates. Bins follow Python's `%4.2f`
+  (ties to even), which Rust's `{:.2}` reproduces; do not bin with `f64::round`.
+- RSeQC 5.0.4 parity fixtures for these two (`tests/data/test_genes.bed`,
+  `tests/data/read_gc/test.dna.bam`, `tests/expected/rseqc/`) came from upstream
+  runs (`geneBody_coverage.py` on `tests/data/test.bam`, `read_GC.py -q 30`); do not edit by hand.
+- Under `rna:`, there are also sections for `preseq:`, `qualimap:`, `bigwig:`,
   `flagstat:`, `idxstats:`, and `samtools_stats:`. Each has an `enabled: bool` toggle.
+  `bigwig:` mirrors `bedtools genomecov` options: `tracks` (`combined`/`forward`/`reverse`;
+  unset = combined, plus forward/reverse for stranded libraries, labels swapped for
+  reverse-stranded ones), `split` (`-split`, default true), `du` (`-du`, default true),
+  `scale`, `bga`, `read_end` (`5p`/`3p`), `fragment_size` (`-fs`); CLI `--bigwig-*`
+  and `--skip-bigwig`. The defaults must keep producing nf-core/rnaseq's files.
+- The bigWig parity fixtures `tests/expected/bigwig/<bam>.<case>.bedGraph` (and
+  `tests/data/bigwig_edge.bam`, from `bigwig_edge.sam`) are real bedtools 2.31.1
+  `genomecov` output, regenerated by `tests/create_bigwig_test_data.sh`; do not edit
+  by hand. The bigWig writer's zoom levels follow UCSC `bbiWriteZoomLevels` (f32
+  summaries, first level from the average interval size); keep them that way so
+  `bigWigSummary` and genome browsers give the same answers as for UCSC's files.
   Preseq has additional parameters: `max_extrap`, `step_size`, `n_bootstraps`,
   `confidence_level`, `seed`, `max_terms`, `defects`. TIN has `sample_size` and
   `min_coverage`.

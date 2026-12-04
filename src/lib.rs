@@ -1,9 +1,10 @@
 //! RustQC — fast quality control tools for sequencing data.
 //!
 //! RustQC is primarily a CLI (`rustqc rna ...`) that runs a single-pass
-//! RNA-Seq QC pipeline (dupRadar, featureCounts, 8 RSeQC tools, Qualimap,
-//! preseq, samtools-style outputs). The same analysis modules are also
-//! exposed as a library so they can be embedded into other Rust programs.
+//! RNA-Seq QC pipeline (dupRadar, featureCounts, 11 RSeQC tools, Qualimap,
+//! bigWig coverage tracks, preseq, samtools-style outputs). The same analysis
+//! modules are also exposed as a library so they can be embedded into other
+//! Rust programs.
 //!
 //! # Adding RustQC as a dependency
 //!
@@ -12,9 +13,8 @@
 //! rustqc = "0.2"
 //! ```
 //!
-//! The library pulls in `rust-htslib` (linked statically), `plotters`, and
-//! a small C++ component used by the preseq tool (built via `build.rs`),
-//! so a working C/C++ toolchain is required at build time.
+//! The library uses [noodles](https://crates.io/crates/noodles) for BAM/SAM/CRAM I/O
+//! (pure Rust, no htslib dependency). It has no C or C++ build dependencies.
 //!
 //! # Modules
 //!
@@ -25,7 +25,7 @@
 //! - [`cpu`] — CPU feature detection and binary-target identification.
 //! - [`rna`] — the RNA-Seq analysis modules:
 //!   - [`rna::dupradar`], [`rna::featurecounts`], [`rna::qualimap`],
-//!     [`rna::preseq`], [`rna::rseqc`].
+//!     [`rna::bigwig`], [`rna::preseq`], [`rna::rseqc`].
 //!
 //! [`Strandedness`] lives at the crate root because it is used across most
 //! analysis modules.

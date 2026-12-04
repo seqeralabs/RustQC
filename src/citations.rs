@@ -34,7 +34,7 @@ const FEATURECOUNTS: Citation = Citation {
 
 const RSEQC: Citation = Citation {
     heading: "RSeQC (v5.0.4)",
-    description: "RustQC reimplements eight RSeQC quality control tools.",
+    description: "RustQC reimplements eleven RSeQC quality control tools.",
     reference: "Wang L, Wang S, Li W. RSeQC: quality control of RNA-seq experiments. *Bioinformatics*. 2012;28(16):2184-2185.",
     url: "https://rseqc.sourceforge.net/",
     doi: "10.1093/bioinformatics/bts356",
@@ -62,6 +62,14 @@ const QUALIMAP: Citation = Citation {
     reference: "Garcia-Alcalde F, Okonechnikov K, Carbonell J, et al. Qualimap: evaluating next-generation sequencing alignment data. *Bioinformatics*. 2012;28(20):2678-2679.",
     url: "http://qualimap.conesalab.org/",
     doi: "10.1093/bioinformatics/bts503",
+};
+
+const BIGWIG: Citation = Citation {
+    heading: "bedtools genomecov (v2.31.1) + UCSC bedClip / bedGraphToBigWig",
+    description: "RustQC writes bigWig coverage tracks matching bedtools genomecov, bedClip and bedGraphToBigWig.",
+    reference: "Quinlan AR, Hall IM. BEDTools: a flexible suite of utilities for comparing genomic features. *Bioinformatics*. 2010;26(6):841-842. Kent WJ, Zweig AS, Barber G, Hinrichs AS, Karolchik D. BigWig and BigBed: enabling browsing of large distributed datasets. *Bioinformatics*. 2010;26(17):2204-2207.",
+    url: "https://github.com/arq5x/bedtools2",
+    doi: "10.1093/bioinformatics/btq033",
 };
 
 fn write_citation(w: &mut impl Write, c: &Citation) -> std::io::Result<()> {
@@ -112,6 +120,9 @@ pub fn write_citations(path: &Path, config: &RnaConfig, version: &str, commit: &
     }
     if config.qualimap.enabled {
         write_citation(&mut w, &QUALIMAP)?;
+    }
+    if config.bigwig.enabled {
+        write_citation(&mut w, &BIGWIG)?;
     }
 
     w.flush()?;

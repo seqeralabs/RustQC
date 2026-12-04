@@ -8,7 +8,7 @@
 
 use anyhow::{Context, Result};
 use indexmap::IndexMap;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::io::BufRead;
 
 /// Represents a single exon interval.
@@ -33,6 +33,9 @@ pub struct Exon {
 pub struct Transcript {
     /// Transcript identifier (from transcript_id attribute)
     pub transcript_id: String,
+    /// Whether the GTF gave a `transcript_id`. Features without one are grouped
+    /// per gene under a synthetic `{gene_id}__no_tx` identifier.
+    pub has_transcript_id: bool,
     /// Chromosome/contig name
     pub chrom: String,
     /// Transcript start (minimum of all exon starts, 1-based inclusive)
@@ -43,6 +46,11 @@ pub struct Transcript {
     pub strand: char,
     /// Sorted exon blocks as (start, end) pairs (1-based inclusive)
     pub exons: Vec<(u64, u64)>,
+    /// Start of the transcript's first `exon` line in file order (1-based).
+    ///
+    /// nf-core's `gtf2bed` sorts its BED rows by this value (not by the
+    /// lowest exon start), so tools that follow the BED's row order need it.
+    pub first_exon_start: u64,
     /// CDS start (minimum of all CDS feature starts, 1-based inclusive).
     /// `None` for non-coding transcripts.
     pub cds_start: Option<u64>,
@@ -64,7 +72,10 @@ pub struct Gene {
     pub end: u64,
     /// Strand: '+', '-', or '.' (populated from GTF, used by downstream tools)
     pub strand: char,
-    /// All exons belonging to this gene (flattened across transcripts)
+    /// All exons belonging to this gene (flattened across transcripts, duplicates kept).
+    ///
+    /// [`parse_gtf`] stores them in the order Subread featureCounts lists them in
+    /// the `Chr`/`Start`/`End`/`Strand` columns of its counts file.
     pub exons: Vec<Exon>,
     /// Effective length: total non-overlapping exon bases
     pub effective_length: u64,
@@ -243,10 +254,136 @@ fn compute_non_overlapping_length(exons: &[Exon]) -> u64 {
     total_bases
 }
 
+/// Reference to one exon line of the GTF in a per-chromosome feature table.
+#[derive(Debug, Clone, Copy)]
+struct FeatureRef {
+    /// Exon start (1-based), the only sort key featureCounts uses
+    start: u64,
+    /// Index of the owning gene in the gene map
+    gene_idx: usize,
+    /// Index of the exon within the gene's `exons` vector (GTF order)
+    exon_idx: usize,
+}
+
+/// Sort features by start exactly as Subread's `merge_sort` + `feature_merge` do.
+///
+/// featureCounts (`sort_feature_info` in `readSummary.c`, `merge_sort_run` in
+/// `core.c`) sorts each chromosome's exon table by start only, using a top-down
+/// merge sort that falls back to selection sort for runs of 11 or fewer items and
+/// that takes the *right-hand* item on ties when merging. Neither step is stable,
+/// so exons that share a start come out in an order that depends on the whole
+/// chromosome's table. Reproducing the algorithm is the only way to match it.
+fn subread_merge_sort(items: &mut [FeatureRef]) {
+    let n = items.len();
+    if n > 11 {
+        let half = n / 2;
+        subread_merge_sort(&mut items[..half]);
+        subread_merge_sort(&mut items[half..]);
+        let (left, right) = items.split_at(half);
+        let mut merged = Vec::with_capacity(n);
+        let (mut i, mut j) = (0, 0);
+        while merged.len() < n {
+            // `ret_start[read_1] >= ret_start[read_2]` picks the right item on ties
+            if i >= left.len() || (j < right.len() && left[i].start >= right[j].start) {
+                merged.push(right[j]);
+                j += 1;
+            } else {
+                merged.push(left[i]);
+                i += 1;
+            }
+        }
+        items.copy_from_slice(&merged);
+    } else {
+        // basic_sort_run: selection sort that swaps the first strict minimum into place
+        for i in 0..n.saturating_sub(1) {
+            let mut min_j = i;
+            for j in (i + 1)..n {
+                if items[min_j].start > items[j].start {
+                    min_j = j;
+                }
+            }
+            if min_j != i {
+                items.swap(i, min_j);
+            }
+        }
+    }
+}
+
+/// Map a GTF strand character to the strand class featureCounts groups by.
+///
+/// featureCounts stores `-` as 1, `+` as 0 and anything else as -1 (printed `.`).
+fn featurecounts_strand_class(strand: char) -> i8 {
+    match strand {
+        '-' => 1,
+        '+' => 0,
+        _ => -1,
+    }
+}
+
+/// Compute, for each gene, the order in which featureCounts lists its exons.
+///
+/// featureCounts (`fc_write_final_gene_results`) walks its sorted exon table:
+/// chromosomes in order of first appearance in the GTF, and within each
+/// chromosome the exons sorted by [`subread_merge_sort`]. It collects each gene's
+/// exons in that order, then prints them grouped by (chromosome, strand) in the
+/// order each group first appears. Exons are neither merged nor deduplicated.
+///
+/// # Arguments
+/// * `chrom_tables` - Per-chromosome exon tables in GTF line order, with
+///   chromosomes in order of first appearance
+/// * `genes` - The parsed genes, whose `exons` are still in GTF line order
+///
+/// # Returns
+/// One permutation per gene (indices into that gene's `exons`).
+fn featurecounts_exon_order(
+    chrom_tables: IndexMap<String, Vec<FeatureRef>>,
+    genes: &IndexMap<String, Gene>,
+) -> Vec<Vec<usize>> {
+    let mut sorted_per_gene: Vec<Vec<usize>> = genes
+        .values()
+        .map(|g| Vec::with_capacity(g.exons.len()))
+        .collect();
+    for (_, mut table) in chrom_tables {
+        subread_merge_sort(&mut table);
+        for f in table {
+            sorted_per_gene[f.gene_idx].push(f.exon_idx);
+        }
+    }
+
+    sorted_per_gene
+        .into_iter()
+        .zip(genes.values())
+        .map(|(sorted, gene)| {
+            let mut order = Vec::with_capacity(sorted.len());
+            let mut taken = vec![false; sorted.len()];
+            for i in 0..sorted.len() {
+                if taken[i] {
+                    continue;
+                }
+                let first = &gene.exons[sorted[i]];
+                let class = featurecounts_strand_class(first.strand);
+                for j in i..sorted.len() {
+                    let e = &gene.exons[sorted[j]];
+                    if !taken[j]
+                        && e.chrom == first.chrom
+                        && featurecounts_strand_class(e.strand) == class
+                    {
+                        taken[j] = true;
+                        order.push(sorted[j]);
+                    }
+                }
+            }
+            order
+        })
+        .collect()
+}
+
 /// Intermediate accumulator for building a transcript from parsed GTF features.
 struct TranscriptBuilder {
     /// Transcript identifier
     transcript_id: String,
+    /// Whether the identifier came from a `transcript_id` attribute
+    has_transcript_id: bool,
     /// Chromosome (from first exon)
     chrom: String,
     /// Strand (from first exon)
@@ -259,6 +396,80 @@ struct TranscriptBuilder {
     start_codons: Vec<(u64, u64)>,
     /// stop_codon intervals: (start, end), 1-based inclusive
     stop_codons: Vec<(u64, u64)>,
+}
+
+/// Counters collected while scanning a GTF, used to explain an empty parse.
+#[derive(Debug, Default)]
+struct GtfParseDiagnostics {
+    /// Non-comment, non-empty lines seen.
+    data_lines: u64,
+    /// Lines with fewer than the 9 mandatory tab-separated columns.
+    short_lines: u64,
+    /// Well-formed `exon` lines seen (before the gene_id check).
+    exon_lines: u64,
+    /// Feature lines of a type we consume that carried no `gene_id` attribute.
+    missing_gene_id: u64,
+    /// Distinct values seen in column 3 (the feature-type column).
+    feature_types: BTreeSet<String>,
+}
+
+/// Build the fatal error raised when a GTF yields no genes.
+///
+/// The message names the most likely root cause based on what the scan saw,
+/// so the failure is actionable instead of surfacing later as an unrelated
+/// "chromosome name mismatch".
+fn empty_gtf_error(path: &str, diag: &GtfParseDiagnostics) -> anyhow::Error {
+    let cause = if diag.data_lines == 0 {
+        "the file contains no annotation lines (it is empty, or every line is a comment)"
+            .to_string()
+    } else if diag.short_lines == diag.data_lines {
+        format!(
+            "all {} annotation lines have fewer than the 9 mandatory tab-separated GTF columns \
+             (truncated file, or space- instead of tab-separated)",
+            diag.data_lines
+        )
+    } else if diag.exon_lines == 0 {
+        let types: Vec<&str> = diag
+            .feature_types
+            .iter()
+            .take(8)
+            .map(|s| s.as_str())
+            .collect();
+        format!(
+            "no 'exon' features were found; feature types present: {}{}. \
+             GFF3 files (which use 'ID='/'Parent=' attributes) are not supported — convert to GTF",
+            if types.is_empty() {
+                "none".to_string()
+            } else {
+                types.join(", ")
+            },
+            if diag.feature_types.len() > 8 {
+                ", ..."
+            } else {
+                ""
+            }
+        )
+    } else if diag.missing_gene_id > 0 {
+        format!(
+            "{} feature lines were found but none carried a 'gene_id' attribute \
+             (GFF3 files use 'ID='/'Parent=' instead — convert to GTF)",
+            diag.missing_gene_id
+        )
+    } else {
+        "the file has exon features with gene_id attributes, but none could be assembled into a \
+         gene"
+            .to_string()
+    };
+
+    anyhow::anyhow!(
+        "No genes could be extracted from GTF file '{}': {}.\n\
+         \n\
+         Every RustQC analysis needs a usable gene annotation, so processing cannot continue.\n\
+         Check that the file is uncorrupted, tab-separated GTF (not GFF3) with 'exon' features \
+         carrying 'gene_id' attributes.",
+        path,
+        cause
+    )
 }
 
 /// Parse a GTF file and return a map of gene_id -> Gene.
@@ -284,6 +495,13 @@ pub fn parse_gtf(path: &str, extra_attributes: &[String]) -> Result<IndexMap<Str
     // Use IndexMap to preserve insertion order within each gene
     let mut tx_builders: IndexMap<(String, String), TranscriptBuilder> = IndexMap::new();
 
+    // Per-chromosome exon tables, mirroring featureCounts' feature table
+    let mut chrom_tables: IndexMap<String, Vec<FeatureRef>> = IndexMap::new();
+
+    // Diagnostics, used to explain *why* nothing was extracted if the file
+    // turns out to yield no genes (see `empty_gtf_error`).
+    let mut diag = GtfParseDiagnostics::default();
+
     // Reused for every line so the parser does not allocate a String per line.
     // Annotation files run to millions of lines, so that adds up.
     let mut buf: Vec<u8> = Vec::with_capacity(4096);
@@ -302,15 +520,21 @@ pub fn parse_gtf(path: &str, extra_attributes: &[String]) -> Result<IndexMap<Str
         if raw.is_empty() || raw[0] == b'#' {
             continue;
         }
+        diag.data_lines += 1;
 
         let line = std::str::from_utf8(raw)
             .with_context(|| format!("GTF file contains invalid UTF-8: {}", path))?;
 
         let Some(fields) = split_gtf_fields(line) else {
+            diag.short_lines += 1;
             continue;
         };
 
         let feature_type = fields[2];
+        if feature_type == "exon" {
+            diag.exon_lines += 1;
+        }
+        diag.feature_types.insert(feature_type.to_string());
 
         // We care about exon, CDS, start_codon, and stop_codon features
         if feature_type != "exon"
@@ -342,54 +566,74 @@ pub fn parse_gtf(path: &str, extra_attributes: &[String]) -> Result<IndexMap<Str
         // Both ids are needed for every line that gets this far, so scan once.
         let (gene_id, transcript_id) = get_two_attributes(attr_str, "gene_id", "transcript_id");
         let Some(gene_id) = gene_id else {
-            continue; // Skip features without gene_id
+            // Skip features without gene_id (GFF3 uses ID=/Parent= instead)
+            diag.missing_gene_id += 1;
+            continue;
         };
 
         // For exon features, update the gene-level data (unchanged from original)
         if feature_type == "exon" {
             // Look up first so the common case (gene already seen) allocates
             // only the per-exon chromosome string.
-            if let Some(gene) = genes.get_mut(gene_id) {
-                gene.start = gene.start.min(start);
-                gene.end = gene.end.max(end);
-                gene.exons.push(Exon {
-                    chrom: chrom.to_string(),
-                    start,
-                    end,
-                    strand,
-                });
-            } else {
-                // Extract extra attributes from the first exon encountered for this gene
-                let mut attrs = HashMap::new();
-                for attr_name in extra_attributes {
-                    if let Some(val) = get_attribute(attr_str, attr_name) {
-                        attrs.insert(attr_name.clone(), val.to_string());
-                    }
-                }
-                genes.insert(
-                    gene_id.to_string(),
-                    Gene {
-                        gene_id: gene_id.to_string(),
+            let (gene_idx, exon_idx) =
+                if let Some((gene_idx, _, gene)) = genes.get_full_mut(gene_id) {
+                    gene.start = gene.start.min(start);
+                    gene.end = gene.end.max(end);
+                    gene.exons.push(Exon {
                         chrom: chrom.to_string(),
                         start,
                         end,
                         strand,
-                        exons: vec![Exon {
+                    });
+                    (gene_idx, gene.exons.len() - 1)
+                } else {
+                    // Extract extra attributes from the first exon encountered for this gene
+                    let mut attrs = HashMap::new();
+                    for attr_name in extra_attributes {
+                        if let Some(val) = get_attribute(attr_str, attr_name) {
+                            attrs.insert(attr_name.clone(), val.to_string());
+                        }
+                    }
+                    let (gene_idx, _) = genes.insert_full(
+                        gene_id.to_string(),
+                        Gene {
+                            gene_id: gene_id.to_string(),
                             chrom: chrom.to_string(),
                             start,
                             end,
                             strand,
-                        }],
-                        effective_length: 0, // computed later
-                        attributes: attrs,
-                        transcripts: Vec::new(), // populated later
-                    },
-                );
+                            exons: vec![Exon {
+                                chrom: chrom.to_string(),
+                                start,
+                                end,
+                                strand,
+                            }],
+                            effective_length: 0, // computed later
+                            attributes: attrs,
+                            transcripts: Vec::new(), // populated later
+                        },
+                    );
+                    (gene_idx, 0)
+                };
+
+            // Record the exon in its chromosome's feature table (GTF line order)
+            // so the featureCounts listing order can be reproduced after parsing.
+            let feature = FeatureRef {
+                start,
+                gene_idx,
+                exon_idx,
+            };
+            match chrom_tables.get_mut(chrom) {
+                Some(table) => table.push(feature),
+                None => {
+                    chrom_tables.insert(chrom.to_string(), vec![feature]);
+                }
             }
         }
 
         // Accumulate transcript-level data for both exon and CDS features.
         // Features without transcript_id are grouped under a synthetic key.
+        let has_transcript_id = transcript_id.is_some();
         let synthetic_tx_id;
         let transcript_id = match transcript_id {
             Some(id) => id,
@@ -406,6 +650,7 @@ pub fn parse_gtf(path: &str, extra_attributes: &[String]) -> Result<IndexMap<Str
                 let key = (gene_id.to_string(), transcript_id.to_string());
                 tx_builders.entry(key).or_insert_with(|| TranscriptBuilder {
                     transcript_id: transcript_id.to_string(),
+                    has_transcript_id,
                     chrom: chrom.to_string(),
                     strand,
                     exons: Vec::new(),
@@ -425,13 +670,11 @@ pub fn parse_gtf(path: &str, extra_attributes: &[String]) -> Result<IndexMap<Str
         }
     }
 
-    // Warn if no genes were extracted — likely indicates a format problem
+    // A GTF that yields no genes is unusable for every downstream analysis.
+    // Fail here, where the root cause is still known, rather than letting the
+    // empty annotation surface later as a bogus chromosome-name mismatch.
     if genes.is_empty() {
-        log::warn!(
-            "No genes extracted from GTF file '{}'. Check that the file is in GTF (not GFF3) \
-             format and contains exon features with gene_id attributes.",
-            path
-        );
+        return Err(empty_gtf_error(path, &diag));
     }
 
     // Build Transcript structs from accumulated data and attach to genes
@@ -440,6 +683,9 @@ pub fn parse_gtf(path: &str, extra_attributes: &[String]) -> Result<IndexMap<Str
         if builder.exons.is_empty() {
             continue;
         }
+
+        // Remember the first exon line before sorting (gtf2bed's sort key).
+        let first_exon_start = builder.exons[0].0;
 
         // Sort exon blocks by start position
         builder.exons.sort_unstable();
@@ -512,11 +758,13 @@ pub fn parse_gtf(path: &str, extra_attributes: &[String]) -> Result<IndexMap<Str
 
         let transcript = Transcript {
             transcript_id: builder.transcript_id,
+            has_transcript_id: builder.has_transcript_id,
             chrom: builder.chrom,
             start: tx_start,
             end: tx_end,
             strand: builder.strand,
             exons: builder.exons,
+            first_exon_start,
             cds_start,
             cds_end,
         };
@@ -526,6 +774,13 @@ pub fn parse_gtf(path: &str, extra_attributes: &[String]) -> Result<IndexMap<Str
         if let Some(gene) = genes.get_mut(&gene_id) {
             gene.transcripts.push(transcript);
         }
+    }
+
+    // Put each gene's exons in featureCounts listing order
+    let orders = featurecounts_exon_order(chrom_tables, &genes);
+    for (gene, order) in genes.values_mut().zip(orders) {
+        let gtf_order = std::mem::take(&mut gene.exons);
+        gene.exons = order.into_iter().map(|i| gtf_order[i].clone()).collect();
     }
 
     // Compute effective lengths for all genes
@@ -702,6 +957,87 @@ mod tests {
     }
 
     #[test]
+    fn test_parse_gtf_exons_in_featurecounts_order() {
+        // 15 exons on chr1 (so the merge step of Subread's sort runs, not only the
+        // selection sort), tied starts, interleaved genes, a gene on two
+        // chromosomes and a gene with exons on both strands. The expected order
+        // is the Chr/Start/End/Strand listing of Subread featureCounts 2.1.1 run
+        // on exactly this GTF.
+        let rows = [
+            ("chr1", 500, 600, '-', "G1", "T1"),
+            ("chr1", 300, 400, '-', "G1", "T1"),
+            ("chr1", 100, 200, '-', "G1", "T1"),
+            ("chr1", 150, 160, '+', "G2", "T3"),
+            ("chr1", 500, 650, '-', "G1", "T2"),
+            ("chr1", 300, 400, '-', "G1", "T2"),
+            ("chr1", 100, 250, '-', "G1", "T2"),
+            ("chr2", 50, 80, '-', "G1", "T4"),
+            ("chr1", 150, 170, '+', "G2", "T3"),
+            ("chr1", 700, 800, '+', "G1", "T5"),
+            ("chr1", 900, 950, '-', "G1", "T6"),
+            ("chr1", 150, 180, '+', "G2", "T4b"),
+            ("chr2", 10, 20, '-', "G1", "T4"),
+            ("chr1", 150, 190, '+', "G2", "T5b"),
+            ("chr1", 100, 120, '+', "G2", "T6b"),
+        ];
+        let content: String = rows
+            .iter()
+            .map(|(c, s, e, st, g, t)| {
+                format!(
+                    "{c}\ttest\texon\t{s}\t{e}\t.\t{st}\t.\tgene_id \"{g}\"; transcript_id \"{t}\";\n"
+                )
+            })
+            .collect();
+        let (path, _f) = write_temp_gtf(&content);
+        let genes = parse_gtf(path.to_str().unwrap(), &[]).unwrap();
+        let _ = std::fs::remove_file(&path);
+
+        let listing = |id: &str| -> Vec<(String, u64, u64, char)> {
+            genes[id]
+                .exons
+                .iter()
+                .map(|e| (e.chrom.clone(), e.start, e.end, e.strand))
+                .collect()
+        };
+        let expect = |v: &[(&str, u64, u64, char)]| -> Vec<(String, u64, u64, char)> {
+            v.iter()
+                .map(|&(c, s, e, st)| (c.to_string(), s, e, st))
+                .collect()
+        };
+
+        assert_eq!(
+            listing("G1"),
+            expect(&[
+                ("chr1", 100, 250, '-'),
+                ("chr1", 100, 200, '-'),
+                ("chr1", 300, 400, '-'),
+                ("chr1", 300, 400, '-'),
+                ("chr1", 500, 650, '-'),
+                ("chr1", 500, 600, '-'),
+                ("chr1", 900, 950, '-'),
+                ("chr1", 700, 800, '+'),
+                ("chr2", 10, 20, '-'),
+                ("chr2", 50, 80, '-'),
+            ]),
+            "G1 exons should follow featureCounts' (chr, strand)-grouped sorted order"
+        );
+        assert_eq!(
+            listing("G2"),
+            expect(&[
+                ("chr1", 100, 120, '+'),
+                ("chr1", 150, 180, '+'),
+                ("chr1", 150, 190, '+'),
+                ("chr1", 150, 170, '+'),
+                ("chr1", 150, 160, '+'),
+            ]),
+            "G2 tied starts should follow Subread's unstable merge sort"
+        );
+        // Reordering must not change the effective length (featureCounts: 597, 62)
+        assert_eq!(genes["G1"].effective_length, 597);
+        assert_eq!(genes["G2"].effective_length, 62);
+    }
+
+    #[test]
     fn test_parse_gtf_transcripts_basic() {
         // T1 has CDS + start_codon + stop_codon → precise CDS range
         // T2 has no CDS features → non-coding
@@ -756,6 +1092,23 @@ chr1\ttest\tstop_codon\t381\t383\t.\t+\t.\tgene_id \"G1\"; transcript_id \"T1\";
     }
 
     #[test]
+    fn test_parse_gtf_first_exon_start() {
+        // Minus-strand transcripts list exons 5' to 3', so the first exon
+        // line is the highest one; gtf2bed sorts by it.
+        let (path, _f) = write_temp_gtf(
+            "\
+chr1\ttest\texon\t900\t1000\t.\t-\t.\tgene_id \"G1\"; transcript_id \"T1\";\n\
+chr1\ttest\texon\t100\t200\t.\t-\t.\tgene_id \"G1\"; transcript_id \"T1\";\n",
+        );
+
+        let genes = parse_gtf(path.to_str().unwrap(), &[]).unwrap();
+        let tx = &genes["G1"].transcripts[0];
+        assert_eq!(tx.exons, vec![(100, 200), (900, 1000)]);
+        assert_eq!(tx.start, 100);
+        assert_eq!(tx.first_exon_start, 900);
+    }
+
+    #[test]
     fn test_parse_gtf_no_transcript_id() {
         // Exons without transcript_id should be grouped under a synthetic key
         let (path, _f) = write_temp_gtf(
@@ -786,6 +1139,78 @@ chr1\ttest\tCDS\t500\t600\t.\t+\t.\tgene_id \"G1\"; transcript_id \"T_orphan\";\
         // T_orphan should be skipped because it has no exons
         assert_eq!(gene.transcripts.len(), 1);
         assert_eq!(gene.transcripts[0].transcript_id, "T1");
+    }
+
+    #[test]
+    fn test_parse_gtf_truncated_file_reports_column_count() {
+        // A GTF truncated to the first 5 of the 9 mandatory columns: the parser
+        // must name the truncation rather than let the empty annotation surface
+        // downstream as a bogus chromosome-name mismatch.
+        let (path, _f) = write_temp_gtf(
+            "\
+chr1\ttest\texon\t100\t200\n\
+chr1\ttest\texon\t300\t400\n",
+        );
+
+        let err = parse_gtf(path.to_str().unwrap(), &[]).unwrap_err();
+        let msg = err.to_string();
+        assert!(
+            msg.contains("No genes could be extracted"),
+            "unexpected error: {msg}"
+        );
+        assert!(
+            msg.contains("9 mandatory tab-separated GTF columns"),
+            "error should name the truncation as the cause: {msg}"
+        );
+    }
+
+    #[test]
+    fn test_parse_gtf_gff3_reports_missing_exon_features() {
+        // GFF3 uses ID=/Parent= and 'gene'/'mRNA' feature types.
+        let (path, _f) = write_temp_gtf(
+            "\
+chr1\ttest\tgene\t100\t400\t.\t+\t.\tID=gene:G1\n\
+chr1\ttest\tmRNA\t100\t400\t.\t+\t.\tID=transcript:T1;Parent=gene:G1\n",
+        );
+
+        let err = parse_gtf(path.to_str().unwrap(), &[]).unwrap_err();
+        let msg = err.to_string();
+        assert!(
+            msg.contains("no 'exon' features were found"),
+            "error should name the missing exon features: {msg}"
+        );
+        assert!(
+            msg.contains("gene") && msg.contains("mRNA"),
+            "error should list the feature types present: {msg}"
+        );
+    }
+
+    #[test]
+    fn test_parse_gtf_exons_without_gene_id() {
+        // Exon features present, but no gene_id attribute to group them by.
+        let (path, _f) = write_temp_gtf(
+            "\
+chr1\ttest\texon\t100\t200\t.\t+\t.\tID=exon:E1;Parent=transcript:T1\n",
+        );
+
+        let err = parse_gtf(path.to_str().unwrap(), &[]).unwrap_err();
+        let msg = err.to_string();
+        assert!(
+            msg.contains("'gene_id' attribute"),
+            "error should name the missing gene_id attribute: {msg}"
+        );
+    }
+
+    #[test]
+    fn test_parse_gtf_empty_file() {
+        let (path, _f) = write_temp_gtf("# only a comment\n");
+
+        let err = parse_gtf(path.to_str().unwrap(), &[]).unwrap_err();
+        let msg = err.to_string();
+        assert!(
+            msg.contains("no annotation lines"),
+            "error should report an empty annotation: {msg}"
+        );
     }
 
     #[test]

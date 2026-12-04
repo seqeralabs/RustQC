@@ -28,7 +28,7 @@
 <p align="center">
 <picture>
    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/seqeralabs/RustQC/main/docs/public/benchmarks/benchmark_dark.png">
-   <img src="https://raw.githubusercontent.com/seqeralabs/RustQC/main/docs/public/benchmarks/benchmark_light.png" alt="Benchmark: RustQC ~14m 54s vs traditional tools ~15h 34m sequential (dupRadar + featureCounts + 8 RSeQC tools incl. TIN + preseq + samtools + Qualimap)" width="600">
+   <img src="https://raw.githubusercontent.com/seqeralabs/RustQC/main/docs/public/benchmarks/benchmark_light.png" alt="Benchmark: RustQC ~14m 54s vs traditional tools ~15h 34m sequential (dupRadar + featureCounts + 8 RSeQC tools incl. TIN + preseq + samtools + Qualimap + bigWig)" width="600">
 </picture>
 </p>
 
@@ -50,13 +50,17 @@ It currently includes:
 | junction_saturation | [RSeQC](https://rseqc.sourceforge.net/#junction-saturation-py) `junction_saturation.py` | Splice junction saturation analysis                                   |
 | inner_distance      | [RSeQC](https://rseqc.sourceforge.net/#inner-distance-py) `inner_distance.py`           | Paired-end inner distance distribution                                |
 | TIN                 | [RSeQC](https://rseqc.sourceforge.net/#tin-py) `tin.py`                                 | Transcript Integrity Number                                           |
+| split_bam           | [RSeQC](https://rseqc.sourceforge.net/#split-bam-py) `split_bam.py`                     | BED-region (e.g. rRNA) read classification, needs `--split-bam-bed`   |
+| geneBody_coverage   | [RSeQC](https://rseqc.sourceforge.net/#genebody-coverage-py) `geneBody_coverage.py`     | 5'→3' coverage in 100 percentile bins                                 |
+| read_GC             | [RSeQC](https://rseqc.sourceforge.net/#read-gc-py) `read_GC.py`                         | GC content distribution of mapped reads                               |
 | preseq              | [preseq](http://smithlabresearch.org/software/preseq/) `lc_extrap`                      | Library complexity extrapolation                                      |
 | Qualimap rnaseq     | [Qualimap](http://qualimap.conesalab.org/) `rnaseq`                                     | Gene body coverage, read origin, strand specificity                   |
+| bigWig              | [bedtools](https://github.com/arq5x/bedtools2) `genomecov` + UCSC `bedGraphToBigWig`     | Genome coverage tracks; by default the nf-core/rnaseq set             |
 | flagstat            | [samtools](http://www.htslib.org/) `flagstat`                                           | Alignment flag summary                                                |
 | idxstats            | [samtools](http://www.htslib.org/) `idxstats`                                           | Per-chromosome read counts                                            |
 | stats               | [samtools](http://www.htslib.org/) `stats`                                              | Full samtools stats output including all histogram sections           |
 
-All outputs are format- and numerically identical to the upstream tools, and compatible with [MultiQC](https://multiqc.info/) for reporting.
+Most outputs are format- and numerically identical to the upstream tools, and compatible with [MultiQC](https://multiqc.info/) for reporting. bigWig coverage matches [bedtools](https://github.com/arq5x/bedtools2) `genomecov` exactly; the `.bigWig` files have the same layout and zoom levels as UCSC `bedGraphToBigWig` output (see [bigWig docs](https://seqeralabs.github.io/RustQC/rna/bigwig/)).
 
 ## Quick start
 
@@ -84,7 +88,7 @@ See the [documentation](https://seqeralabs.github.io/RustQC/) for full usage det
 
 ## Use as a Rust library
 
-The crate is also published as a library, so the QC analysis modules (GTF parsing, dupRadar, featureCounts, RSeQC, Qualimap, preseq, samtools-style outputs) can be embedded into other Rust programs:
+The crate is also published as a library, so the QC analysis modules (GTF parsing, dupRadar, featureCounts, RSeQC, Qualimap, bigWig, preseq, samtools-style outputs) can be embedded into other Rust programs:
 
 ```toml
 [dependencies]

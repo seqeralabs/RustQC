@@ -5,13 +5,15 @@
 //! compatible output, RSeQC-equivalent metrics (bam_stat, infer_experiment,
 //! read_duplication, read_distribution, junction_annotation, junction_saturation,
 //! inner_distance), TIN (Transcript Integrity Number), preseq library complexity
-//! extrapolation, samtools-compatible outputs (flagstat, idxstats, stats), and
-//! Qualimap RNA-seq QC. Individual tools can be disabled via the YAML config file.
+//! extrapolation, samtools-compatible outputs (flagstat, idxstats, stats),
+//! Qualimap RNA-seq QC, and nf-core/rnaseq-compatible bigWig coverage tracks.
+//! Individual tools can be disabled via the YAML config file.
 //!
 //! A GTF gene annotation file is required for all analyses.
 
 use clap::{CommandFactory, Parser, Subcommand};
 
+use rustqc::config::{BigwigTrack, CramDecodeMd, ReadEnd};
 use rustqc::Strandedness;
 
 /// Fast quality control tools for sequencing data, written in Rust.
@@ -28,7 +30,7 @@ pub struct Cli {
 pub enum Commands {
     /// RNA-Seq QC — single-pass analysis of BAM/SAM/CRAM files.
     ///
-    /// Runs featureCounts, dupRadar, Qualimap, samtools stats, and RSeQC
+    /// Runs featureCounts, dupRadar, Qualimap, bigWig coverage tracks, samtools stats, and RSeQC
     /// analyses in one pass. Requires a GTF annotation and duplicate-marked
     /// (not removed) alignments.
     Rna(RnaArgs),
@@ -155,6 +157,24 @@ pub struct RnaArgs {
     )]
     pub biotype_attribute: Option<String>,
 
+    /// featureCounts: count multi-mapping reads (like featureCounts -M)
+    #[arg(
+        long,
+        default_value_t = false,
+        env = "RUSTQC_COUNT_MULTI_MAPPING",
+        help_heading = "General"
+    )]
+    pub count_multi_mapping: bool,
+
+    /// featureCounts: count reads for every overlapping feature (like -O)
+    #[arg(
+        long,
+        default_value_t = false,
+        env = "RUSTQC_COUNT_MULTI_OVERLAPPING",
+        help_heading = "General"
+    )]
+    pub count_multi_overlapping: bool,
+
     /// Skip duplicate-marking check
     #[arg(
         long,
@@ -185,7 +205,7 @@ pub struct RnaArgs {
     pub verbose: bool,
 
     // ── Tool parameters ─────────────────────────────────────────────────
-    /// infer_experiment: sample size [default: 200000]
+    /// infer_experiment: maximum usable reads [default: all reads]
     #[arg(
         long = "infer-experiment-sample-size",
         value_name = "N",
@@ -305,6 +325,24 @@ pub struct RnaArgs {
     )]
     pub skip_tin: bool,
 
+    /// Skip gene body coverage profiling
+    #[arg(
+        long,
+        default_value_t = false,
+        env = "RUSTQC_SKIP_GENE_BODY_COVERAGE",
+        help_heading = "Tool parameters"
+    )]
+    pub skip_gene_body_coverage: bool,
+
+    /// Skip read GC distribution
+    #[arg(
+        long,
+        default_value_t = false,
+        env = "RUSTQC_SKIP_READ_GC",
+        help_heading = "Tool parameters"
+    )]
+    pub skip_read_gc: bool,
+
     /// Skip read duplication analysis
     #[arg(
         long,
@@ -367,6 +405,118 @@ pub struct RnaArgs {
         help_heading = "Tool parameters"
     )]
     pub preseq_seg_len: Option<i64>,
+
+    /// split_bam: BED12 of regions (e.g. rRNA) to classify reads against
+    #[arg(
+        long = "split-bam-bed",
+        value_name = "BED",
+        env = "RUSTQC_SPLIT_BAM_BED",
+        help_heading = "Tool parameters"
+    )]
+    pub split_bam_bed: Option<String>,
+
+    /// CRAM: regenerate NM/MD tags (auto = only those a tool needs)
+    #[arg(
+        long = "cram-decode-md",
+        value_enum,
+        value_name = "MODE",
+        env = "RUSTQC_CRAM_DECODE_MD",
+        help_heading = "Input / Output"
+    )]
+    pub cram_decode_md: Option<CramDecodeMd>,
+
+    /// split_bam: also write .in/.ex/.junk BAMs (extra pass)
+    #[arg(
+        long,
+        default_value_t = false,
+        env = "RUSTQC_SPLIT_BAM_WRITE_BAMS",
+        help_heading = "Tool parameters"
+    )]
+    pub split_bam_write_bams: bool,
+
+    /// Skip bigWig coverage tracks
+    #[arg(
+        long,
+        default_value_t = false,
+        env = "RUSTQC_SKIP_BIGWIG",
+        help_heading = "bigWig coverage tracks"
+    )]
+    pub skip_bigwig: bool,
+
+    /// Tracks to write [default: combined, plus forward,reverse if stranded]
+    #[arg(
+        long = "bigwig-tracks",
+        value_enum,
+        value_delimiter = ',',
+        value_name = "TRACKS",
+        env = "RUSTQC_BIGWIG_TRACKS",
+        help_heading = "bigWig coverage tracks"
+    )]
+    pub bigwig_tracks: Option<Vec<BigwigTrack>>,
+
+    /// Split reads at introns, genomecov -split [default: true]
+    #[arg(
+        long = "bigwig-split",
+        value_name = "BOOL",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "true",
+        env = "RUSTQC_BIGWIG_SPLIT",
+        help_heading = "bigWig coverage tracks"
+    )]
+    pub bigwig_split: Option<bool>,
+
+    /// Flip read 2 strand for stranded tracks, genomecov -du [default: true]
+    #[arg(
+        long = "bigwig-du",
+        value_name = "BOOL",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "true",
+        env = "RUSTQC_BIGWIG_DU",
+        help_heading = "bigWig coverage tracks"
+    )]
+    pub bigwig_du: Option<bool>,
+
+    /// Multiply depths by a factor, genomecov -scale [default: 1]
+    #[arg(
+        long = "bigwig-scale",
+        value_name = "FLOAT",
+        env = "RUSTQC_BIGWIG_SCALE",
+        help_heading = "bigWig coverage tracks"
+    )]
+    pub bigwig_scale: Option<f32>,
+
+    /// Also write zero-coverage spans, genomecov -bga [default: false]
+    #[arg(
+        long = "bigwig-bga",
+        value_name = "BOOL",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "true",
+        env = "RUSTQC_BIGWIG_BGA",
+        help_heading = "bigWig coverage tracks"
+    )]
+    pub bigwig_bga: Option<bool>,
+
+    /// Count only one read end, genomecov -5 / -3
+    #[arg(
+        long = "bigwig-read-end",
+        value_enum,
+        value_name = "END",
+        env = "RUSTQC_BIGWIG_READ_END",
+        help_heading = "bigWig coverage tracks"
+    )]
+    pub bigwig_read_end: Option<ReadEnd>,
+
+    /// Extend reads to a fixed fragment size, genomecov -fs
+    #[arg(
+        long = "bigwig-fragment-size",
+        value_name = "N",
+        env = "RUSTQC_BIGWIG_FRAGMENT_SIZE",
+        help_heading = "bigWig coverage tracks"
+    )]
+    pub bigwig_fragment_size: Option<u32>,
 }
 
 /// Parse command-line arguments and return the Cli struct.
@@ -412,6 +562,11 @@ mod tests {
                 assert_eq!(args.infer_experiment_sample_size, None);
                 assert_eq!(args.min_intron, None);
                 assert_eq!(args.inner_distance_step, None);
+                assert_eq!(args.split_bam_bed, None);
+                assert!(!args.count_multi_mapping);
+                assert!(!args.count_multi_overlapping);
+                assert!(!args.split_bam_write_bams);
+                assert_eq!(args.cram_decode_md, None);
             }
             #[allow(unreachable_patterns)]
             _ => panic!("Expected Rna subcommand"),
@@ -473,6 +628,34 @@ mod tests {
             #[allow(unreachable_patterns)]
             _ => panic!("Expected Rna subcommand"),
         }
+    }
+
+    #[test]
+    fn test_rna_cram_decode_md() {
+        let cli = Cli::parse_from([
+            "rustqc",
+            "rna",
+            "t.bam",
+            "--gtf",
+            "g.gtf",
+            "--cram-decode-md",
+            "always",
+        ]);
+        match cli.command {
+            Commands::Rna(args) => assert_eq!(args.cram_decode_md, Some(CramDecodeMd::Always)),
+            #[allow(unreachable_patterns)]
+            _ => panic!("Expected Rna subcommand"),
+        }
+        assert!(Cli::try_parse_from([
+            "rustqc",
+            "rna",
+            "t.bam",
+            "--gtf",
+            "g.gtf",
+            "--cram-decode-md",
+            "bogus",
+        ])
+        .is_err());
     }
 
     #[test]
