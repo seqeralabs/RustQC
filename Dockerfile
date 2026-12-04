@@ -1,5 +1,5 @@
 # ---- Build stage ----
-FROM rust:1-bookworm AS builder
+FROM rust:1-trixie AS builder
 
 ARG GIT_SHORT_HASH=unknown
 ARG CPU_TARGET=""
@@ -17,7 +17,7 @@ RUN HOST_TRIPLE=$(rustc -vV | awk '/^host:/ {print $2}') && \
     && cp "target/$HOST_TRIPLE/release/rustqc" /rustqc
 
 # ---- Runtime stage ----
-FROM debian:bookworm-slim
+FROM debian:trixie-slim
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \

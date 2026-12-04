@@ -26,7 +26,7 @@
   - `flagstat`, `idxstats` and the featureCounts counts and summaries are unchanged; the featureCounts header now names v2.1.1
 - Migrate BAM/SAM/CRAM I/O from rust-htslib to pure-Rust [noodles](https://crates.io/crates/noodles) (#113)
 - Simplify build requirements: no cmake or htslib system libraries needed
-- Bump MSRV to Rust 1.89 (required by noodles 0.111)
+- Bump MSRV to Rust 1.99 (required by noodles 0.121)
 
 ## [Version 0.2.1](https://github.com/seqeralabs/RustQC/releases/tag/v0.2.1) - 2026-04-09
 

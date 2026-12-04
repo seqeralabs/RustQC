@@ -189,7 +189,12 @@ pub mod index {
         _kind: Type,
         _min_shift: u32,
     ) -> io::Result<()> {
-        let index = noodles_bam::fs::index(bam_path)?;
+        let noodles_bam::Index::Bai(index) = noodles_bam::fs::index(bam_path)? else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "reference sequence too long for a BAI index",
+            ));
+        };
         let index_path = index_path.map_or_else(
             || PathBuf::from(format!("{}.bai", bam_path.display())),
             |p| p.to_path_buf(),
