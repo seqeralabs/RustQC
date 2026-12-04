@@ -21,6 +21,9 @@
 
 ### Other changes
 
+- Match the tool versions of the next nf-core/rnaseq release: samtools 1.25 and Subread featureCounts 2.1.1 (were 1.22.1 and 2.0.6)
+  - `samtools stats`: the `COV` coverage distribution no longer wraps long spliced alignments around samtools' coverage buffer; *reads duplicated* and *bases duplicated* leave out secondary and supplementary records; pairs with TLEN 0 are left out of the insert size average and standard deviation
+  - `flagstat`, `idxstats` and the featureCounts counts and summaries are unchanged; the featureCounts header now names v2.1.1
 - Migrate BAM/SAM/CRAM I/O from rust-htslib to pure-Rust [noodles](https://crates.io/crates/noodles) (#113)
 - Simplify build requirements: no cmake or htslib system libraries needed
 - Bump MSRV to Rust 1.89 (required by noodles 0.111)

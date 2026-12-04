@@ -67,6 +67,8 @@ const MAX_INSERT_SIZE: usize = 8000;
 /// Port of the insert size part of samtools `output_stats`: halve each
 /// orientation count, keep the main bulk (99%) of pairs, then compute the
 /// mean and the population standard deviation over insert sizes `1..ibulk`.
+/// Pairs with insert size 0 (TLEN unknown) are listed but left out of the
+/// bulk, mean and deviation (samtools 1.25).
 fn insert_size_stats(is_hist: &HashMap<u64, [u64; 4]>) -> InsertSizeStats {
     let mut halved = vec![[0u64; 3]; MAX_INSERT_SIZE + 1];
     for (&isize, counts) in is_hist {
@@ -82,13 +84,14 @@ fn insert_size_stats(is_hist: &HashMap<u64, [u64; 4]>) -> InsertSizeStats {
         outward += row[1];
         other += row[2];
     }
-    let mut nisize = inward + outward + other;
+    let nisize_zero = halved[0].iter().sum::<u64>();
+    let mut nisize = (inward + outward + other).saturating_sub(nisize_zero);
 
     let main_bulk = f64::from(ISIZE_MAIN_BULK);
-    let mut ibulk = 0usize;
+    let mut ibulk = usize::from(nisize_zero > 0);
     let mut bulk = 0.0f64;
     let mut avg = 0.0f64;
-    for (isize, row) in halved.iter().enumerate() {
+    for (isize, row) in halved.iter().enumerate().skip(1) {
         let num = row[0] + row[1] + row[2];
         if num > 0 {
             ibulk = isize + 1;
@@ -131,7 +134,7 @@ fn ratio_f32(a: u64, b: u64) -> f64 {
 
 /// Write samtools stats compatible output.
 ///
-/// The data lines match `samtools stats` (1.22.1) run without options on a
+/// The data lines match `samtools stats` (1.25) run without options on a
 /// coordinate-sorted BAM. The output starts with a samtools-style comment
 /// header (MultiQC detects "This file was produced by samtools stats").
 ///
@@ -1129,7 +1132,7 @@ mod tests {
     #[test]
     fn insert_size_halves_each_orientation() {
         let mut h = HashMap::new();
-        // isize 0 on the same contig is kept; odd counts truncate per orientation.
+        // isize 0 on the same contig is listed; odd counts truncate per orientation.
         h.insert(0u64, [2, 2, 0, 0]);
         h.insert(100u64, [6, 3, 3, 0]);
         h.insert(101u64, [4, 4, 0, 0]);
@@ -1141,8 +1144,8 @@ mod tests {
         assert_eq!(is.rows[0], [1, 0, 0]);
         assert_eq!(is.rows[100], [1, 1, 0]);
         assert_eq!(is.rows[101], [2, 0, 0]);
-        // mean over all 5 halved pairs: (0 + 2 * 100 + 2 * 101) / 5
-        assert!((is.avg - 80.4).abs() < 1e-12);
+        // mean over the 4 halved pairs with a known insert size: (2 * 100 + 2 * 101) / 4
+        assert!((is.avg - 100.5).abs() < 1e-12);
     }
 
     #[test]

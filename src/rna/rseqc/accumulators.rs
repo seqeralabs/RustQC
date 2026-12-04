@@ -13,7 +13,7 @@ use indexmap::IndexMap;
 
 use super::bam_stat::{BamStatResult, GcDepthBin};
 use super::flagstat::FlagstatCounts;
-use super::stats_coverage::{resolve_carries, ContigCovSummary, ContigCoverage};
+use super::stats_coverage::ContigCoverage;
 
 /// Default GC-depth bin size in base pairs (matches upstream samtools default).
 const GCD_BIN_SIZE: u64 = 20_000;
@@ -312,12 +312,9 @@ pub struct BamStatAccum {
     /// Each is the wrapping u32 sum of per-read CRC32 values.
     pub chk: [u32; 3],
     /// Coverage distribution: depth → number of reference positions at that depth.
-    /// Populated from a round buffer pileup during sorted BAM processing.
     pub cov_hist: HashMap<u32, u64>,
-    /// Coverage round buffer of the contig being read.
+    /// Per-position depth of the contig being read.
     cov_contig: Option<ContigCoverage>,
-    /// Finished contigs, for the slot samtools carries between contigs.
-    cov_done: Vec<ContigCovSummary>,
 
     // --- samtools stats counters without a bam_stat/flagstat equivalent ---
     /// Primary reads with a sequence that are neither first nor last fragments
@@ -429,7 +426,6 @@ impl Default for BamStatAccum {
             chk: [0u32; 3],
             cov_hist: HashMap::new(),
             cov_contig: None,
-            cov_done: Vec::new(),
             other_fragments: 0,
             stats_qcfail: 0,
             stats_unmapped: 0,
@@ -649,7 +645,7 @@ impl BamStatAccum {
 
     /// samtools stats counters for one non-secondary record with a sequence.
     ///
-    /// Follows `collect_stats` in samtools `stats.c` (1.22.1) with default
+    /// Follows `collect_stats` in samtools `stats.c` (1.25) with default
     /// options: no flag filters, no reference, coordinate-sorted input.
     fn process_stats_read(&mut self, record: &bam::Record, flags: u16, seq_len: usize) {
         use crate::rna::bam::record::Cigar as C;
@@ -661,11 +657,6 @@ impl BamStatAccum {
         let tid = record.tid();
         let pos = record.pos();
         let cigar = record.cigar();
-
-        if flags & BAM_FDUP != 0 {
-            self.stats_dup_reads += 1;
-            self.stats_dup_bases += seq_len as u64;
-        }
 
         let order = read_order(flags);
 
@@ -695,6 +686,10 @@ impl BamStatAccum {
         // primary first/last fragments; other reads add depth with GC 0.
         let mut gc_count: u32 = 0;
         if is_primary {
+            if flags & BAM_FDUP != 0 {
+                self.stats_dup_reads += 1;
+                self.stats_dup_bases += seq_len as u64;
+            }
             *self.rl_hist.entry(read_len).or_insert(0) += 1;
             if order == READ_ORDER_FIRST {
                 *self.frl_hist.entry(read_len).or_insert(0) += 1;
@@ -784,13 +779,12 @@ impl BamStatAccum {
             bin.gc += gc_count as f32 / seq_len as f32;
         }
 
-        // Coverage distribution: one round buffer per contig (see stats_coverage).
+        // Coverage distribution, one contig at a time (see stats_coverage).
         if self.cov_contig.as_ref().is_none_or(|c| c.tid() != tid) {
             self.finish_cov_contig();
             self.cov_contig = Some(ContigCoverage::new(tid));
         }
         if let Some(cov) = self.cov_contig.as_mut() {
-            cov.ensure_read_len(read_len as usize);
             cov.flush(pos, &mut self.cov_hist);
             let mut p = pos;
             for op in cigar.iter() {
@@ -1020,10 +1014,10 @@ impl BamStatAccum {
         self.ic[idx][col] += 1;
     }
 
-    /// End the coverage round buffer of the current contig, if any.
+    /// Count the coverage of the current contig, if any.
     fn finish_cov_contig(&mut self) {
         if let Some(cov) = self.cov_contig.take() {
-            self.cov_done.push(cov.finish(&mut self.cov_hist));
+            cov.finish(&mut self.cov_hist);
         }
     }
 
@@ -1162,9 +1156,6 @@ impl BamStatAccum {
         for (depth, count) in other.cov_hist {
             *self.cov_hist.entry(depth).or_insert(0) += count;
         }
-
-        // Finished contigs; the carried slots are resolved in into_result().
-        self.cov_done.append(&mut other.cov_done);
 
         // samtools stats-only counters
         self.other_fragments += other.other_fragments;
@@ -2396,9 +2387,7 @@ fn merge_vec_arrays<const N: usize>(target: &mut Vec<[u64; N]>, source: Vec<[u64
 impl BamStatAccum {
     /// Convert accumulated counters into a `BamStatResult` for output.
     pub fn into_result(mut self) -> BamStatResult {
-        // End the last contig and resolve the slots carried between contigs.
         self.finish_cov_contig();
-        resolve_carries(std::mem::take(&mut self.cov_done), &mut self.cov_hist);
 
         // GC-depth bins in BAM order (contig, then position): samtools treats
         // the last bin specially, so the order must not depend on threads.
