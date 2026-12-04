@@ -3,10 +3,12 @@
 //! A collection of Rust-based QC tools for bioinformatics.
 //! The `rna` subcommand runs all RNA-Seq QC analyses in a single pass:
 //! dupRadar duplication rate analysis, featureCounts-compatible gene counting,
-//! 8 RSeQC-equivalent tools (bam_stat, infer_experiment, read_duplication,
-//! read_distribution, junction_annotation, junction_saturation, inner_distance, TIN),
+//! 11 RSeQC-equivalent tools (bam_stat, infer_experiment, read_duplication,
+//! read_distribution, junction_annotation, junction_saturation, inner_distance, TIN,
+//! geneBody_coverage, read_GC, and split_bam when a BED file is given),
 //! preseq library complexity extrapolation, samtools-compatible outputs
-//! (flagstat, idxstats, stats), and Qualimap gene body coverage profiling.
+//! (flagstat, idxstats, stats), Qualimap gene body coverage profiling, and
+//! nf-core/rnaseq-compatible bigWig coverage tracks.
 //! Individual tools can be disabled via the YAML config file.
 
 mod citations;
@@ -25,8 +27,6 @@ use rustqc::io::{format_count, format_duration, format_pct};
 use rustqc::{config, cpu, gtf, rna, summary};
 
 use ui::{Ui, Verbosity};
-
-use rust_htslib::bam::Read as BamRead;
 
 use rna::rseqc::accumulators::{RseqcAccumulators, RseqcAnnotations, RseqcConfig};
 
@@ -114,6 +114,12 @@ fn reconstruct_command_line(args: &cli::RnaArgs) -> String {
     if args.paired {
         parts.push("-p".to_string());
     }
+    if args.count_multi_mapping {
+        parts.push("--count-multi-mapping".to_string());
+    }
+    if args.count_multi_overlapping {
+        parts.push("--count-multi-overlapping".to_string());
+    }
     if args.threads != 1 {
         parts.push(format!("-t {}", args.threads));
     }
@@ -134,6 +140,12 @@ fn reconstruct_command_line(args: &cli::RnaArgs) -> String {
     }
     if args.skip_dup_check {
         parts.push("--skip-dup-check".to_string());
+    }
+    if let Some(ref bed) = args.split_bam_bed {
+        parts.push(format!("--split-bam-bed {}", shell_escape(bed)));
+    }
+    if args.split_bam_write_bams {
+        parts.push("--split-bam-write-bams".to_string());
     }
     parts.join(" ")
 }
@@ -187,6 +199,12 @@ fn run_rna(args: cli::RnaArgs, ui: &Ui) -> Result<()> {
     }
     if args.skip_read_duplication {
         config.read_duplication.enabled = false;
+    }
+    if args.skip_gene_body_coverage {
+        config.gene_body_coverage.enabled = false;
+    }
+    if args.skip_read_gc {
+        config.read_gc.enabled = false;
     }
     if args.skip_preseq {
         config.preseq.enabled = false;
@@ -247,6 +265,50 @@ fn run_rna(args: cli::RnaArgs, ui: &Ui) -> Result<()> {
         config.junction_saturation.seed = Some(seed);
     }
 
+    // featureCounts -M / -O
+    if args.count_multi_mapping {
+        config.featurecounts.count_multi_mapping = true;
+    }
+    if args.count_multi_overlapping {
+        config.featurecounts.count_multi_overlapping = true;
+    }
+
+    // split_bam: a BED on the CLI enables the tool even if the config disables it
+    if let Some(ref bed) = args.split_bam_bed {
+        config.split_bam.bed = Some(bed.clone());
+        config.split_bam.enabled = true;
+    }
+    if args.split_bam_write_bams {
+        config.split_bam.write_bams = true;
+    }
+    if let Some(mode) = args.cram_decode_md {
+        config.cram.decode_md = mode;
+    }
+
+    if args.skip_bigwig {
+        config.bigwig.enabled = false;
+    }
+    if let Some(ref tracks) = args.bigwig_tracks {
+        config.bigwig.tracks = Some(tracks.clone());
+    }
+    if let Some(val) = args.bigwig_split {
+        config.bigwig.split = val;
+    }
+    if let Some(val) = args.bigwig_du {
+        config.bigwig.du = val;
+    }
+    if let Some(val) = args.bigwig_scale {
+        config.bigwig.scale = val;
+    }
+    if let Some(val) = args.bigwig_bga {
+        config.bigwig.bga = val;
+    }
+    if let Some(val) = args.bigwig_read_end {
+        config.bigwig.read_end = Some(val);
+    }
+    if let Some(val) = args.bigwig_fragment_size {
+        config.bigwig.fragment_size = Some(val);
+    }
     // Warn early if CRAM input is likely but no reference is provided
     if args.input.iter().any(|f| f.ends_with(".cram"))
         && args.reference.is_none()
@@ -261,7 +323,7 @@ fn run_rna(args: cli::RnaArgs, ui: &Ui) -> Result<()> {
 
     // Validate all input alignment files before expensive GTF parsing
     for bam_path in &args.input {
-        let mut reader = rust_htslib::bam::Reader::from_path(bam_path)
+        let mut reader = crate::rna::bam::Reader::from_path(bam_path)
             .with_context(|| format!("Cannot open alignment file '{}'", bam_path))?;
         if let Some(ref reference) = args.reference {
             reader
@@ -471,6 +533,42 @@ fn run_rna(args: cli::RnaArgs, ui: &Ui) -> Result<()> {
         None
     };
 
+    let split_bam_regions = match config.split_bam.active_bed() {
+        Some(bed) => {
+            ui.detail(&format!("Loading split_bam regions from {}...", bed));
+            let regions = rna::rseqc::split_bam::parse_bed(bed)?;
+            ui.detail(&format!(
+                "Loaded {} BED records ({} blocks on {} chromosomes)",
+                format_count(regions.num_records as u64),
+                format_count(regions.num_blocks as u64),
+                regions.num_chroms(),
+            ));
+            if regions.num_short_records > 0 {
+                ui.warn(&format!(
+                    "split_bam: {} BED record(s) have fewer than 12 columns and are used as \
+                     single blocks (RSeQC split_bam.py requires BED12)",
+                    regions.num_short_records
+                ));
+            }
+            Some(regions)
+        }
+        None => {
+            if config.split_bam.enabled && config.split_bam.write_bams {
+                ui.warn("split_bam: write_bams is set but no BED file was given; skipping");
+            }
+            None
+        }
+    };
+
+    let gene_body_index = if config.gene_body_coverage.enabled {
+        ui.detail("Building gene body coverage index...");
+        Some(rna::rseqc::gene_body_coverage::GeneBodyIndex::from_genes(
+            &genes,
+        ))
+    } else {
+        None
+    };
+
     let chrom_mapping = config.alignment_to_gtf_mapping();
     let chrom_prefix = config.chromosome_prefix().map(|s| s.to_owned());
 
@@ -545,7 +643,7 @@ fn run_rna(args: cli::RnaArgs, ui: &Ui) -> Result<()> {
         exon_bitset: exon_bitset.as_ref(),
         transcript_tree: transcript_tree.as_ref(),
         mapq_cut: args.mapq_cut,
-        infer_experiment_sample_size: config.infer_experiment.sample_size.unwrap_or(200_000),
+        infer_experiment_sample_size: config.infer_experiment.sample_size.unwrap_or(u64::MAX),
         min_intron: config.junction_annotation.min_intron.unwrap_or(50),
         junction_saturation_min_coverage: config.junction_saturation.min_coverage.unwrap_or(1),
         junction_saturation_percentile_floor: config
@@ -568,8 +666,10 @@ fn run_rna(args: cli::RnaArgs, ui: &Ui) -> Result<()> {
         tin_index: tin_index.as_ref(),
         tin_sample_size,
         tin_min_coverage: config.tin.min_coverage.unwrap_or(10),
+        split_bam_regions: split_bam_regions.as_ref(),
         gtf_path: &args.gtf,
         sample_name_override: effective_sample_name,
+        gene_body_index: gene_body_index.as_ref(),
     };
 
     // Step 2: Process all alignment files (in parallel when multiple)
@@ -813,8 +913,12 @@ struct SharedParams<'a> {
     tin_sample_size: usize,
     /// Minimum read-start count per transcript to compute TIN.
     tin_min_coverage: u32,
+    /// Parsed split_bam BED regions (`None` when split_bam is not run).
+    split_bam_regions: Option<&'a rna::rseqc::split_bam::SplitBamRegions>,
     /// Path to GTF file (for Qualimap report output).
     gtf_path: &'a str,
+    /// Pre-built sampled positions for gene body coverage (from GTF).
+    gene_body_index: Option<&'a rna::rseqc::gene_body_coverage::GeneBodyIndex>,
 }
 
 // ============================================================================
@@ -954,6 +1058,37 @@ fn process_single_bam(
     // Track output files for the summary
     let mut written_outputs: Vec<(String, String)> = Vec::new();
 
+    // Reference names + lengths from the alignment header (samtools-style
+    // outputs, junction_annotation, and the split_bam target lookup)
+    let bam_header_refs = {
+        let reader = crate::rna::bam::Reader::from_path(bam_path)
+            .with_context(|| format!("Failed to open BAM for header: {}", bam_path))?;
+        let header = reader.header();
+        (0..header.target_count())
+            .map(|tid| {
+                let name = String::from_utf8_lossy(header.tid2name(tid)).to_string();
+                let len = header.target_len(tid).unwrap_or(0);
+                (name, len)
+            })
+            .collect::<Vec<(String, u64)>>()
+    };
+
+    // split_bam: map BED chromosomes onto this file's targets (case-insensitive)
+    let split_bam_lookup = params.split_bam_regions.map(|regions| {
+        let names: Vec<&str> = bam_header_refs.iter().map(|(n, _)| n.as_str()).collect();
+        regions.lookup_for_targets(&names)
+    });
+    if let (Some(lookup), Some(regions)) = (&split_bam_lookup, params.split_bam_regions) {
+        if lookup.matched_targets() == 0 {
+            ui.warn(&format!(
+                "split_bam: none of the {} BED chromosomes match a reference name in {} \
+                 (compared case-insensitively); every mapped read will be counted as 'ex'",
+                regions.num_chroms(),
+                bam_path
+            ));
+        }
+    }
+
     // === Build RSeQC config and annotations ===
     let rseqc_config = RseqcConfig {
         mapq_cut: params.mapq_cut,
@@ -988,6 +1123,10 @@ fn process_single_bam(
         junction_saturation_seed: config.junction_saturation.seed.unwrap_or(42),
         preseq_enabled: config.preseq.enabled,
         preseq_max_segment_length: config.preseq.max_segment_length,
+        split_bam_enabled: split_bam_lookup.is_some(),
+        gene_body_coverage_enabled: config.gene_body_coverage.enabled
+            && params.gene_body_index.is_some_and(|i| !i.is_empty()),
+        read_gc_enabled: config.read_gc.enabled,
     };
 
     let rseqc_annotations = RseqcAnnotations {
@@ -997,6 +1136,8 @@ fn process_single_bam(
         exon_bitset: params.exon_bitset,
         transcript_tree: params.transcript_tree,
         tin_index: params.tin_index,
+        split_bam: split_bam_lookup.as_ref(),
+        gene_body_index: params.gene_body_index,
     };
 
     let any_rseqc_enabled = rseqc_config.bam_stat_enabled
@@ -1007,7 +1148,10 @@ fn process_single_bam(
         || rseqc_config.junction_saturation_enabled
         || rseqc_config.inner_distance_enabled
         || rseqc_config.preseq_enabled
-        || rseqc_config.tin_enabled;
+        || rseqc_config.tin_enabled
+        || rseqc_config.split_bam_enabled
+        || rseqc_config.gene_body_coverage_enabled
+        || rseqc_config.read_gc_enabled;
 
     // === Build Qualimap exon index (if enabled) ===
     let qualimap_index = if params.config.qualimap.enabled {
@@ -1043,6 +1187,12 @@ fn process_single_bam(
             None
         },
         qualimap_index.as_ref(),
+        config.bigwig.enabled.then_some(&config.bigwig),
+        config.cram_tags_for_counting(),
+        rna::dupradar::counting::FeatureCountsOptions {
+            count_multi_mapping: config.featurecounts.count_multi_mapping,
+            count_multi_overlapping: config.featurecounts.count_multi_overlapping,
+        },
         Some(&pb),
     )?;
     let count_duration = count_start.elapsed();
@@ -1098,8 +1248,8 @@ fn process_single_bam(
             ),
             (
                 "Multimappers:",
-                format_count(count_result.fc_multimapping),
-                format_pct(count_result.fc_multimapping, count_result.stat_total_reads),
+                format_count(count_result.stat_total_multi),
+                format_pct(count_result.stat_total_multi, count_result.stat_total_reads),
             ),
         ],
     );
@@ -1421,30 +1571,53 @@ fn process_single_bam(
         written_outputs.push(("Qualimap".into(), p));
     }
 
+    // === bigWig genome coverage tracks ===
+    if let Some(ref gc_result) = count_result.genomecov {
+        if gc_result.unsorted {
+            ui.warn(&format!(
+                "{bam_path} is not coordinate-sorted, so no bigWig tracks were written"
+            ));
+        } else {
+            let bw_dir = if params.flat_output {
+                outdir.to_path_buf()
+            } else {
+                outdir.join("bigwig")
+            };
+            let tracks = rna::bigwig::write_bigwig_tracks(
+                &bw_dir,
+                &sample_name,
+                gc_result,
+                config.bigwig.scale,
+                config.bigwig.bga,
+            )?;
+            for (track, path, written) in tracks {
+                let label = format!("bigWig ({track})");
+                if written {
+                    let p = path.display().to_string();
+                    ui.output_item(&label, &p);
+                    written_outputs.push((label, p));
+                } else {
+                    ui.warn(&format!(
+                        "{label}: no coverage, so {} was not written",
+                        path.display()
+                    ));
+                }
+            }
+        }
+    }
+
     // === RSeQC analyses (post-processing of single-pass accumulators) ===
     let rseqc_accums = rseqc_accums.unwrap_or_else(|| {
         ui.detail("No RSeQC tools enabled, skipping");
         RseqcAccumulators::empty()
     });
-    // Extract BAM header info (reference names + lengths) for samtools-compatible outputs
-    let bam_header_refs = {
-        let reader = rust_htslib::bam::Reader::from_path(bam_path)
-            .with_context(|| format!("Failed to open BAM for header: {}", bam_path))?;
-        let header = reader.header();
-        (0..header.target_count())
-            .map(|tid| {
-                let name = String::from_utf8_lossy(header.tid2name(tid)).to_string();
-                let len = header.target_len(tid).unwrap_or(0);
-                (name, len)
-            })
-            .collect::<Vec<(String, u64)>>()
-    };
     let rseqc_outputs = write_rseqc_outputs(
         bam_path,
         &sample_name,
         params,
         rseqc_accums,
         &bam_header_refs,
+        threads,
     )?;
     written_outputs.extend(rseqc_outputs.written);
 
@@ -1460,7 +1633,7 @@ fn process_single_bam(
         no_features: count_result.stat_no_features,
         ambiguous: count_result.stat_ambiguous,
         duplicates: total_dup,
-        multimappers: count_result.fc_multimapping,
+        multimappers: count_result.stat_total_multi,
         dupradar_intercept,
         dupradar_slope,
         dupradar_total_genes,
@@ -1495,6 +1668,7 @@ fn write_rseqc_outputs(
     params: &SharedParams,
     accums: RseqcAccumulators,
     bam_header_refs: &[(String, u64)],
+    threads: usize,
 ) -> Result<RseqcOutputs> {
     let ui = params.ui;
     let outdir = params.outdir;
@@ -1598,7 +1772,8 @@ fn write_rseqc_outputs(
             || accums.junc_annot.is_some()
             || accums.junc_sat.is_some()
             || accums.inner_dist.is_some()
-            || accums.tin.is_some();
+            || accums.tin.is_some()
+            || accums.split_bam.is_some();
         if has_rseqc {
             ui.output_group("RSeQC");
         }
@@ -1829,6 +2004,54 @@ fn write_rseqc_outputs(
         written.push(("TIN".into(), p));
     }
 
+    // --- split_bam (BED region classification, e.g. rRNA) ---
+    if let (Some(accum), Some(regions)) = (accums.split_bam, params.split_bam_regions) {
+        let split_dir = if flat {
+            outdir.to_path_buf()
+        } else {
+            outdir.join("rseqc").join("split_bam")
+        };
+        std::fs::create_dir_all(&split_dir)?;
+        let counts = accum.into_result();
+        if params.config.split_bam.write_bams {
+            let bam_counts = rna::rseqc::split_bam::write_split_bams(
+                bam_path,
+                params.reference,
+                regions,
+                &split_dir.join(sample_name),
+                threads,
+                params.config.cram_tags_for_split_bam(),
+            )?;
+            ensure!(
+                bam_counts == counts,
+                "split_bam: BAM-writing pass counts {:?} differ from single-pass counts {:?}",
+                bam_counts,
+                counts
+            );
+        }
+        let output_path = split_dir.join(format!("{}.split_bam.txt", sample_name));
+        rna::rseqc::split_bam::write_split_bam_stats(&counts, sample_name, &output_path)?;
+        let p = output_path.display().to_string();
+        ui.output_item("split_bam", &p);
+        ui.output_detail(&format!(
+            "{} in {}, {} ex, {} junk of {} records",
+            format_count(counts.in_count),
+            format_pct(counts.in_count, counts.total),
+            format_count(counts.ex_count),
+            format_count(counts.junk_count),
+            format_count(counts.total),
+        ));
+        written.push(("split_bam".into(), p));
+        if params.config.split_bam.write_bams {
+            for class in ["in", "ex", "junk"] {
+                let bam_out = split_dir.join(format!("{}.{}.bam", sample_name, class));
+                let p = bam_out.display().to_string();
+                ui.output_item(&format!("split_bam .{class}.bam"), &p);
+                written.push(("split_bam".into(), p));
+            }
+        }
+    }
+
     // --- preseq (library complexity) ---
     if let Some(mut accum) = accums.preseq {
         let preseq_dir = if flat {
@@ -1838,6 +2061,7 @@ fn write_rseqc_outputs(
         };
         std::fs::create_dir_all(&preseq_dir)?;
         let output_path = preseq_dir.join(format!("{}.lc_extrap.txt", sample_name));
+        let skipped_path = preseq_dir.join(format!("{}.preseq_skipped.txt", sample_name));
         accum.finalize();
         let total_reads = accum.total_fragments;
         let n_distinct = accum.n_distinct();
@@ -1860,6 +2084,7 @@ fn write_rseqc_outputs(
                     &output_path,
                     params.config.preseq.confidence_level,
                 )?;
+                remove_stale_preseq_output(&skipped_path)?;
                 let p = output_path.display().to_string();
                 ui.output_item("preseq", &p);
                 ui.output_detail(&format!("{} extrapolation points", result.curve.len(),));
@@ -1867,12 +2092,95 @@ fn write_rseqc_outputs(
             }
             Err(e) => {
                 ui.warn(&format!("preseq: skipped — {}", e));
+                rna::preseq::write_skipped_output(&skipped_path, &e.to_string())?;
+                remove_stale_preseq_output(&output_path)?;
+                let p = skipped_path.display().to_string();
+                ui.output_item("preseq status", &p);
+                written.push(("preseq status".into(), p));
             }
         }
+    }
+
+    // --- gene body coverage (5' -> 3') ---
+    if let (Some(accum), Some(index)) = (accums.gene_body, params.gene_body_index) {
+        let gbc_dir = if flat {
+            outdir.to_path_buf()
+        } else {
+            outdir.join("rseqc").join("gene_body_coverage")
+        };
+        std::fs::create_dir_all(&gbc_dir)?;
+        let result = accum.into_result(index);
+
+        let txt_path = gbc_dir.join(format!("{}.geneBodyCoverage.txt", sample_name));
+        rna::rseqc::gene_body_coverage::write_gene_body_coverage(&result, sample_name, &txt_path)?;
+
+        let prefix = gbc_dir.join(sample_name).display().to_string();
+        let r_path = gbc_dir.join(format!("{}.geneBodyCoverage.r", sample_name));
+        rna::rseqc::gene_body_coverage::write_gene_body_r_script(
+            &result,
+            sample_name,
+            &prefix,
+            &r_path,
+        )?;
+
+        let plot_path = gbc_dir.join(format!("{}.geneBodyCoverage.curves.png", sample_name));
+        rna::rseqc::plots::gene_body_coverage_plot(&result, sample_name, &plot_path)?;
+
+        let p = gbc_dir.display().to_string();
+        ui.output_item("gene_body_coverage", &format!("{p}/{sample_name}.*"));
+        ui.output_detail(&format!(
+            "{} transcripts profiled",
+            format_count(result.num_transcripts as u64)
+        ));
+        written.push(("gene_body_coverage".into(), p));
+    }
+
+    // --- read GC distribution ---
+    if let Some(accum) = accums.read_gc {
+        let gc_dir = if flat {
+            outdir.to_path_buf()
+        } else {
+            outdir.join("rseqc").join("read_gc")
+        };
+        std::fs::create_dir_all(&gc_dir)?;
+        let result = accum.into_result();
+
+        let xls_path = gc_dir.join(format!("{}.GC.xls", sample_name));
+        rna::rseqc::read_gc::write_gc_table(&result, &xls_path)?;
+
+        let prefix = gc_dir.join(sample_name).display().to_string();
+        let r_path = gc_dir.join(format!("{}.GC_plot.r", sample_name));
+        rna::rseqc::read_gc::write_gc_r_script(&result, &prefix, &r_path)?;
+
+        let plot_path = gc_dir.join(format!("{}.GC_plot.png", sample_name));
+        rna::rseqc::plots::read_gc_plot(&result, sample_name, &plot_path)?;
+
+        if result.missing_sequence > 0 {
+            ui.warn(&format!(
+                "read_GC: {} reads had no stored sequence and were skipped",
+                format_count(result.missing_sequence)
+            ));
+        }
+
+        let p = gc_dir.display().to_string();
+        ui.output_item("read_GC", &format!("{p}/{sample_name}.*"));
+        if let Some(mean) = result.mean_gc() {
+            ui.output_detail(&format!("mean GC {:.2}%", mean));
+        }
+        written.push(("read_GC".into(), p));
     }
 
     Ok(RseqcOutputs {
         written,
         infer_experiment: infer_experiment_result,
     })
+}
+
+fn remove_stale_preseq_output(path: &Path) -> Result<()> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e)
+            .with_context(|| format!("Failed to remove stale preseq output: {}", path.display())),
+    }
 }

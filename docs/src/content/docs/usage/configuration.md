@@ -18,8 +18,8 @@ The configuration file mirrors the CLI subcommand hierarchy. All RNA-Seq QC
 settings live under a top-level `rna:` key, matching the `rustqc rna` subcommand.
 
 :::note
-The `rna:` section controls all tools: dupRadar, featureCounts, all 8 RSeQC tools
-(including TIN), Qualimap, preseq, and samtools. Each tool has an `enabled` toggle
+The `rna:` section controls all tools: dupRadar, featureCounts, the RSeQC tools
+(including TIN and split_bam), Qualimap, bigWig coverage tracks, preseq, and samtools. Each tool has an `enabled` toggle
 and tool-specific parameter overrides where applicable.
 CLI flags take precedence over config file values.
 :::
@@ -112,6 +112,7 @@ Run `rustqc rna --help` to see the associated environment variable for each flag
 |----------|----------|-------------|
 | `RUSTQC_GTF` | `--gtf` | GTF gene annotation file |
 | `RUSTQC_REFERENCE` | `--reference` | Reference FASTA (for CRAM) |
+| `RUSTQC_CRAM_DECODE_MD` | `--cram-decode-md` | Regenerate `NM`/`MD` on CRAM input (`auto`/`always`/`never`) |
 | `RUSTQC_OUTDIR` | `--outdir` | Output directory |
 | `RUSTQC_SAMPLE_NAME` | `--sample-name` | Override sample name |
 | `RUSTQC_FLAT_OUTPUT` | `--flat-output` | Flat output directory (`true`/`false`) |
@@ -131,6 +132,8 @@ Run `rustqc rna --help` to see the associated environment variable for each flag
 | `RUSTQC_THREADS` | `--threads` | Number of threads |
 | `RUSTQC_MAPQ` | `--mapq` | MAPQ quality cutoff |
 | `RUSTQC_BIOTYPE_ATTRIBUTE` | `--biotype-attribute` | GTF biotype attribute name |
+| `RUSTQC_COUNT_MULTI_MAPPING` | `--count-multi-mapping` | featureCounts `-M` |
+| `RUSTQC_COUNT_MULTI_OVERLAPPING` | `--count-multi-overlapping` | featureCounts `-O` |
 | `RUSTQC_SKIP_DUP_CHECK` | `--skip-dup-check` | Skip duplicate-marking check |
 | `RUSTQC_QUIET` | `--quiet` | Suppress output |
 | `RUSTQC_VERBOSE` | `--verbose` | Show additional detail |
@@ -153,12 +156,24 @@ Run `rustqc rna --help` to see the associated environment variable for each flag
 | `RUSTQC_TIN_SEED` | `--tin-seed` |
 | `RUSTQC_SKIP_TIN` | `--skip-tin` |
 | `RUSTQC_SKIP_READ_DUPLICATION` | `--skip-read-duplication` |
+| `RUSTQC_SPLIT_BAM_BED` | `--split-bam-bed` |
+| `RUSTQC_SPLIT_BAM_WRITE_BAMS` | `--split-bam-write-bams` |
+| `RUSTQC_SKIP_GENE_BODY_COVERAGE` | `--skip-gene-body-coverage` |
+| `RUSTQC_SKIP_READ_GC` | `--skip-read-gc` |
 | `RUSTQC_SKIP_PRESEQ` | `--skip-preseq` |
 | `RUSTQC_PRESEQ_SEED` | `--preseq-seed` |
 | `RUSTQC_PRESEQ_MAX_EXTRAP` | `--preseq-max-extrap` |
 | `RUSTQC_PRESEQ_STEP_SIZE` | `--preseq-step-size` |
 | `RUSTQC_PRESEQ_N_BOOTSTRAPS` | `--preseq-n-bootstraps` |
 | `RUSTQC_PRESEQ_SEG_LEN` | `--preseq-seg-len` |
+| `RUSTQC_SKIP_BIGWIG` | `--skip-bigwig` |
+| `RUSTQC_BIGWIG_TRACKS` | `--bigwig-tracks` |
+| `RUSTQC_BIGWIG_SPLIT` | `--bigwig-split` |
+| `RUSTQC_BIGWIG_DU` | `--bigwig-du` |
+| `RUSTQC_BIGWIG_SCALE` | `--bigwig-scale` |
+| `RUSTQC_BIGWIG_BGA` | `--bigwig-bga` |
+| `RUSTQC_BIGWIG_READ_END` | `--bigwig-read-end` |
+| `RUSTQC_BIGWIG_FRAGMENT_SIZE` | `--bigwig-fragment-size` |
 
 ## Full example
 
@@ -172,6 +187,10 @@ rna:
   chromosome_prefix: "chr"
   chromosome_mapping:
     chrM: "MT"
+
+  # CRAM input
+  cram:
+    decode_md: auto # auto, always, or never
 
   # Output settings
   sample_name: "MySample" # Override BAM-derived sample name for output filenames
@@ -234,6 +253,17 @@ rna:
   # Qualimap RNA-Seq QC
   qualimap:
     enabled: true
+
+  # bigWig genome coverage tracks (bedtools genomecov, nf-core/rnaseq compatible)
+  bigwig:
+    enabled: true
+    # tracks: [combined, forward, reverse] # Default: combined, plus forward/reverse if stranded
+    split: true # -split
+    du: true # -du
+    scale: 1.0 # -scale
+    bga: false # -bga
+    # read_end: 5p # -5 (5p) or -3 (3p)
+    # fragment_size: 200 # -fs
 
   # Library complexity (preseq lc_extrap)
   preseq:
@@ -308,6 +338,25 @@ rna:
   sample_name: "MySample"
 ```
 
+## CRAM input
+
+### `cram.decode_md`
+
+```yaml
+rna:
+  cram:
+    decode_md: auto # auto, always, or never (default: auto)
+```
+
+CRAM files do not normally store the `NM` and `MD` tags. htslib rebuilds them
+from the reference while decoding, and RustQC does the same so that CRAM input
+gives the same samtools `stats` mismatch count and split_bam BAMs as BAM input.
+`auto` computes only what an enabled tool needs (`NM` for samtools `stats`, `NM`
+and `MD` for split_bam `write_bams`) and nothing otherwise; `always` fills both
+tags on every mapped record; `never` turns this off, so samtools `stats` reports
+0 mismatches. Tags a record already has are kept. SAM and BAM input is not
+affected. `--cram-decode-md` overrides this setting.
+
 ## Chromosome name mapping
 
 When the chromosome names in your alignment file differ from those in the GTF,
@@ -330,6 +379,10 @@ rna:
 An explicit mapping from GTF chromosome names (keys) to alignment file chromosome
 names (values). Applied after the prefix, so explicit entries can override the
 prefix for specific chromosomes.
+
+Each alignment chromosome name may appear only once as a value. A mapping that
+sends two GTF chromosomes to the same alignment chromosome is rejected when the
+configuration is loaded.
 
 ```yaml
 rna:
@@ -361,7 +414,7 @@ rna:
     density_scatter_plot: true # Density scatter plot (PNG + SVG)
     boxplot: true # Duplication rate boxplot (PNG + SVG)
     expression_histogram: true # Expression histogram (PNG + SVG)
-    multiqc_intercept: true # MultiQC intercept/slope file
+    multiqc_intercept: true # MultiQC intercept file
     multiqc_curve: true # MultiQC fitted curve file
 ```
 
@@ -389,7 +442,13 @@ rna:
     biotype_counts_mqc: true # Biotype counts MultiQC bargraph file
     biotype_rrna_mqc: true # Biotype rRNA percentage MultiQC file
     biotype_attribute: "gene_biotype" # GTF attribute for biotype grouping
+    count_multi_mapping: false # featureCounts -M: count multi-mapping reads
+    count_multi_overlapping: false # featureCounts -O: count reads for every overlapping feature
 ```
+
+`count_multi_mapping` and `count_multi_overlapping` are also enabled by the
+`--count-multi-mapping` / `--count-multi-overlapping` CLI flags. See
+[Multi-mapping and multi-overlapping reads](../rna/featurecounts/#multi-mapping-and-multi-overlapping-reads).
 
 ### `biotype_attribute`
 
@@ -412,8 +471,8 @@ printed and biotype counting is skipped.
 
 ## RSeQC tool settings
 
-Each of the 8 RSeQC tools has an `enabled` toggle (default `true`) and
-tool-specific parameter overrides. Disabling a tool here prevents it from
+Each RSeQC tool has an `enabled` toggle (default `true`) and
+tool-specific parameter overrides. split_bam additionally needs a BED file. Disabling a tool here prevents it from
 running even when annotation is provided. CLI flags take precedence over
 config file values for all parameters.
 
@@ -478,7 +537,7 @@ Requires annotation (`--gtf`). The `min_intron` can also be set via `--min-intro
 rna:
   junction_saturation:
     enabled: true
-    seed: 42 # Random seed for reproducible sampling (default: 42)
+    seed: 42 # Seed for the sampling shuffle; reproducible, but not RSeQC's draws (default: 42)
     min_coverage: 1 # Minimum read count to consider a junction (default: 1)
     percentile_floor: 5 # Sampling start percentage (default: 5)
     percentile_ceiling: 100 # Sampling end percentage (default: 100)
@@ -523,6 +582,49 @@ The `seed` can also be set via `--tin-seed`.
 
 > **CLI shortcut:** Use `--skip-tin` to disable without a config file.
 
+### split_bam
+
+```yaml
+rna:
+  split_bam:
+    enabled: true # Run when a BED file is set (default: true)
+    bed: /refs/hg38_rRNA.bed # BED12 of regions, plain or .gz (default: none, tool off)
+    write_bams: false # Also write .in/.ex/.junk BAMs, one extra pass (default: false)
+```
+
+Reimplements RSeQC `split_bam.py`, typically for rRNA quantification. Nothing
+runs unless `bed` is set. `--split-bam-bed` overrides `bed` and enables the tool
+even if `enabled: false`; `--split-bam-write-bams` sets `write_bams`. BED
+chromosome names are matched case-insensitively against the alignment file's
+reference names; `chromosome_prefix` / `chromosome_mapping` do not apply. See
+[split_bam](../rna/rseqc/#split_bam).
+
+### gene_body_coverage
+
+```yaml
+rna:
+  gene_body_coverage:
+    enabled: true # Set to false to skip gene body coverage profiling
+```
+
+Requires annotation (`--gtf`). Profiles read coverage along the gene body from
+5' to 3' in 100 percentile bins, matching RSeQC's `geneBody_coverage.py`.
+
+> **CLI shortcut:** Use `--skip-gene-body-coverage` to disable without a config file.
+
+### read_gc
+
+```yaml
+rna:
+  read_gc:
+    enabled: true # Set to false to skip the read GC distribution
+```
+
+GC-content distribution of mapped reads, matching RSeQC's `read_GC.py`. Uses the
+`--mapq` cutoff.
+
+> **CLI shortcut:** Use `--skip-read-gc` to disable without a config file.
+
 ## qualimap
 
 ```yaml
@@ -536,6 +638,46 @@ gene body coverage profiling (100 percentile bins, 5' to 3'), 5'/3' bias metrics
 read origin classification (exonic/intronic/intergenic), strand-specificity
 estimation, and splice junction motif counting. Produces Qualimap-compatible
 output files parseable by MultiQC.
+
+## bigwig
+
+```yaml
+rna:
+  bigwig:
+    enabled: true # Set to false to skip bigWig coverage tracks
+    tracks: [combined, forward, reverse] # Default: combined, plus forward/reverse if stranded
+    split: true # bedtools genomecov -split
+    du: true # -du (strand tracks only)
+    scale: 1.0 # -scale
+    bga: false # -bga: write zero-coverage spans
+    read_end: 5p # -5 (5p) or -3 (3p); unset by default
+    fragment_size: 200 # -fs; unset by default
+```
+
+Writes genome-wide bigWig coverage tracks to the `bigwig/` subdirectory, the
+same as `bedtools genomecov` followed by `bedClip` and `bedGraphToBigWig`. The
+defaults give the files that nf-core/rnaseq publishes:
+
+- `{sample}.bigWig`: all reads (`-split -bg`)
+- `{sample}.forward.bigWig` and `{sample}.reverse.bigWig`, for stranded
+  libraries only: `-split -du -strand +/- -bg`, with the `+`/`-` filters
+  swapped for reverse-stranded libraries
+
+| Key | Default | bedtools | Description |
+|-----|---------|----------|-------------|
+| `enabled` | `true` | | Write the tracks. CLI: `--skip-bigwig` |
+| `tracks` | see description | `-strand` | List of `combined`, `forward`, `reverse`. Unset: `combined`, plus `forward` and `reverse` for stranded libraries. CLI: `--bigwig-tracks` |
+| `split` | `true` | `-split` | Split reads at `N` CIGAR operations. CLI: `--bigwig-split[=BOOL]` |
+| `du` | `true` | `-du` | Use the opposite strand for read 2 of a pair with a mapped mate, for the strand tracks. CLI: `--bigwig-du[=BOOL]` |
+| `scale` | `1.0` | `-scale` | Multiply each depth by this factor. CLI: `--bigwig-scale` |
+| `bga` | `false` | `-bga` | Also write zero-coverage spans (as `0`, not as gaps). CLI: `--bigwig-bga[=BOOL]` |
+| `read_end` | unset | `-5` / `-3` | Count only the 5' (`5p`) or 3' (`3p`) base of each read. CLI: `--bigwig-read-end` |
+| `fragment_size` | unset | `-fs` | Extend each read to this length from its 5' end. CLI: `--bigwig-fragment-size` |
+
+No GTF annotation is used for the coverage, but `--gtf` is still required by
+`rustqc rna`. See [bigWig Coverage Tracks](../rna/bigwig/) for the exact
+bedtools command for each file, the read filters, and how to reproduce the
+nf-core/rnaseq files.
 
 ## preseq
 

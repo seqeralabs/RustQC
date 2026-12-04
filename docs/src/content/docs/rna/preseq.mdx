@@ -22,10 +22,9 @@ new molecules?
 
 RustQC reimplements the `preseq lc_extrap` command, matching the behavior of
 Preseq v3.2.0 (the version used by [nf-core/rnaseq](https://nf-co.re/rnaseq)).
-On Linux, the output is **byte-identical** to upstream Preseq. On macOS, minor
-differences may occur due to different `std::binomial_distribution` implementations
-between libstdc++ (Linux) and libc++ (macOS) - see [Compatibility](#compatibility-with-preseq)
-below. The analysis runs automatically as part of `rustqc rna` at zero additional
+On Linux, the output is **byte-identical** to upstream Preseq built with GCC. macOS
+uses the same algorithm, but Apple's math library can round differently from glibc in
+rare cases - see [Compatibility](#compatibility-with-preseq) below. The analysis runs automatically as part of `rustqc rna` at zero additional
 BAM reading cost -- fragment counting happens in the same single-pass BAM scan as
 all other analyses.
 
@@ -56,7 +55,22 @@ all files directly to the output directory instead.
 <FileTree>
 - preseq/
   - `sample.lc_extrap.txt` Library complexity extrapolation curve
+  - `sample.preseq_skipped.txt` Status when the estimator rejects the analysis
 </FileTree>
+
+When the estimator rejects an analysis (for example, too few distinct molecules
+or a failed Good-Toulmin check), RustQC keeps the warning and writes only
+`<sample>.preseq_skipped.txt`, with `STATUS` and `REASON` columns and one
+`skipped` row. It does not write a complexity curve or substitute numeric
+predictions. MultiQC 1.35 ignores this status file; header-only complexity
+tables can instead fail in that version's Preseq module.
+
+After a successful enabled rerun in the same output layout, only the current
+artifact remains for that sample: a skipped estimate removes the previous curve,
+and an estimated curve removes the previous skipped status. Files in another
+previously used output layout are not removed. File write or removal errors fail
+the command; old or partially updated files may remain after a failure.
+Disabling preseq creates no preseq outputs and leaves existing files untouched.
 
 ### Complexity curve
 
@@ -171,9 +185,9 @@ Sample output (first few rows):
 <summary>Large dataset (GM12878 REP1, ~186M reads, 10 GB BAM)</summary>
 
 On Linux, RustQC produces byte-identical output to Preseq v3.2.0 - every
-value in every column matches exactly. This is achieved by using the same C++
-standard library's `std::mt19937` and `std::binomial_distribution` via FFI,
-which gives identical random number sequences for the same seed.
+value in every column matches exactly. This is achieved by reproducing
+libstdc++'s `std::mt19937` and `std::binomial_distribution` in Rust, which gives
+identical random number sequences for the same seed.
 
 Observed differences between the two tools on AWS Linux are at most plus or minus 2
 in the floating-point representation (24 of 10,001 rows differ) — sub-ULP rounding
@@ -241,7 +255,7 @@ end)` tuple. Duplicate fragments (same interval) are counted for the
   fractions, with degree selection and bootstrap confidence intervals, all
   matching the Preseq v3.2.0 algorithm.
 
-### C++ FFI for exact bootstrap matching
+### Exact bootstrap matching
 
 The bootstrap confidence intervals require drawing random samples from a
 binomial distribution seeded by a Mersenne Twister (MT19937) RNG. Preseq uses
@@ -253,31 +267,26 @@ library, and different implementations use different algorithms:
 - **libc++ (Clang / macOS)**: Kemp's modal method - a single uniform draw
   followed by a walk outward from the distribution mode.
 
-These algorithms consume different numbers of RNG values per sample, so even
-with identical seeds and identical MT19937 state, a pure-Rust reimplementation
-using a different algorithm would produce diverging bootstrap samples.
+These algorithms consume different numbers of RNG values per sample, so the
+bootstrap samples only match when the same algorithm is used.
 
-To solve this, RustQC links directly against the host's C++ standard library
-via a small FFI shim (`cpp/rng_shim.cpp`) compiled at build time by the
-[`cc`](https://crates.io/crates/cc) crate. This means:
-
-- On Linux (libstdc++), RustQC uses the same Devroye algorithm as a
-  GCC-compiled Preseq binary.
-- On macOS (libc++), RustQC uses the same Kemp algorithm as a Clang-compiled
-  Preseq binary.
-
-The result is **byte-identical** bootstrap output when RustQC and Preseq are
-compiled with the same C++ standard library and use the same seed.
+RustQC contains a pure-Rust port of libstdc++'s `std::mt19937` and
+`std::binomial_distribution` (`src/rna/rng.rs`), following the GCC source
+operation for operation. It calls the platform math library for `log`, `exp`
+and `lgamma`, as the C++ code does. On Linux, RustQC therefore draws the same
+bootstrap samples as a GCC-built Preseq with the same seed. No C++ compiler is
+needed to build RustQC.
 
 ### Platform summary
 
-| Platform          | Match level                    | Notes                                                                       |
-| ----------------- | ------------------------------ | --------------------------------------------------------------------------- |
-| Linux (libstdc++) | **Byte-identical**             | Same Devroye algorithm, same glibc math functions                           |
-| macOS (libc++)    | Minor differences (~0.02-1.8%) | Kemp algorithm differs; Apple's `exp()` may differ from glibc by a few ULPs |
+| Platform | Match level        | Notes                                                                             |
+| -------- | ------------------ | --------------------------------------------------------------------------------- |
+| Linux    | **Byte-identical** | Same algorithm, same glibc math functions                                         |
+| macOS    | Same algorithm     | Apple's `log()`/`exp()`/`lgamma()` may round differently from glibc in rare cases |
 
-Linux arm64 and x86_64 produce identical results - glibc math functions (`exp`,
-`lgamma`, etc.) are consistent across architectures.
+In testing, Linux arm64, Linux x86_64 and macOS produced the same bootstrap draws
+for samples of up to 10^8 distinct molecules. Beyond that, the math libraries can
+occasionally round differently, which changes the bootstrap draws.
 
 ## References
 

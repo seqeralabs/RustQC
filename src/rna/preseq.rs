@@ -4,14 +4,14 @@
 //! sequencing depth using the Good-Toulmin rational function extrapolation
 //! method, matching the behavior of preseq v3.
 
+use crate::rna::bam;
 use anyhow::{bail, Context, Result};
 use log::debug;
-use rust_htslib::bam;
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::Path;
 
-use super::cpp_rng::CppMt19937;
+use super::rng::Mt19937;
 
 use crate::config::PreseqConfig;
 
@@ -154,7 +154,7 @@ impl PreseqAccum {
 
         let tid = record.tid();
         let start = record.pos();
-        let end = record.cigar().end_pos();
+        let end = record.cigar().end_pos() as i64;
 
         let info = MateInfo { tid, start, end };
 
@@ -805,10 +805,7 @@ fn power_series_coeffs_defects(
 /// # Returns
 /// A new histogram from the bootstrap sample, along with the total reads and
 /// number of distinct molecules in the resample.
-fn bootstrap_resample(
-    histogram: &[(u64, u64)],
-    rng: &mut CppMt19937,
-) -> (Vec<(u64, u64)>, u64, u64) {
+fn bootstrap_resample(histogram: &[(u64, u64)], rng: &mut Mt19937) -> (Vec<(u64, u64)>, u64, u64) {
     // Build parallel vectors of histogram indices and their counts (n_j values).
     let mut hist_indices: Vec<u64> = Vec::new();
     let mut hist_weights: Vec<u64> = Vec::new();
@@ -983,7 +980,7 @@ pub fn estimate_complexity(
     let boot_defects = config.defects;
     let n_targets = targets.len();
 
-    let mut rng = CppMt19937::new(config.seed as u32);
+    let mut rng = Mt19937::new(config.seed as u32);
     let mut bootstrap_curves: Vec<Vec<f64>> = vec![Vec::new(); n_targets];
     let mut successful_bootstraps = 0u32;
     let max_iter = 100 * n_bootstraps as u64;
@@ -1238,6 +1235,24 @@ fn quantile(sorted: &[f64], q: f64) -> f64 {
 // ============================================================================
 // Output
 // ============================================================================
+
+/// Write a skipped-status TSV when the estimator rejects an analysis, without predictions.
+pub fn write_skipped_output(output_path: &Path, reason: &str) -> Result<()> {
+    let mut f = std::fs::File::create(output_path).with_context(|| {
+        format!(
+            "Failed to create preseq skipped-status output: {}",
+            output_path.display()
+        )
+    })?;
+    let reason = reason.replace(['\t', '\r', '\n'], " ");
+    writeln!(f, "STATUS\tREASON\nskipped\t{reason}").with_context(|| {
+        format!(
+            "Failed to write preseq skipped-status output: {}",
+            output_path.display()
+        )
+    })?;
+    Ok(())
+}
 
 /// Write the preseq lc_extrap output in TSV format.
 ///
@@ -1690,10 +1705,10 @@ mod tests {
         let hist = vec![(1, 100), (2, 50), (3, 25)];
         let _total_reads = 225;
 
-        let mut rng1 = CppMt19937::new(42);
+        let mut rng1 = Mt19937::new(42);
         let (h1, t1, d1) = bootstrap_resample(&hist, &mut rng1);
 
-        let mut rng2 = CppMt19937::new(42);
+        let mut rng2 = Mt19937::new(42);
         let (h2, t2, d2) = bootstrap_resample(&hist, &mut rng2);
 
         assert_eq!(t1, t2, "Same seed should give same total");

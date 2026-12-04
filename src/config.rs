@@ -4,8 +4,10 @@
 //! like chromosome name mappings between alignment file and GTF references,
 //! per-tool output configuration, and tool enable/disable toggles.
 
+use crate::rna::bam::CramTags;
 use crate::Strandedness;
 use anyhow::{Context, Result};
+use clap::ValueEnum;
 use serde::Deserialize;
 use serde_yaml_ng::Value;
 use std::collections::HashMap;
@@ -165,6 +167,96 @@ pub struct RnaConfig {
     /// Qualimap RNA-Seq QC configuration.
     #[serde(default)]
     pub qualimap: QualimapConfig,
+
+    /// bigWig genome coverage track configuration.
+    #[serde(default)]
+    pub bigwig: BigwigConfig,
+
+    /// split_bam (RSeQC `split_bam.py`) BED region classification configuration.
+    #[serde(default)]
+    pub split_bam: SplitBamConfig,
+
+    /// CRAM input handling.
+    #[serde(default)]
+    pub cram: CramConfig,
+
+    /// Gene body coverage (RSeQC geneBody_coverage) configuration.
+    #[serde(default)]
+    pub gene_body_coverage: GeneBodyCoverageConfig,
+
+    /// Read GC distribution (RSeQC read_GC) configuration.
+    #[serde(default)]
+    pub read_gc: ReadGcConfig,
+}
+
+impl RnaConfig {
+    /// `NM`/`MD` to regenerate for the main counting pass over a CRAM file.
+    ///
+    /// Only samtools `stats` reads a tag here (`NM`, for its mismatch count).
+    pub fn cram_tags_for_counting(&self) -> CramTags {
+        match self.cram.decode_md {
+            CramDecodeMd::Never => CramTags::NONE,
+            CramDecodeMd::Always => CramTags::BOTH,
+            CramDecodeMd::Auto if self.samtools_stats.enabled => CramTags::NM,
+            CramDecodeMd::Auto => CramTags::NONE,
+        }
+    }
+
+    /// `NM`/`MD` to regenerate for the split_bam BAM-writing pass over a CRAM
+    /// file, which copies records (tags included) into the output BAMs.
+    pub fn cram_tags_for_split_bam(&self) -> CramTags {
+        match self.cram.decode_md {
+            CramDecodeMd::Never => CramTags::NONE,
+            CramDecodeMd::Always | CramDecodeMd::Auto => CramTags::BOTH,
+        }
+    }
+}
+
+// ============================================================================
+// CRAM configuration
+// ============================================================================
+
+/// Whether to regenerate `NM`/`MD` tags on CRAM input (htslib's `decode_md`).
+///
+/// CRAM does not normally store these tags. htslib rebuilds them from the
+/// reference while decoding, noodles does not, so RustQC does it itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CramDecodeMd {
+    /// Regenerate only the tags an enabled tool needs: `NM` for samtools
+    /// `stats`, `NM` and `MD` for the split_bam output BAMs.
+    #[default]
+    Auto,
+    /// Regenerate `NM` and `MD` on every CRAM record that lacks them.
+    Always,
+    /// Never regenerate them. samtools `stats` then reports 0 mismatches and
+    /// the split_bam BAMs carry no `NM`/`MD`.
+    Never,
+}
+
+impl std::fmt::Display for CramDecodeMd {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Auto => "auto",
+            Self::Always => "always",
+            Self::Never => "never",
+        })
+    }
+}
+
+/// CRAM input configuration.
+///
+/// Example:
+/// ```yaml
+/// cram:
+///   decode_md: auto   # auto | always | never
+/// ```
+#[derive(Debug, Deserialize, Default)]
+#[serde(default)]
+pub struct CramConfig {
+    /// Regenerate `NM`/`MD` tags on CRAM input. The CLI `--cram-decode-md`
+    /// flag takes precedence. **Default:** `auto`.
+    pub decode_md: CramDecodeMd,
 }
 
 // ============================================================================
@@ -245,6 +337,8 @@ impl Default for DupradarConfig {
 ///   biotype_counts_mqc: true
 ///   biotype_rrna_mqc: true
 ///   biotype_attribute: "gene_biotype"
+///   count_multi_mapping: false
+///   count_multi_overlapping: false
 /// ```
 #[derive(Debug, Deserialize)]
 #[serde(default)]
@@ -275,6 +369,24 @@ pub struct FeatureCountsConfig {
     /// Defaults to `"gene_biotype"` (Ensembl convention).
     /// Use `"gene_type"` for GENCODE GTF files.
     pub biotype_attribute: String,
+
+    /// Count multi-mapping reads, like `featureCounts -M`.
+    ///
+    /// By default reads with `NH` > 1 are reported as `Unassigned_MultiMapping`.
+    /// When enabled, every reported alignment of a multi-mapping read is
+    /// counted. Applies to gene- and biotype-level counts, not dupRadar.
+    /// The CLI `-M` flag enables it regardless of this setting.
+    /// **Default:** `false`.
+    pub count_multi_mapping: bool,
+
+    /// Assign reads to every overlapping feature, like `featureCounts -O`.
+    ///
+    /// By default a read overlapping several genes (or biotypes) is reported
+    /// as `Unassigned_Ambiguity`. When enabled it is Assigned and counted once
+    /// for every overlapping feature.
+    /// The CLI `-O` flag enables it regardless of this setting.
+    /// **Default:** `false`.
+    pub count_multi_overlapping: bool,
 }
 
 impl Default for FeatureCountsConfig {
@@ -287,6 +399,8 @@ impl Default for FeatureCountsConfig {
             biotype_counts_mqc: true,
             biotype_rrna_mqc: true,
             biotype_attribute: "gene_biotype".to_string(),
+            count_multi_mapping: false,
+            count_multi_overlapping: false,
         }
     }
 }
@@ -329,7 +443,8 @@ pub struct InferExperimentConfig {
     /// Whether to run infer_experiment analysis. Defaults to true.
     pub enabled: bool,
 
-    /// Maximum number of reads to sample for strandedness inference.
+    /// Maximum number of usable reads to sample for strandedness inference.
+    /// When unset, processes all reads.
     /// Can be overridden by `--infer-experiment-sample-size` CLI flag.
     pub sample_size: Option<u64>,
 }
@@ -575,6 +690,53 @@ impl Default for TinConfig {
     }
 }
 
+/// Configuration for split_bam (RSeQC `split_bam.py`) BED region classification.
+///
+/// Classifies every alignment as inside (`in`) or outside (`ex`) the regions of
+/// a BED12 file, or as `junk` (QC-failed / unmapped). Typically used with an
+/// rRNA BED file to quantify rRNA contamination. Only runs when a BED file is
+/// given, here or via `--split-bam-bed`.
+///
+/// Example:
+/// ```yaml
+/// split_bam:
+///   enabled: true
+///   bed: /refs/hg38_rRNA.bed
+///   write_bams: false
+/// ```
+#[derive(Debug, Deserialize)]
+#[serde(default)]
+pub struct SplitBamConfig {
+    /// Whether to run split_bam when a BED file is set. Defaults to true.
+    pub enabled: bool,
+    /// BED file of regions (BED12, plain or gzip-compressed).
+    ///
+    /// The CLI `--split-bam-bed` flag takes precedence over this setting.
+    pub bed: Option<String>,
+    /// Also write `<sample>.in.bam`, `<sample>.ex.bam` and `<sample>.junk.bam`.
+    ///
+    /// Requires one extra sequential read of each alignment file.
+    /// **Default:** `false`.
+    pub write_bams: bool,
+}
+
+impl Default for SplitBamConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            bed: None,
+            write_bams: false,
+        }
+    }
+}
+
+impl SplitBamConfig {
+    /// The BED path to use, or `None` when split_bam should not run.
+    pub fn active_bed(&self) -> Option<&str> {
+        self.bed.as_deref().filter(|_| self.enabled)
+    }
+}
+
 /// Configuration for Qualimap RNA-Seq QC.
 ///
 /// When enabled, produces Qualimap-compatible output files including
@@ -595,6 +757,155 @@ pub struct QualimapConfig {
 }
 
 impl Default for QualimapConfig {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
+}
+
+/// A bigWig coverage track. `forward`/`reverse` name the transcript strand, so
+/// for a reverse-stranded library `forward` counts reads on the `-` strand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BigwigTrack {
+    /// All reads (`{sample}.bigWig`).
+    Combined,
+    /// Forward-strand transcripts (`{sample}.forward.bigWig`).
+    Forward,
+    /// Reverse-strand transcripts (`{sample}.reverse.bigWig`).
+    Reverse,
+}
+
+impl std::fmt::Display for BigwigTrack {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Combined => "combined",
+            Self::Forward => "forward",
+            Self::Reverse => "reverse",
+        })
+    }
+}
+
+/// Count only one end of each read (bedtools genomecov `-5` / `-3`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Deserialize)]
+pub enum ReadEnd {
+    /// The 5' end (`-5`).
+    #[value(name = "5p")]
+    #[serde(rename = "5p")]
+    FivePrime,
+    /// The 3' end (`-3`).
+    #[value(name = "3p")]
+    #[serde(rename = "3p")]
+    ThreePrime,
+}
+
+/// Configuration for bigWig genome coverage tracks (`bedtools genomecov` +
+/// `bedClip` + `bedGraphToBigWig`).
+///
+/// The defaults reproduce nf-core/rnaseq: a combined `-split -bg` track, plus
+/// `-split -du -strand +/- -bg` forward/reverse tracks for stranded libraries.
+///
+/// Example:
+/// ```yaml
+/// bigwig:
+///   enabled: true
+///   tracks: [combined, forward, reverse]
+///   split: true
+///   du: true
+///   scale: 1.0
+///   bga: false
+///   read_end: 5p
+///   fragment_size: 200
+/// ```
+#[derive(Debug, Deserialize)]
+#[serde(default)]
+pub struct BigwigConfig {
+    /// Whether to generate bigWig coverage tracks. Defaults to true.
+    pub enabled: bool,
+    /// Tracks to write. Unset: `combined`, plus `forward` and `reverse` for
+    /// stranded libraries.
+    pub tracks: Option<Vec<BigwigTrack>>,
+    /// Split reads at `N` CIGAR operations (`-split`). Defaults to true.
+    pub split: bool,
+    /// Flip the strand of read 2 for strand filtering (`-du`). Defaults to true.
+    pub du: bool,
+    /// Multiply every depth by this factor (`-scale`). Defaults to 1.0.
+    pub scale: f32,
+    /// Also write zero-coverage spans (`-bga`). Defaults to false.
+    pub bga: bool,
+    /// Count only the 5' or 3' end of each read (`-5` / `-3`).
+    pub read_end: Option<ReadEnd>,
+    /// Extend each read to this fragment size (`-fs`).
+    pub fragment_size: Option<u32>,
+}
+
+impl Default for BigwigConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            tracks: None,
+            split: true,
+            du: true,
+            scale: 1.0,
+            bga: false,
+            read_end: None,
+            fragment_size: None,
+        }
+    }
+}
+
+impl BigwigConfig {
+    /// The tracks to write for a library of the given strandedness.
+    pub fn tracks_for(&self, stranded: Strandedness) -> Vec<BigwigTrack> {
+        match &self.tracks {
+            Some(tracks) => tracks.clone(),
+            None if stranded == Strandedness::Unstranded => vec![BigwigTrack::Combined],
+            None => vec![
+                BigwigTrack::Combined,
+                BigwigTrack::Forward,
+                BigwigTrack::Reverse,
+            ],
+        }
+    }
+}
+
+/// Configuration for gene body coverage profiling (RSeQC `geneBody_coverage.py`).
+///
+/// Profiles read coverage along the gene body from 5' to 3' in 100 percentile
+/// bins — the standard signal for RNA degradation and 3'-end bias.
+///
+/// Example:
+/// ```yaml
+/// gene_body_coverage:
+///   enabled: true
+/// ```
+#[derive(Debug, Deserialize)]
+#[serde(default)]
+pub struct GeneBodyCoverageConfig {
+    /// Whether to profile gene body coverage. Defaults to true.
+    pub enabled: bool,
+}
+
+impl Default for GeneBodyCoverageConfig {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
+}
+
+/// Configuration for the read GC distribution (RSeQC `read_GC.py`).
+///
+/// Example:
+/// ```yaml
+/// read_gc:
+///   enabled: true
+/// ```
+#[derive(Debug, Deserialize)]
+#[serde(default)]
+pub struct ReadGcConfig {
+    /// Whether to compute the read GC distribution. Defaults to true.
+    pub enabled: bool,
+}
+
+impl Default for ReadGcConfig {
     fn default() -> Self {
         Self { enabled: true }
     }
@@ -839,20 +1150,62 @@ pub fn load_merged_config(
 
     let config: Config =
         serde_yaml_ng::from_value(merged).context("Failed to deserialize merged configuration")?;
+    config.rna.validate().with_context(|| {
+        let files: Vec<String> = paths.iter().map(|(p, _)| p.display().to_string()).collect();
+        format!("Invalid configuration (from {})", files.join(", "))
+    })?;
     Ok((config, paths))
 }
 
 impl RnaConfig {
+    /// Check settings that deserialization alone cannot catch.
+    ///
+    /// Currently: `chromosome_mapping` must not map two GTF chromosomes to the
+    /// same alignment chromosome. Reads are looked up by their alignment
+    /// name, so such a mapping has no single answer.
+    pub fn validate(&self) -> Result<()> {
+        let mut by_aln: HashMap<&str, Vec<&str>> = HashMap::new();
+        for (gtf_name, aln_name) in &self.chromosome_mapping {
+            by_aln.entry(aln_name).or_default().push(gtf_name);
+        }
+        let mut clashes: Vec<String> = by_aln
+            .into_iter()
+            .filter(|(_, gtf_names)| gtf_names.len() > 1)
+            .map(|(aln_name, mut gtf_names)| {
+                gtf_names.sort_unstable();
+                format!("'{}' <- {}", aln_name, gtf_names.join(", "))
+            })
+            .collect();
+        if !clashes.is_empty() {
+            clashes.sort_unstable();
+            anyhow::bail!(
+                "chromosome_mapping maps several GTF chromosomes to the same alignment \
+                 chromosome: {}. Each alignment chromosome may appear only once as a value.",
+                clashes.join("; ")
+            );
+        }
+        Ok(())
+    }
+
     /// Build a reverse mapping: alignment chromosome name -> GTF chromosome name.
     ///
     /// The config file maps GTF -> alignment, but at lookup time we need
     /// alignment -> GTF (since the index is keyed by GTF names).
     /// Explicit chromosome_mapping entries take priority over the prefix.
+    ///
+    /// The mapping should have passed [`RnaConfig::validate`]. If it maps two
+    /// GTF names to one alignment name anyway, the GTF name that sorts first
+    /// wins, so the result never depends on hash order.
     pub fn alignment_to_gtf_mapping(&self) -> HashMap<String, String> {
-        self.chromosome_mapping
-            .iter()
-            .map(|(gtf_name, aln_name)| (aln_name.clone(), gtf_name.clone()))
-            .collect()
+        let mut pairs: Vec<(&String, &String)> = self.chromosome_mapping.iter().collect();
+        pairs.sort_unstable();
+        let mut reverse = HashMap::with_capacity(pairs.len());
+        for (gtf_name, aln_name) in pairs {
+            reverse
+                .entry(aln_name.clone())
+                .or_insert_with(|| gtf_name.clone());
+        }
+        reverse
     }
 
     /// Returns the chromosome prefix if configured.
@@ -900,6 +1253,7 @@ impl RnaConfig {
             || self.junction_saturation.enabled
             || self.inner_distance.enabled
             || self.tin.enabled
+            || self.split_bam.active_bed().is_some()
     }
 
     /// Returns true if any samtools-compatible output is enabled.
@@ -913,6 +1267,70 @@ mod tests {
     use super::*;
 
     // --- Tests for the top-level Config (rna: wrapper) ---
+
+    #[test]
+    fn test_split_bam_config() {
+        let default = RnaConfig::default();
+        assert!(default.split_bam.enabled);
+        assert!(!default.split_bam.write_bams);
+        assert_eq!(default.split_bam.active_bed(), None);
+
+        let yaml = "rna:\n  split_bam:\n    bed: rrna.bed\n    write_bams: true\n";
+        let config: Config = serde_yaml_ng::from_str(yaml).unwrap();
+        assert_eq!(config.rna.split_bam.active_bed(), Some("rrna.bed"));
+        assert!(config.rna.split_bam.write_bams);
+        assert!(config.rna.any_rseqc_output());
+
+        let yaml = "rna:\n  split_bam:\n    enabled: false\n    bed: rrna.bed\n";
+        let config: Config = serde_yaml_ng::from_str(yaml).unwrap();
+        assert_eq!(config.rna.split_bam.active_bed(), None);
+    }
+
+    #[test]
+    fn test_chromosome_mapping_rejects_shared_alignment_name() {
+        let yaml = r#"
+chromosome_mapping:
+  chrM: "MT"
+  chrMT: "MT"
+  chr1: "1"
+"#;
+        let config: RnaConfig = serde_yaml_ng::from_str(yaml).unwrap();
+        let err = config.validate().unwrap_err().to_string();
+        assert!(err.contains("'MT' <- chrM, chrMT"), "{err}");
+
+        // The reverse mapping is still deterministic: the GTF name that sorts first wins.
+        let reverse = config.alignment_to_gtf_mapping();
+        assert_eq!(reverse.get("MT").map(String::as_str), Some("chrM"));
+        assert_eq!(reverse.get("1").map(String::as_str), Some("chr1"));
+    }
+
+    #[test]
+    fn test_chromosome_mapping_one_to_one_is_valid() {
+        let yaml = r#"
+chromosome_mapping:
+  chrM: "MT"
+  chr1: "1"
+"#;
+        let config: RnaConfig = serde_yaml_ng::from_str(yaml).unwrap();
+        config.validate().unwrap();
+        assert_eq!(config.alignment_to_gtf_mapping().len(), 2);
+    }
+
+    #[test]
+    fn test_load_merged_config_rejects_shared_alignment_name() {
+        let dir = std::env::temp_dir().join(format!("rustqc_cfg_dup_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.yaml");
+        std::fs::write(
+            &path,
+            "rna:\n  chromosome_mapping:\n    chrM: MT\n    chrMT: MT\n",
+        )
+        .unwrap();
+        let err = load_merged_config(Some(path.to_str().unwrap())).unwrap_err();
+        let msg = format!("{err:#}");
+        std::fs::remove_dir_all(&dir).ok();
+        assert!(msg.contains("'MT' <- chrM, chrMT"), "{msg}");
+    }
 
     #[test]
     fn test_top_level_rna_wrapper() {
@@ -1293,5 +1711,78 @@ preseq:
         if let Some(val) = saved {
             std::env::set_var("RUSTQC_CONFIG", val);
         }
+    }
+
+    fn rna(yaml: &str) -> RnaConfig {
+        serde_yaml_ng::from_str(yaml).unwrap()
+    }
+
+    #[test]
+    fn test_bigwig_config() {
+        let cfg: RnaConfig = serde_yaml_ng::from_str("bigwig: {}").unwrap();
+        assert!(cfg.bigwig.enabled);
+        assert!(cfg.bigwig.split && cfg.bigwig.du && !cfg.bigwig.bga);
+        assert_eq!(
+            cfg.bigwig.tracks_for(Strandedness::Unstranded),
+            vec![BigwigTrack::Combined]
+        );
+        assert_eq!(cfg.bigwig.tracks_for(Strandedness::Reverse).len(), 3);
+
+        let yaml = "bigwig:\n  tracks: [forward]\n  split: false\n  du: false\n  scale: 0.5\n  bga: true\n  read_end: 3p\n  fragment_size: 150\n";
+        let cfg: RnaConfig = serde_yaml_ng::from_str(yaml).unwrap();
+        let bw = &cfg.bigwig;
+        assert_eq!(
+            bw.tracks_for(Strandedness::Unstranded),
+            vec![BigwigTrack::Forward]
+        );
+        assert!(!bw.split && !bw.du && bw.bga);
+        assert_eq!(bw.scale, 0.5);
+        assert_eq!(bw.read_end, Some(ReadEnd::ThreePrime));
+        assert_eq!(bw.fragment_size, Some(150));
+    }
+
+    #[test]
+    fn test_cram_decode_md_default_is_auto() {
+        assert_eq!(RnaConfig::default().cram.decode_md, CramDecodeMd::Auto);
+        assert_eq!(rna("{}").cram.decode_md, CramDecodeMd::Auto);
+    }
+
+    #[test]
+    fn test_cram_decode_md_parses() {
+        for (v, want) in [
+            ("auto", CramDecodeMd::Auto),
+            ("always", CramDecodeMd::Always),
+            ("never", CramDecodeMd::Never),
+        ] {
+            assert_eq!(
+                rna(&format!("cram:\n  decode_md: {v}")).cram.decode_md,
+                want
+            );
+        }
+        assert!(serde_yaml_ng::from_str::<RnaConfig>("cram:\n  decode_md: sometimes").is_err());
+    }
+
+    #[test]
+    fn test_cram_tags_auto_follows_enabled_tools() {
+        let mut c = RnaConfig::default();
+        assert!(c.samtools_stats.enabled);
+        assert_eq!(c.cram_tags_for_counting(), CramTags::NM);
+        assert_eq!(c.cram_tags_for_split_bam(), CramTags::BOTH);
+        c.samtools_stats.enabled = false;
+        assert_eq!(c.cram_tags_for_counting(), CramTags::NONE);
+        // split_bam's writing pass is only run when needed, so it always asks
+        assert_eq!(c.cram_tags_for_split_bam(), CramTags::BOTH);
+    }
+
+    #[test]
+    fn test_cram_tags_always_and_never_ignore_tools() {
+        let mut c = RnaConfig::default();
+        c.samtools_stats.enabled = false;
+        c.cram.decode_md = CramDecodeMd::Always;
+        assert_eq!(c.cram_tags_for_counting(), CramTags::BOTH);
+        c.samtools_stats.enabled = true;
+        c.cram.decode_md = CramDecodeMd::Never;
+        assert_eq!(c.cram_tags_for_counting(), CramTags::NONE);
+        assert_eq!(c.cram_tags_for_split_bam(), CramTags::NONE);
     }
 }

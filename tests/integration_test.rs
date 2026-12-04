@@ -9,29 +9,16 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use rust_htslib::bam;
-use rust_htslib::bam::header::HeaderRecord;
+use rustqc::rna::bam;
+use rustqc::rna::bam::header::{HeaderRecord, HeaderView};
 
 /// Helper: get the path to the rustqc binary.
 ///
-/// Uses the `CARGO_BIN_EXE_rustqc` env var when available (set by cargo test),
-/// otherwise falls back to building and using `target/debug/rustqc`.
+/// Cargo sets `CARGO_BIN_EXE_rustqc` at compile time for integration tests, so
+/// the path is always available. (At run time the variable is only set by newer
+/// Cargo versions, which made these tests fail on the MSRV toolchain.)
 fn rustqc_binary() -> String {
-    // cargo test sets this for integration tests automatically
-    if let Ok(path) = std::env::var("CARGO_BIN_EXE_rustqc") {
-        return path;
-    }
-
-    // Fallback: build and use debug binary
-    let status = Command::new("cargo")
-        .args(["build"])
-        .status()
-        .expect("Failed to run cargo build");
-    assert!(status.success(), "cargo build failed");
-
-    let path = Path::new("target/debug/rustqc");
-    assert!(path.exists(), "Binary not found at {:?}", path);
-    path.to_str().unwrap().to_string()
+    env!("CARGO_BIN_EXE_rustqc").to_string()
 }
 
 /// Helper: run rustqc rna on test data and return the output directory
@@ -129,11 +116,11 @@ fn write_bam_fixture(path: &Path, chroms: &[(&str, u64)], sam_lines: &[&str]) {
         header.push_record(
             HeaderRecord::new(b"SQ")
                 .push_tag(b"SN", *chrom)
-                .push_tag(b"LN", *len as i64),
+                .push_tag(b"LN", len.to_string()),
         );
     }
 
-    let header_view = bam::HeaderView::from_header(&header);
+    let header_view = HeaderView::from_header(&header);
     let mut writer = bam::Writer::from_path(path, &header, bam::Format::Bam).unwrap();
     for line in sam_lines {
         let record = bam::Record::from_sam(&header_view, line.as_bytes()).unwrap();
@@ -534,30 +521,25 @@ fn test_mqc_intercept_format() {
     let output = run_rustqc(outdir);
     assert!(output.status.success());
 
-    // Check MultiQC intercept file format
+    // Same layout as the nf-core dupradar module's file: a YAML header in `#`
+    // lines, then space-separated "Sample dupRadar_intercept" and value lines.
     let content =
         fs::read_to_string(format!("{}/dupradar/test_dup_intercept_mqc.txt", outdir)).unwrap();
-    // Skip YAML comment lines (starting with #)
+    assert!(content.starts_with("#id: DupInt\n#plot_type: 'generalstats'\n"));
     let data_lines: Vec<&str> = content.lines().filter(|l| !l.starts_with('#')).collect();
-    assert!(data_lines.len() >= 2, "MultiQC intercept file too short");
-
-    // First data line should be a header with "Sample" and "dupRadar_intercept"
-    assert!(
-        data_lines[0].contains("Sample"),
-        "Missing 'Sample' in MQC header"
-    );
-    assert!(
-        data_lines[0].contains("dupRadar_intercept"),
-        "Missing 'dupRadar_intercept' in MQC header"
-    );
-
-    // Second data line should have sample name and numeric value
-    let parts: Vec<&str> = data_lines[1].split('\t').collect();
+    assert_eq!(data_lines.len(), 2, "MultiQC intercept file: {content}");
+    assert_eq!(data_lines[0], "Sample dupRadar_intercept");
+    let parts: Vec<&str> = data_lines[1].split(' ').collect();
     assert_eq!(parts.len(), 2, "MQC data line should have 2 columns");
-    let _intercept: f64 = parts[1]
-        .trim()
-        .parse()
-        .expect("MQC intercept should be numeric");
+    assert_eq!(parts[0], "test");
+    let intercept: f64 = parts[1].parse().expect("MQC intercept should be numeric");
+
+    // The same intercept as in the R fixture.
+    let (r_intercept, _) = parse_intercept_slope("tests/expected/intercept_slope.txt");
+    assert!(
+        approx_eq(r_intercept, intercept, 1e-6),
+        "MQC intercept {intercept} vs R {r_intercept}"
+    );
 
     // Cleanup
     let _ = fs::remove_dir_all(outdir);
@@ -572,34 +554,41 @@ fn test_mqc_curve_format() {
     let output = run_rustqc(outdir);
     assert!(output.status.success());
 
-    // Check MultiQC curve file format
+    // Same layout as the nf-core dupradar module's file: a YAML header in `#`
+    // lines, then "RPK duplication-percent" rows (space-separated, no header).
     let content = fs::read_to_string(format!(
         "{}/dupradar/test_duprateExpDensCurve_mqc.txt",
         outdir
     ))
     .unwrap();
-    // Skip YAML comment lines (starting with #)
+    assert!(content.starts_with("#id: dupradar\n#plot_type: 'linegraph'\n"));
     let data_lines: Vec<&str> = content.lines().filter(|l| !l.starts_with('#')).collect();
-    // Header + at least some data points (101 evenly spaced + header = 102)
-    assert!(
-        data_lines.len() >= 3,
-        "MultiQC curve file too short: {} lines",
-        data_lines.len()
-    );
-
-    // Should have a header line with 2 columns
-    let header_parts: Vec<&str> = data_lines[0].split('\t').collect();
-    assert_eq!(header_parts.len(), 2, "Curve header should have 2 columns");
-
-    // Data lines should have numeric values
-    for line in &data_lines[1..] {
-        if line.trim().is_empty() {
-            continue;
-        }
-        let parts: Vec<&str> = line.split('\t').collect();
-        assert_eq!(parts.len(), 2, "Curve data should have 2 columns");
-        let _x: f64 = parts[0].parse().expect("X should be numeric");
-        let _y: f64 = parts[1].parse().expect("Y should be numeric");
+    // One row per 10 expressed genes (RPK > 0), starting with the least expressed.
+    let matrix = fs::read_to_string(format!("{}/dupradar/test_dupMatrix.txt", outdir)).unwrap();
+    let rpk_col = matrix
+        .lines()
+        .next()
+        .unwrap()
+        .split('\t')
+        .position(|h| h == "RPK")
+        .unwrap();
+    let expressed = matrix
+        .lines()
+        .skip(1)
+        .filter(|l| l.split('\t').nth(rpk_col).unwrap() != "0")
+        .count();
+    assert!(expressed > 0);
+    assert_eq!(data_lines.len(), expressed.div_ceil(10), "{content}");
+    let mut prev_x = 0.0;
+    for line in &data_lines {
+        let parts: Vec<&str> = line.split(' ').collect();
+        assert_eq!(parts.len(), 2, "Curve data should have 2 columns: {line}");
+        let x: f64 = parts[0].parse().expect("X should be numeric");
+        let y: f64 = parts[1].parse().expect("Y should be numeric");
+        // Rows are genes sorted by expression; y is a percentage.
+        assert!(x > 0.0 && x >= prev_x, "{line}");
+        assert!((0.0..=100.0).contains(&y), "{line}");
+        prev_x = x;
     }
 
     // Cleanup
@@ -1025,4 +1014,1241 @@ fn test_dup_check_parallel_uses_global_duplicate_state() {
     );
 
     let _ = fs::remove_dir_all(root);
+}
+
+// ===================================================================
+// split_bam — parity with RSeQC 5.0.4 split_bam.py
+// ===================================================================
+//
+// tests/expected/split_bam/ holds the real split_bam.py output for the
+// tests/data/split_bam_test.{bam,bed} fixture; regenerate both with
+// tests/create_split_bam_test_data.sh.
+
+const SPLIT_BAM_FIXTURE: &str = "tests/data/split_bam_test.bam";
+const SPLIT_BAM_BED: &str = "tests/data/split_bam_test.bed";
+const SPLIT_BAM_EXPECTED: &str = "tests/expected/split_bam";
+
+/// Run rustqc on the split_bam fixture with the given extra arguments.
+fn run_split_bam(outdir: &Path, extra: &[&str]) -> std::process::Output {
+    let mut args = vec![
+        "rna",
+        SPLIT_BAM_FIXTURE,
+        "--gtf",
+        "tests/data/test.gtf",
+        "--skip-dup-check",
+        "--outdir",
+        outdir.to_str().unwrap(),
+    ];
+    args.extend_from_slice(extra);
+    Command::new(rustqc_binary())
+        .args(&args)
+        .output()
+        .expect("Failed to execute rustqc")
+}
+
+/// Read a BAM's header text and all records.
+fn read_bam(path: &Path) -> (noodles::sam::Header, Vec<bam::Record>) {
+    use rustqc::rna::bam::Read;
+    let mut reader = bam::Reader::from_path(path)
+        .unwrap_or_else(|e| panic!("cannot open {}: {e}", path.display()));
+    let header = reader.header().noodles_header().clone();
+    let mut records = Vec::new();
+    let mut record = bam::Record::new();
+    while let Some(result) = reader.read(&mut record) {
+        result.unwrap();
+        records.push(record.clone());
+    }
+    (header, records)
+}
+
+/// Assert the split_bam summary is byte-identical to RSeQC's stdout.
+fn assert_split_bam_stats_match(split_dir: &Path) {
+    let got = fs::read_to_string(split_dir.join("split_bam_test.split_bam.txt"))
+        .expect("split_bam summary not written");
+    let expected =
+        fs::read_to_string(Path::new(SPLIT_BAM_EXPECTED).join("split_bam_test.split_bam.txt"))
+            .unwrap();
+    assert_eq!(got, expected, "split_bam summary differs from RSeQC");
+}
+
+/// Counts and the three BAMs must equal RSeQC's, record for record and in
+/// order, on both the sequential (-t 1) and parallel indexed (-t 2) paths.
+#[test]
+fn test_split_bam_matches_rseqc() {
+    for threads in ["1", "2"] {
+        let root = unique_test_dir(&format!("split-bam-t{threads}"));
+        let output = run_split_bam(
+            &root,
+            &[
+                "--split-bam-bed",
+                SPLIT_BAM_BED,
+                "--split-bam-write-bams",
+                "--threads",
+                threads,
+            ],
+        );
+        assert!(
+            output.status.success(),
+            "rustqc failed (-t {threads}):\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let split_dir = root.join("rseqc").join("split_bam");
+        assert_split_bam_stats_match(&split_dir);
+
+        for class in ["in", "ex", "junk"] {
+            let name = format!("split_bam_test.{class}.bam");
+            let (got_header, got) = read_bam(&split_dir.join(&name));
+            let (exp_header, expected) = read_bam(&Path::new(SPLIT_BAM_EXPECTED).join(&name));
+            assert_eq!(
+                got_header, exp_header,
+                "{name} header differs (-t {threads})"
+            );
+            assert_eq!(
+                got.len(),
+                expected.len(),
+                "{name} record count differs (-t {threads})"
+            );
+            for (i, (g, e)) in got.iter().zip(expected.iter()).enumerate() {
+                assert!(
+                    g == e,
+                    "{name} record {i} differs (-t {threads}): got {}, expected {}",
+                    String::from_utf8_lossy(g.qname()),
+                    String::from_utf8_lossy(e.qname())
+                );
+            }
+        }
+        let _ = fs::remove_dir_all(root);
+    }
+}
+
+/// Config-file activation, no BAMs by default, and BED names matched against
+/// alignment names even when a GTF chromosome mapping renames a contig
+/// (chr2 → gtf_chr2 for GTF lookups; the BED's chr2 blocks must still apply).
+#[test]
+fn test_split_bam_config_and_counts_only() {
+    let root = unique_test_dir("split-bam-config");
+    let config_path = root.join("rustqc.yml");
+    fs::write(
+        &config_path,
+        format!(
+            "rna:\n  chromosome_mapping:\n    gtf_chr2: chr2\n  split_bam:\n    bed: {}\n",
+            fs::canonicalize(SPLIT_BAM_BED).unwrap().display()
+        ),
+    )
+    .unwrap();
+    let outdir = root.join("out");
+    let output = run_split_bam(&outdir, &["-c", config_path.to_str().unwrap()]);
+    assert!(
+        output.status.success(),
+        "rustqc failed:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let split_dir = outdir.join("rseqc").join("split_bam");
+    assert_split_bam_stats_match(&split_dir);
+    for class in ["in", "ex", "junk"] {
+        assert!(
+            !split_dir
+                .join(format!("split_bam_test.{class}.bam"))
+                .exists(),
+            "{class}.bam must not be written unless requested"
+        );
+    }
+    let _ = fs::remove_dir_all(root);
+}
+
+/// split_bam stays off when no BED file is configured.
+#[test]
+fn test_split_bam_off_without_bed() {
+    let root = unique_test_dir("split-bam-off");
+    let output = run_split_bam(&root, &[]);
+    assert!(
+        output.status.success(),
+        "rustqc failed:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        !root.join("rseqc").join("split_bam").exists(),
+        "split_bam output written without a BED file"
+    );
+    let _ = fs::remove_dir_all(root);
+}
+
+// ===================================================================
+// samtools flagstat / stats parity for QC-failed and dual-flagged records
+//
+// Cases adapted from seqeralabs/RustQC#175 (Nico DeVeaux) and #131
+// (Benjamin Demaille). Expected text is samtools 1.22.1 output.
+// ===================================================================
+
+/// The two plain mapped reads every flagstat case sits between, so that some
+/// read lands in a gene and `rustqc rna` produces its outputs.
+const FLAGSTAT_BACKGROUND: [&str; 2] = [
+    "r0\t0\tchr1\t1001\t60\t50M\t*\t0\t0\tACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTAC\t??????????????????????????????????????????????????",
+    "r1\t0\tchr1\t1201\t60\t50M\t*\t0\t0\tACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTAC\t??????????????????????????????????????????????????",
+];
+
+/// Run `rustqc rna` on the background reads plus one record with `flag` (and
+/// mate field `rnext`) and return its flagstat and stats outputs.
+fn samtools_for_one_record(label: &str, flag: u16, rnext: &str) -> (String, String) {
+    let root = unique_test_dir(label);
+    let bam_path = root.join("s.bam");
+    let gtf_path = root.join("a.gtf");
+    let outdir = root.join("out");
+    fs::create_dir_all(&outdir).unwrap();
+    fs::write(
+        &gtf_path,
+        "chr1\tt\tgene\t900\t3000\t.\t+\t.\tgene_id \"g1\"; gene_name \"g1\";\n\
+         chr1\tt\texon\t900\t3000\t.\t+\t.\tgene_id \"g1\"; transcript_id \"t1\"; exon_number \"1\";\n",
+    )
+    .unwrap();
+    let pnext = if rnext == "*" { 0 } else { 1001 };
+    let case = format!(
+        "r2\t{flag}\tchr1\t1001\t60\t50M\t{rnext}\t{pnext}\t0\tACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTAC\t??????????????????????????????????????????????????"
+    );
+    write_bam_fixture(
+        &bam_path,
+        &[("chr1", 100_000), ("chr2", 100_000)],
+        &[FLAGSTAT_BACKGROUND[0], &case, FLAGSTAT_BACKGROUND[1]],
+    );
+
+    let output = run_rustqc_custom(&outdir, &bam_path, &gtf_path, 1, true, &[]);
+    assert!(
+        output.status.success(),
+        "rustqc failed on flag {flag:#06x}:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let flagstat = fs::read_to_string(outdir.join("samtools/s.flagstat")).unwrap();
+    let stats = fs::read_to_string(outdir.join("samtools/s.stats")).unwrap();
+    let _ = fs::remove_dir_all(root);
+    (flagstat, stats)
+}
+
+fn flagstat_for_one_record(label: &str, flag: u16, rnext: &str) -> String {
+    samtools_for_one_record(label, flag, rnext).0
+}
+
+/// A QC-failed read (0x200) belongs in samtools' second column.
+#[test]
+fn test_flagstat_qc_failed_column() {
+    let expected = "\
+2 + 1 in total (QC-passed reads + QC-failed reads)
+2 + 1 primary
+0 + 0 secondary
+0 + 0 supplementary
+0 + 0 duplicates
+0 + 0 primary duplicates
+2 + 1 mapped (100.00% : 100.00%)
+2 + 1 primary mapped (100.00% : 100.00%)
+0 + 0 paired in sequencing
+0 + 0 read1
+0 + 0 read2
+0 + 0 properly paired (N/A : N/A)
+0 + 0 with itself and mate mapped
+0 + 0 singletons (N/A : N/A)
+0 + 0 with mate mapped to a different chr
+0 + 0 with mate mapped to a different chr (mapQ>=5)
+";
+    assert_eq!(flagstat_for_one_record("fs-qcfail", 0x200, "*"), expected);
+}
+
+/// "properly paired" needs the read itself mapped (samtools bam_stat.c),
+/// so PAIRED|PROPER_PAIR|UNMAP|MUNMAP|READ1 (0x4f) does not count.
+#[test]
+fn test_flagstat_properly_paired_requires_mapped_read() {
+    let expected = "\
+3 + 0 in total (QC-passed reads + QC-failed reads)
+3 + 0 primary
+0 + 0 secondary
+0 + 0 supplementary
+0 + 0 duplicates
+0 + 0 primary duplicates
+2 + 0 mapped (66.67% : N/A)
+2 + 0 primary mapped (66.67% : N/A)
+1 + 0 paired in sequencing
+1 + 0 read1
+0 + 0 read2
+0 + 0 properly paired (0.00% : N/A)
+0 + 0 with itself and mate mapped
+0 + 0 singletons (0.00% : N/A)
+0 + 0 with mate mapped to a different chr
+0 + 0 with mate mapped to a different chr (mapQ>=5)
+";
+    assert_eq!(
+        flagstat_for_one_record("fs-proper-unmapped", 0x4f, "="),
+        expected
+    );
+}
+
+/// A QC-failed duplicate (0x600) is a duplicate in the QC-failed column, so
+/// "primary duplicates" never exceeds "duplicates".
+#[test]
+fn test_flagstat_qc_failed_duplicate_counts_as_duplicate() {
+    let expected = "\
+2 + 1 in total (QC-passed reads + QC-failed reads)
+2 + 1 primary
+0 + 0 secondary
+0 + 0 supplementary
+0 + 1 duplicates
+0 + 1 primary duplicates
+2 + 1 mapped (100.00% : 100.00%)
+2 + 1 primary mapped (100.00% : 100.00%)
+0 + 0 paired in sequencing
+0 + 0 read1
+0 + 0 read2
+0 + 0 properly paired (N/A : N/A)
+0 + 0 with itself and mate mapped
+0 + 0 singletons (N/A : N/A)
+0 + 0 with mate mapped to a different chr
+0 + 0 with mate mapped to a different chr (mapQ>=5)
+";
+    assert_eq!(
+        flagstat_for_one_record("fs-qcfail-dup", 0x600, "*"),
+        expected
+    );
+}
+
+/// SECONDARY takes priority over SUPPLEMENTARY, in flagstat and in the
+/// `stats` summary numbers alike (samtools 1.22.1 `flagstat_loop` and
+/// `stats.c`): a record with both flags is secondary only.
+#[test]
+fn test_secondary_supplementary_overlap_counts_secondary_only() {
+    let (flagstat, stats) = samtools_for_one_record("fs-sec-supp", 0x900, "*");
+    let expected = "\
+3 + 0 in total (QC-passed reads + QC-failed reads)
+2 + 0 primary
+1 + 0 secondary
+0 + 0 supplementary
+0 + 0 duplicates
+0 + 0 primary duplicates
+3 + 0 mapped (100.00% : N/A)
+2 + 0 primary mapped (100.00% : N/A)
+0 + 0 paired in sequencing
+0 + 0 read1
+0 + 0 read2
+0 + 0 properly paired (N/A : N/A)
+0 + 0 with itself and mate mapped
+0 + 0 singletons (N/A : N/A)
+0 + 0 with mate mapped to a different chr
+0 + 0 with mate mapped to a different chr (mapQ>=5)
+";
+    assert_eq!(flagstat, expected);
+    assert!(
+        stats.contains("SN\tnon-primary alignments:\t1\n"),
+        "{stats}"
+    );
+    assert!(
+        stats.contains("SN\tsupplementary alignments:\t0\n"),
+        "{stats}"
+    );
+}
+
+/// A supplementary-only record is not a "non-primary alignment" in `stats`.
+#[test]
+fn test_stats_supplementary_is_not_non_primary() {
+    let (_, stats) = samtools_for_one_record("stats-supp-only", 0x800, "*");
+    assert!(
+        stats.contains("SN\tnon-primary alignments:\t0\n"),
+        "{stats}"
+    );
+    assert!(
+        stats.contains("SN\tsupplementary alignments:\t1\n"),
+        "{stats}"
+    );
+}
+
+/// A dual-flagged QC-failed duplicate is secondary in the failed column,
+/// stays a duplicate, and contributes to neither supplementary nor primary.
+#[test]
+fn test_flagstat_secondary_supplementary_qcfail_duplicate() {
+    let (flagstat, stats) = samtools_for_one_record("fs-sec-supp-qcfail-dup", 0xf00, "*");
+    let expected = "\
+2 + 1 in total (QC-passed reads + QC-failed reads)
+2 + 0 primary
+0 + 1 secondary
+0 + 0 supplementary
+0 + 1 duplicates
+0 + 0 primary duplicates
+2 + 1 mapped (100.00% : 100.00%)
+2 + 0 primary mapped (100.00% : N/A)
+0 + 0 paired in sequencing
+0 + 0 read1
+0 + 0 read2
+0 + 0 properly paired (N/A : N/A)
+0 + 0 with itself and mate mapped
+0 + 0 singletons (N/A : N/A)
+0 + 0 with mate mapped to a different chr
+0 + 0 with mate mapped to a different chr (mapQ>=5)
+";
+    assert_eq!(flagstat, expected);
+    assert!(
+        stats.contains("SN\tnon-primary alignments:\t1\n"),
+        "{stats}"
+    );
+    assert!(
+        stats.contains("SN\tsupplementary alignments:\t0\n"),
+        "{stats}"
+    );
+}
+
+/// SAM lines for every 12-bit flag in three placements: mate on the same
+/// contig, mate on the other contig (MAPQ 60), and mate on the other contig
+/// with MAPQ 3. `tests/expected/samtools/all_flags.*` is samtools 1.22.1's
+/// output for exactly these records (see the README there).
+fn all_flags_sam_lines() -> Vec<String> {
+    let mut chr1 = Vec::new();
+    let mut chr2 = Vec::new();
+    for flag in 0..4096u16 {
+        chr1.push(format!(
+            "f{flag}a\t{flag}\tchr1\t10\t60\t4M\t=\t10\t0\tACGT\tIIII"
+        ));
+        chr1.push(format!(
+            "f{flag}b\t{flag}\tchr1\t10\t60\t4M\tchr2\t10\t0\tACGT\tIIII"
+        ));
+        chr2.push(format!(
+            "f{flag}c\t{flag}\tchr2\t10\t3\t4M\tchr1\t10\t0\tACGT\tIIII"
+        ));
+    }
+    chr1.extend(chr2);
+    chr1
+}
+
+/// Every flag, against the unmodified samtools 1.22.1 golden output, on both
+/// the serial and per-contig parallel paths: all of `flagstat` and the `SN`
+/// section of `stats`.
+#[test]
+fn test_samtools_flagstat_and_stats_match_on_every_flag() {
+    let expected_flagstat =
+        fs::read_to_string("tests/expected/samtools/all_flags.flagstat").unwrap();
+    let expected_sn = fs::read_to_string("tests/expected/samtools/all_flags.stats.sn").unwrap();
+
+    let lines = all_flags_sam_lines();
+    let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+    for threads in [1, 2] {
+        let root = unique_test_dir(&format!("fs-all-flags-t{threads}"));
+        let bam_path = root.join("all_flags.bam");
+        let gtf_path = root.join("all_flags.gtf");
+        let outdir = root.join("out");
+        fs::create_dir_all(&outdir).unwrap();
+        write_test_gtf(&gtf_path, &["chr1", "chr2"]);
+        write_bam_fixture(&bam_path, &[("chr1", 1000), ("chr2", 1000)], &lines);
+
+        let output = run_rustqc_custom(&outdir, &bam_path, &gtf_path, threads, true, &[]);
+        assert!(
+            output.status.success(),
+            "rustqc failed with --threads {threads}:\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let flagstat = fs::read_to_string(outdir.join("samtools/all_flags.flagstat")).unwrap();
+        assert_eq!(
+            flagstat, expected_flagstat,
+            "flagstat with --threads {threads}"
+        );
+        let stats = fs::read_to_string(outdir.join("samtools/all_flags.stats")).unwrap();
+        let sn: String = stats
+            .lines()
+            .filter(|l| l.starts_with("SN\t"))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        assert_eq!(sn, expected_sn, "stats SN section with --threads {threads}");
+        let _ = fs::remove_dir_all(root);
+    }
+}
+
+// ===================================================================
+// Unmapped sweep on the parallel path
+// ===================================================================
+
+/// A placed unmapped mate (0x4 with a reference) in the last reference's final
+/// 16 kb, plus two unplaced reads. The parallel path's unmapped sweep must not
+/// count the placed mate a second time. Expected text is `samtools flagstat`
+/// 1.22.1 output for this input.
+#[test]
+fn test_parallel_unmapped_sweep_counts_placed_unmapped_mate_once() {
+    let expected = "\
+6 + 0 in total (QC-passed reads + QC-failed reads)
+6 + 0 primary
+0 + 0 secondary
+0 + 0 supplementary
+0 + 0 duplicates
+0 + 0 primary duplicates
+3 + 0 mapped (50.00% : N/A)
+3 + 0 primary mapped (50.00% : N/A)
+2 + 0 paired in sequencing
+1 + 0 read1
+1 + 0 read2
+0 + 0 properly paired (0.00% : N/A)
+0 + 0 with itself and mate mapped
+1 + 0 singletons (50.00% : N/A)
+0 + 0 with mate mapped to a different chr
+0 + 0 with mate mapped to a different chr (mapQ>=5)
+";
+    let seq = "ACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTAC";
+    let qual = "??????????????????????????????????????????????????";
+    let lines: Vec<String> = [
+        "r0\t0\tchr1\t1001\t60\t50M\t*\t0\t0",
+        "r1\t0\tchr1\t1201\t60\t50M\t*\t0\t0",
+        "r2\t73\tchr2\t99001\t60\t50M\t=\t99001\t0",
+        "r3\t133\tchr2\t99001\t0\t*\t=\t99001\t0",
+        "u1\t4\t*\t0\t0\t*\t*\t0\t0",
+        "u2\t4\t*\t0\t0\t*\t*\t0\t0",
+    ]
+    .iter()
+    .map(|fields| format!("{fields}\t{seq}\t{qual}"))
+    .collect();
+    let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+
+    for threads in [1, 4] {
+        let root = unique_test_dir(&format!("unmapped-sweep-t{threads}"));
+        let bam_path = root.join("s.bam");
+        let gtf_path = root.join("a.gtf");
+        let outdir = root.join("out");
+        fs::create_dir_all(&outdir).unwrap();
+        fs::write(
+            &gtf_path,
+            "chr1\tt\tgene\t900\t3000\t.\t+\t.\tgene_id \"g1\"; gene_name \"g1\";\n\
+             chr1\tt\texon\t900\t3000\t.\t+\t.\tgene_id \"g1\"; transcript_id \"t1\"; exon_number \"1\";\n",
+        )
+        .unwrap();
+        write_bam_fixture(&bam_path, &[("chr1", 100_000), ("chr2", 100_000)], &lines);
+
+        let output = run_rustqc_custom(&outdir, &bam_path, &gtf_path, threads, true, &[]);
+        assert!(
+            output.status.success(),
+            "rustqc failed with --threads {threads}:\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let flagstat = fs::read_to_string(outdir.join("samtools/s.flagstat")).unwrap();
+        assert_eq!(flagstat, expected, "flagstat with --threads {threads}");
+        let _ = fs::remove_dir_all(root);
+    }
+}
+
+/// The same records as a samtools-written CRAM holding all of them in one
+/// multi-reference slice: each per-reference fetch on the parallel path must
+/// return only its own reference's records. Expected text is `samtools
+/// flagstat` 1.22.1 output for this file.
+#[test]
+fn test_parallel_cram_multi_reference_slice_counts_each_record_once() {
+    let expected = "\
+6 + 0 in total (QC-passed reads + QC-failed reads)
+6 + 0 primary
+0 + 0 secondary
+0 + 0 supplementary
+0 + 0 duplicates
+0 + 0 primary duplicates
+3 + 0 mapped (50.00% : N/A)
+3 + 0 primary mapped (50.00% : N/A)
+2 + 0 paired in sequencing
+1 + 0 read1
+1 + 0 read2
+0 + 0 properly paired (0.00% : N/A)
+0 + 0 with itself and mate mapped
+1 + 0 singletons (50.00% : N/A)
+0 + 0 with mate mapped to a different chr
+0 + 0 with mate mapped to a different chr (mapQ>=5)
+";
+    let data = Path::new("tests/data/unmapped_sweep");
+    for threads in [1, 4] {
+        let root = unique_test_dir(&format!("cram-multi-ref-t{threads}"));
+        let gtf_path = root.join("a.gtf");
+        let outdir = root.join("out");
+        fs::create_dir_all(&outdir).unwrap();
+        fs::write(
+            &gtf_path,
+            "chr1\tt\tgene\t1\t1000\t.\t+\t.\tgene_id \"g1\"; gene_name \"g1\";\n\
+             chr1\tt\texon\t1\t1000\t.\t+\t.\tgene_id \"g1\"; transcript_id \"t1\"; exon_number \"1\";\n",
+        )
+        .unwrap();
+
+        let output = Command::new(rustqc_binary())
+            .args(["rna", "--skip-dup-check", "--threads", &threads.to_string()])
+            .arg("--reference")
+            .arg(data.join("sweep.fa"))
+            .arg("--gtf")
+            .arg(&gtf_path)
+            .arg("--outdir")
+            .arg(&outdir)
+            .arg(data.join("multi_ref_slice.cram"))
+            .output()
+            .expect("Failed to execute rustqc");
+        assert!(
+            output.status.success(),
+            "rustqc failed with --threads {threads}:\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let flagstat =
+            fs::read_to_string(outdir.join("samtools/multi_ref_slice.flagstat")).unwrap();
+        assert_eq!(flagstat, expected, "flagstat with --threads {threads}");
+        let _ = fs::remove_dir_all(root);
+    }
+}
+
+/// Multiple CRAI slice entries for one reference/container must not duplicate reads.
+#[test]
+fn test_parallel_cram_same_reference_multi_slice_counts_each_record_once() {
+    let expected = "\
+6 + 0 in total (QC-passed reads + QC-failed reads)
+6 + 0 primary
+0 + 0 secondary
+0 + 0 supplementary
+0 + 0 duplicates
+0 + 0 primary duplicates
+4 + 0 mapped (66.67% : N/A)
+4 + 0 primary mapped (66.67% : N/A)
+0 + 0 paired in sequencing
+0 + 0 read1
+0 + 0 read2
+0 + 0 properly paired (N/A : N/A)
+0 + 0 with itself and mate mapped
+0 + 0 singletons (N/A : N/A)
+0 + 0 with mate mapped to a different chr
+0 + 0 with mate mapped to a different chr (mapQ>=5)
+";
+    let data = Path::new("tests/data/unmapped_sweep");
+    for threads in [1, 4] {
+        let root = unique_test_dir(&format!("cram-same-reference-multi-slice-t{threads}"));
+        let gtf_path = root.join("a.gtf");
+        let outdir = root.join("out");
+        fs::write(&gtf_path,
+            "chr1\tt\tgene\t1\t1000\t.\t+\t.\tgene_id \"g1\"; gene_name \"g1\";\n\
+             chr1\tt\texon\t1\t1000\t.\t+\t.\tgene_id \"g1\"; transcript_id \"t1\"; exon_number \"1\";\n"
+        ).unwrap();
+        let output = Command::new(rustqc_binary())
+            .args(["rna", "--skip-dup-check", "--threads", &threads.to_string()])
+            .arg("--reference")
+            .arg(data.join("sweep.fa"))
+            .arg("--gtf")
+            .arg(&gtf_path)
+            .arg("--outdir")
+            .arg(&outdir)
+            .arg(data.join("same_reference_multi_slice.cram"))
+            .output()
+            .expect("Failed to execute rustqc");
+        assert!(
+            output.status.success(),
+            "rustqc failed with --threads {threads}:\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let flagstat =
+            fs::read_to_string(outdir.join("samtools/same_reference_multi_slice.flagstat"))
+                .unwrap();
+        assert_eq!(flagstat, expected, "flagstat with --threads {threads}");
+        fs::remove_dir_all(root).unwrap();
+    }
+}
+
+/// A CRAM with no unplaced records must succeed on the parallel sweep path too.
+#[test]
+fn test_parallel_cram_with_no_unplaced_reads() {
+    let expected = "\
+4 + 0 in total (QC-passed reads + QC-failed reads)
+4 + 0 primary
+0 + 0 secondary
+0 + 0 supplementary
+0 + 0 duplicates
+0 + 0 primary duplicates
+3 + 0 mapped (75.00% : N/A)
+3 + 0 primary mapped (75.00% : N/A)
+2 + 0 paired in sequencing
+1 + 0 read1
+1 + 0 read2
+0 + 0 properly paired (0.00% : N/A)
+0 + 0 with itself and mate mapped
+1 + 0 singletons (50.00% : N/A)
+0 + 0 with mate mapped to a different chr
+0 + 0 with mate mapped to a different chr (mapQ>=5)
+";
+    let data = Path::new("tests/data/unmapped_sweep");
+    for threads in [1, 4] {
+        let root = unique_test_dir(&format!("cram-no-unplaced-t{threads}"));
+        let gtf_path = root.join("a.gtf");
+        let outdir = root.join("out");
+        fs::write(&gtf_path,
+            "chr1\tt\tgene\t1\t1000\t.\t+\t.\tgene_id \"g1\"; gene_name \"g1\";\n\
+             chr1\tt\texon\t1\t1000\t.\t+\t.\tgene_id \"g1\"; transcript_id \"t1\"; exon_number \"1\";\n"
+        ).unwrap();
+        let output = Command::new(rustqc_binary())
+            .args(["rna", "--skip-dup-check", "--threads", &threads.to_string()])
+            .arg("--reference")
+            .arg(data.join("sweep.fa"))
+            .arg("--gtf")
+            .arg(&gtf_path)
+            .arg("--outdir")
+            .arg(&outdir)
+            .arg(data.join("placed_only.cram"))
+            .output()
+            .expect("Failed to execute rustqc");
+        assert!(
+            output.status.success(),
+            "rustqc failed with --threads {threads}:\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let flagstat = fs::read_to_string(outdir.join("samtools/placed_only.flagstat")).unwrap();
+        assert_eq!(flagstat, expected, "flagstat with --threads {threads}");
+        fs::remove_dir_all(root).unwrap();
+    }
+}
+
+// ============================================================================
+// bigWig coverage tracks (bedtools genomecov + UCSC bedGraphToBigWig)
+// ============================================================================
+//
+// tests/expected/bigwig/<bam>.<case>.bedGraph is real bedtools genomecov
+// v2.31.1 output for tests/data/test.bam and tests/data/bigwig_edge.bam; see
+// tests/create_bigwig_test_data.sh for the command behind each case.
+
+type BedGraph = Vec<(String, u32, u32, f32)>;
+
+/// Read every interval stored in a bigWig, in file order, by walking its
+/// chromosome B+ tree and data R-tree.
+fn read_bigwig(path: &Path) -> BedGraph {
+    use std::io::Read;
+    let buf = fs::read(path).unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
+    let u16_at = |o: usize| u16::from_le_bytes(buf[o..o + 2].try_into().unwrap()) as usize;
+    let u32_at = |o: usize| u32::from_le_bytes(buf[o..o + 4].try_into().unwrap());
+    let u64_at = |o: usize| u64::from_le_bytes(buf[o..o + 8].try_into().unwrap()) as usize;
+    assert_eq!(u32_at(0), 0x888F_FC26, "bigWig magic");
+
+    let tree = u64_at(8);
+    let key_size = u32_at(tree + 8) as usize;
+    let mut names = std::collections::HashMap::new();
+    let mut nodes = vec![tree + 32];
+    while let Some(node) = nodes.pop() {
+        for i in 0..u16_at(node + 2) {
+            let slot = node + 4 + i * (key_size + 8);
+            if buf[node] == 1 {
+                let key = &buf[slot..slot + key_size];
+                let name = key.iter().take_while(|&&b| b != 0).copied().collect();
+                names.insert(u32_at(slot + key_size), String::from_utf8(name).unwrap());
+            } else {
+                nodes.push(u64_at(slot + key_size));
+            }
+        }
+    }
+
+    let mut blocks = Vec::new();
+    let mut nodes = vec![u64_at(24) + 48];
+    while let Some(node) = nodes.pop() {
+        for i in 0..u16_at(node + 2) {
+            if buf[node] == 1 {
+                let slot = node + 4 + i * 32;
+                blocks.push((u64_at(slot + 16), u64_at(slot + 24)));
+            } else {
+                nodes.push(u64_at(node + 4 + i * 24 + 16));
+            }
+        }
+    }
+    blocks.sort_unstable();
+
+    let mut out = Vec::new();
+    for (offset, size) in blocks {
+        let mut raw = Vec::new();
+        flate2::read::ZlibDecoder::new(&buf[offset..offset + size])
+            .read_to_end(&mut raw)
+            .unwrap();
+        let word = |o: usize| u32::from_le_bytes(raw[o..o + 4].try_into().unwrap());
+        assert_eq!(raw[20], 1, "bedGraph section");
+        let chrom = &names[&word(0)];
+        let count = u16::from_le_bytes([raw[22], raw[23]]) as usize;
+        for item in 0..count {
+            let o = 24 + item * 12;
+            let value = f32::from_bits(word(o + 8));
+            out.push((chrom.clone(), word(o), word(o + 4), value));
+        }
+    }
+    out
+}
+
+fn read_bedgraph(path: &Path) -> BedGraph {
+    fs::read_to_string(path)
+        .unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()))
+        .lines()
+        .map(|line| {
+            let f: Vec<&str> = line.split('\t').collect();
+            (
+                f[0].to_string(),
+                f[1].parse().unwrap(),
+                f[2].parse().unwrap(),
+                f[3].parse().unwrap(),
+            )
+        })
+        .collect()
+}
+
+/// Run rustqc and return its output directory.
+fn run_bigwig(root: &Path, label: &str, bam: &Path, gtf: &Path, extra: &[&str]) -> PathBuf {
+    let outdir = root.join(label);
+    let output = Command::new(rustqc_binary())
+        .args(["rna", "--skip-dup-check", "--gtf"])
+        .arg(gtf)
+        .arg("--outdir")
+        .arg(&outdir)
+        .arg(bam)
+        .args(extra)
+        .output()
+        .expect("Failed to execute rustqc");
+    assert!(
+        output.status.success(),
+        "rustqc failed ({label}):\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    outdir
+}
+
+/// RustQC flags, then the tracks to check: output file suffix and fixture case.
+type BigwigRun = (
+    &'static [&'static str],
+    &'static [(&'static str, &'static str)],
+);
+
+/// Runs whose fixtures exist for every BAM. Forward-stranded libraries get
+/// `-strand +` as the forward track; reverse-stranded ones swap the labels.
+const BIGWIG_RUNS: &[BigwigRun] = &[
+    (&[], &[("", "combined")]),
+    (
+        &["-s", "forward"],
+        &[
+            ("", "combined"),
+            (".forward", "plus"),
+            (".reverse", "minus"),
+        ],
+    ),
+    (
+        &["-s", "reverse"],
+        &[(".forward", "minus"), (".reverse", "plus")],
+    ),
+    (&["--bigwig-tracks", "forward"], &[(".forward", "plus")]),
+    (&["--bigwig-bga"], &[("", "bga")]),
+    (&["--bigwig-scale", "0.37"], &[("", "scale")]),
+    (&["--bigwig-read-end", "5p"], &[("", "5p")]),
+    (&["--bigwig-read-end", "3p"], &[("", "3p")]),
+    (&["--bigwig-fragment-size", "25"], &[("", "fs25")]),
+];
+
+/// Runs only checked on the edge-case BAM, where they change the output.
+const BIGWIG_EDGE_RUNS: &[BigwigRun] = &[
+    (&["--bigwig-split=false"], &[("", "nosplit")]),
+    (
+        &[
+            "-s",
+            "forward",
+            "--bigwig-du=false",
+            "--bigwig-tracks",
+            "reverse",
+        ],
+        &[(".reverse", "nodu.minus")],
+    ),
+];
+
+/// Every track and option, read back from the bigWig container, matches real
+/// `bedtools genomecov` on both the sequential and the parallel path. An empty
+/// bedtools track means the bigWig is not written.
+#[test]
+fn test_bigwig_tracks_match_bedtools_fixtures() {
+    let root = unique_test_dir("bigwig-fixtures");
+    let gtf = Path::new("tests/data/test.gtf");
+    let edge_gtf = root.join("edge.gtf");
+    write_test_gtf(&edge_gtf, &["chrTest", "chrTest2"]);
+    let bams = [
+        ("test", gtf, &[][..]),
+        ("bigwig_edge", edge_gtf.as_path(), BIGWIG_EDGE_RUNS),
+    ];
+
+    for (name, gtf, extra_runs) in bams {
+        let bam = PathBuf::from(format!("tests/data/{name}.bam"));
+        for (i, (flags, tracks)) in BIGWIG_RUNS.iter().chain(extra_runs).enumerate() {
+            for threads in ["1", "4"] {
+                let label = format!("{name}-{i}-t{threads}");
+                let mut args = flags.to_vec();
+                args.extend(["-t", threads]);
+                let out = run_bigwig(&root, &label, &bam, gtf, &args);
+                for (suffix, case) in *tracks {
+                    let expected = read_bedgraph(Path::new(&format!(
+                        "tests/expected/bigwig/{name}.{case}.bedGraph"
+                    )));
+                    let path = out.join(format!("bigwig/{name}{suffix}.bigWig"));
+                    let context = format!("{label} {flags:?} {name}{suffix} vs {case}");
+                    if expected.is_empty() {
+                        assert!(!path.exists(), "{context}: empty track was written");
+                    } else {
+                        assert_eq!(read_bigwig(&path), expected, "{context}");
+                    }
+                }
+            }
+        }
+    }
+
+    let _ = fs::remove_dir_all(root);
+}
+
+/// Enough chromosomes and intervals for multi-level B+ and R-trees, written
+/// through the library and read back unchanged.
+#[test]
+fn test_bigwig_writer_multi_level_trees() {
+    let root = unique_test_dir("bigwig-writer");
+    let path = root.join("many.bigWig");
+    let chroms: Vec<(String, u64)> = (0..300).map(|i| (format!("chr{i}"), 1_000_000)).collect();
+    // Skip a few chromosomes, which the file then leaves out.
+    let intervals: Vec<(usize, u32, u32, f32)> = (0..300)
+        .filter(|c| c % 7 != 3)
+        .flat_map(|c| {
+            (0..1500u32).map(move |i| (c, i * 100, i * 100 + 1 + c as u32 % 90, i as f32 * 0.5))
+        })
+        .collect();
+    let written =
+        rustqc::rna::bigwig::writer::write_bigwig(&path, &chroms, intervals.iter().copied())
+            .unwrap();
+    assert!(written);
+    let expected: BedGraph = intervals
+        .iter()
+        .map(|&(c, s, e, v)| (chroms[c].0.clone(), s, e, v))
+        .collect();
+    assert_eq!(read_bigwig(&path), expected);
+
+    let none = root.join("none.bigWig");
+    assert!(
+        !rustqc::rna::bigwig::writer::write_bigwig(&none, &chroms, std::iter::empty()).unwrap()
+    );
+    assert!(!none.exists());
+
+    let _ = fs::remove_dir_all(root);
+}
+
+/// An empty per-strand track is skipped with a warning rather than failing
+/// the run, and unstranded libraries get only the combined track.
+#[test]
+fn test_bigwig_per_strand_track_presence() {
+    let root = unique_test_dir("bigwig-presence");
+    let bam = root.join("fwdonly.bam");
+    let gtf = root.join("fwdonly.gtf");
+    write_bam_fixture(
+        &bam,
+        &[("chrP", 1000)],
+        &[
+            "f1\t0\tchrP\t11\t60\t10M\t*\t0\t0\tAAAAAAAAAA\tIIIIIIIIII",
+            "f2\t0\tchrP\t101\t60\t10M\t*\t0\t0\tAAAAAAAAAA\tIIIIIIIIII",
+        ],
+    );
+    write_test_gtf(&gtf, &["chrP"]);
+
+    let unstranded = run_bigwig(&root, "unstranded", &bam, &gtf, &[]);
+    let forward = run_bigwig(&root, "forward", &bam, &gtf, &["-s", "forward"]);
+    let skipped = run_bigwig(&root, "skipped", &bam, &gtf, &["--skip-bigwig"]);
+    let has = |dir: &Path, name: &str| dir.join("bigwig").join(name).exists();
+
+    assert!(has(&unstranded, "fwdonly.bigWig"));
+    assert!(!has(&unstranded, "fwdonly.forward.bigWig"));
+    assert!(!has(&unstranded, "fwdonly.reverse.bigWig"));
+    assert!(has(&forward, "fwdonly.bigWig"));
+    assert!(has(&forward, "fwdonly.forward.bigWig"));
+    assert!(!has(&forward, "fwdonly.reverse.bigWig"));
+    assert!(!skipped.join("bigwig").exists());
+
+    let _ = fs::remove_dir_all(root);
+}
+
+// ============================================================================
+// Gene body coverage / read GC (RSeQC geneBody_coverage.py / read_GC.py)
+// ============================================================================
+
+/// Reference gene body coverage profile for `tests/data/test.bam`.
+///
+/// Produced by RSeQC 5.05 (`geneBody_coverage.py`) using a BED12 file built
+/// from `tests/data/test.gtf` with the same representative-transcript choice
+/// RustQC makes (the transcript with the most exonic bases per gene).
+const EXPECTED_GENE_BODY_COVERAGE: [u64; 100] = [
+    4, 10, 15, 15, 14, 17, 14, 13, 17, 16, //
+    15, 19, 20, 19, 24, 24, 32, 35, 35, 29, //
+    29, 30, 34, 35, 40, 35, 30, 29, 29, 30, //
+    32, 34, 33, 31, 29, 29, 31, 37, 38, 35, //
+    33, 37, 44, 49, 50, 52, 52, 48, 47, 53, //
+    53, 52, 49, 44, 43, 43, 45, 50, 48, 50, //
+    52, 56, 52, 48, 45, 43, 40, 38, 38, 37, //
+    38, 38, 34, 28, 35, 34, 35, 35, 32, 32, //
+    33, 28, 29, 27, 25, 19, 22, 20, 22, 21, //
+    25, 27, 26, 21, 21, 17, 16, 13, 10, 1, //
+];
+
+#[test]
+fn test_gene_body_coverage_matches_rseqc() {
+    let root = unique_test_dir("genebody");
+    let outdir = root.display().to_string();
+    let output = run_rustqc(&outdir);
+    assert!(
+        output.status.success(),
+        "rustqc failed:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let path = format!("{outdir}/rseqc/gene_body_coverage/test.geneBodyCoverage.txt");
+    let contents = fs::read_to_string(&path).expect("geneBodyCoverage.txt not written");
+    let mut lines = contents.lines();
+
+    let header = lines.next().expect("missing header line");
+    let expected_header: String = std::iter::once("Percentile".to_string())
+        .chain((1..=100).map(|i| i.to_string()))
+        .collect::<Vec<_>>()
+        .join("\t");
+    assert_eq!(header, expected_header, "header must match RSeQC format");
+
+    let data = lines.next().expect("missing sample line");
+    let mut fields = data.split('\t');
+    assert_eq!(
+        fields.next(),
+        Some("test"),
+        "first column is the sample name"
+    );
+
+    let values: Vec<f64> = fields
+        .map(|v| v.parse::<f64>().expect("coverage value must parse"))
+        .collect();
+    assert_eq!(values.len(), 100, "expected 100 percentile bins");
+
+    for (i, (&got, &want)) in values
+        .iter()
+        .zip(EXPECTED_GENE_BODY_COVERAGE.iter())
+        .enumerate()
+    {
+        assert_eq!(
+            got,
+            want as f64,
+            "bin {} differs from the RSeQC reference",
+            i + 1
+        );
+    }
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn test_read_gc_table_matches_rseqc() {
+    let root = unique_test_dir("readgc");
+    let outdir = root.display().to_string();
+    let output = run_rustqc(&outdir);
+    assert!(
+        output.status.success(),
+        "rustqc failed:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let path = format!("{outdir}/rseqc/read_gc/test.GC.xls");
+    let contents = fs::read_to_string(&path).expect("GC.xls not written");
+
+    // Every read in tests/data/test.bam is poly-A, so RSeQC 5.05 reports a
+    // single 0.00% bucket holding all 483 reads that pass its filters.
+    assert_eq!(
+        contents.trim(),
+        "GC%\tread_count\n0.00\t483",
+        "GC table must match the RSeQC reference"
+    );
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// read_GC on a BAM with real read sequences must equal RSeQC 5.0.4's
+/// `read_GC.py` output bin for bin. The RNA fixture's reads are all `A`, so
+/// only this fixture exercises the binning (including `%4.2f` ties).
+///
+/// `tests/data/read_gc/test.dna.bam` is a duplicate-marked human chr22 slice
+/// from nf-core/test-datasets; the reference is `read_GC.py -q 30` on it.
+#[test]
+fn test_read_gc_matches_rseqc_on_real_sequences() {
+    use rustqc::rna::bam::Read;
+    use rustqc::rna::rseqc::read_gc::ReadGcAccum;
+    use std::collections::BTreeMap;
+
+    let mut reader = bam::Reader::from_path("tests/data/read_gc/test.dna.bam").unwrap();
+    let mut accum = ReadGcAccum::new(30);
+    let mut record = bam::Record::new();
+    while let Some(result) = reader.read(&mut record) {
+        result.unwrap();
+        accum.process_read(&record);
+    }
+    let got: BTreeMap<String, u64> = accum.into_result().as_map().into_iter().collect();
+
+    // Upstream writes its rows in Python dict order, so compare as maps.
+    let expected: BTreeMap<String, u64> = fs::read_to_string("tests/expected/rseqc/read_gc.GC.xls")
+        .unwrap()
+        .lines()
+        .skip(1)
+        .map(|line| {
+            let (pct, count) = line.split_once('\t').unwrap();
+            (pct.trim().to_string(), count.parse().unwrap())
+        })
+        .collect();
+
+    assert_eq!(got.len(), expected.len(), "number of distinct GC values");
+    let diffs: Vec<_> = expected
+        .iter()
+        .filter(|(k, v)| got.get(*k) != Some(*v))
+        .map(|(k, v)| format!("{k}: expected {v}, got {:?}", got.get(k)))
+        .collect();
+    assert!(
+        diffs.is_empty(),
+        "GC bins differ from RSeQC:\n{}",
+        diffs.join("\n")
+    );
+}
+
+// ===================================================================
+// No-genic-reads diagnostic
+// ===================================================================
+
+/// Run `rustqc rna` on one mapped read at `bam_chrom:11`, outside the only
+/// gene (`gtf_chrom:900-3000`), with optional YAML config. Returns the output.
+fn run_no_genic_reads(
+    label: &str,
+    bam_chrom: &str,
+    gtf_chrom: &str,
+    config: Option<&str>,
+) -> std::process::Output {
+    let root = unique_test_dir(label);
+    let bam_path = root.join("s.bam");
+    let gtf_path = root.join("a.gtf");
+    let outdir = root.join("out");
+    fs::create_dir_all(&outdir).unwrap();
+    fs::write(
+        &gtf_path,
+        format!(
+            "{gtf_chrom}\tt\tgene\t900\t3000\t.\t+\t.\tgene_id \"g1\"; gene_name \"g1\";\n\
+             {gtf_chrom}\tt\texon\t900\t3000\t.\t+\t.\tgene_id \"g1\"; transcript_id \"t1\"; exon_number \"1\";\n"
+        ),
+    )
+    .unwrap();
+    let read = format!(
+        "r0\t0\t{bam_chrom}\t11\t60\t50M\t*\t0\t0\tACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTAC\t??????????????????????????????????????????????????"
+    );
+    write_bam_fixture(&bam_path, &[(bam_chrom, 100_000)], &[&read]);
+
+    let mut cmd = Command::new(rustqc_binary());
+    cmd.args(["rna", "--skip-dup-check", "--gtf"])
+        .arg(&gtf_path)
+        .arg("--outdir")
+        .arg(&outdir)
+        .arg(&bam_path);
+    if let Some(yaml) = config {
+        let config_path = root.join("config.yaml");
+        fs::write(&config_path, yaml).unwrap();
+        cmd.arg("--config").arg(&config_path);
+    }
+    let output = cmd.output().expect("Failed to execute rustqc");
+    let _ = fs::remove_dir_all(root);
+    output
+}
+
+/// When BAM and GTF share chromosome names but no read lands in a gene,
+/// the error must not claim a naming mismatch. It still fails.
+#[test]
+fn test_no_genic_reads_with_shared_names_is_not_a_name_mismatch() {
+    let output = run_no_genic_reads("no-genic-shared", "chr1", "chr1", None);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success(),
+        "rustqc should still fail:\n{stderr}"
+    );
+    assert!(
+        !stderr.contains("Chromosome name mismatch"),
+        "BAM and GTF both name chr1, so this is not a name mismatch:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("No reads could be assigned to any gene"),
+        "missing no-assigned-reads diagnostic:\n{stderr}"
+    );
+}
+
+/// Names that only match after `chromosome_prefix` are not a mismatch either.
+#[test]
+fn test_no_genic_reads_with_prefix_mapped_names_is_not_a_name_mismatch() {
+    let output = run_no_genic_reads(
+        "no-genic-prefix",
+        "1",
+        "chr1",
+        Some("rna:\n  chromosome_prefix: \"chr\"\n"),
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success(),
+        "rustqc should still fail:\n{stderr}"
+    );
+    assert!(
+        !stderr.contains("Chromosome name mismatch"),
+        "chromosome_prefix maps 1 to chr1, so this is not a name mismatch:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("No reads could be assigned to any gene"),
+        "missing no-assigned-reads diagnostic:\n{stderr}"
+    );
+}
+
+/// A real naming mismatch (BAM `1`, GTF `chr1`) keeps the mismatch diagnostic.
+#[test]
+fn test_no_genic_reads_with_disjoint_names_is_a_name_mismatch() {
+    let output = run_no_genic_reads("no-genic-disjoint", "1", "chr1", None);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "rustqc should fail:\n{stderr}");
+    assert!(
+        stderr.contains("Chromosome name mismatch"),
+        "missing chromosome-name diagnostic:\n{stderr}"
+    );
+}
+
+/// A physical gene overlap rejected by strandedness is an assignment failure.
+#[test]
+fn test_no_genic_reads_with_wrong_strand_is_assignment_failure() {
+    let root = unique_test_dir("no-genic-wrong-strand");
+    let bam_path = root.join("s.bam");
+    let gtf_path = root.join("a.gtf");
+    fs::write(
+        &gtf_path,
+        "chr1\tt\tgene\t900\t3000\t.\t+\t.\tgene_id \"g1\"; gene_name \"g1\";\n\
+         chr1\tt\texon\t900\t3000\t.\t+\t.\tgene_id \"g1\"; transcript_id \"t1\"; exon_number \"1\";\n",
+    )
+    .unwrap();
+    let read = format!(
+        "r0\t16\tchr1\t1001\t60\t50M\t*\t0\t0\t{}\t{}",
+        "A".repeat(50),
+        "I".repeat(50)
+    );
+    write_bam_fixture(&bam_path, &[("chr1", 100_000)], &[&read]);
+    let run = |stranded: &str| {
+        Command::new(env!("CARGO_BIN_EXE_rustqc"))
+            .args(["rna", "--skip-dup-check", "--skip-preseq", "--gtf"])
+            .arg(&gtf_path)
+            .args(["--stranded", stranded, "--outdir"])
+            .arg(root.join(stranded))
+            .arg(&bam_path)
+            .output()
+            .expect("Failed to execute rustqc")
+    };
+    let control = run("unstranded");
+    assert!(
+        control.status.success(),
+        "the overlapping read must be assigned in the unstranded control:\n{}",
+        String::from_utf8_lossy(&control.stderr)
+    );
+    let output = run("forward");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success(),
+        "assignment failure must remain fatal:\n{stderr}"
+    );
+    assert!(
+        !stderr.contains("Chromosome name mismatch"),
+        "chromosome names match:\n{stderr}"
+    );
+    assert!(
+        !stderr.contains("overlaps a gene"),
+        "the read overlaps chr1:1001-1050 within g1 at chr1:900-3000; the unstranded control passed:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("configured gene-assignment rules"),
+        "missing assignment-rule diagnostic:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("annotation")
+            && stderr.contains("genome assembly")
+            && stderr.contains("strandedness"),
+        "missing diagnostic guidance:\n{stderr}"
+    );
+    fs::remove_dir_all(root).unwrap();
 }
