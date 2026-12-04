@@ -27,7 +27,7 @@ path = "src/main.rs"
 clap = { version = "4", features = ["derive", "env"] }
 
 # BAM file reading (pure Rust, replaces rust-htslib)
-noodles = { version = "0.111", features = ["bam", "sam", "cram", "csi", "bgzf", "core", "fasta"] }
+noodles = { version = "0.121", features = ["bam", "sam", "cram", "csi", "bgzf", "core", "fasta"] }
 
 # Self-referential structs: lets the CRAM backends hold a noodles streaming
 # iterator alongside the reader it borrows, so CRAM reads stream one container
@@ -49,7 +49,7 @@ dirs = "7"
 coitrees = "0.4"
 
 # Parallelism
-rayon = "1.11"
+rayon = "1.12"
 
 # Random number generation
 rand = "0.10"
@@ -65,7 +65,7 @@ env_logger = "0.11"
 indexmap = "2"
 # SIMD byte search for the GTF field splitter
 memchr = "2"
-crc32fast = "1.5.0"
+crc32fast = "1.5.6"
 
 # Terminal UI
 console = "0.16"

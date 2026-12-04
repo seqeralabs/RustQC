@@ -209,7 +209,7 @@ fn cram_container_query_index(path: &Path) -> Result<noodles_cram::crai::Index> 
             Path::new(&index_path).display()
         )
     })?;
-    // noodles 0.94 decodes the whole container for each CRAI slice entry.
+    // noodles decodes the whole container for each CRAI slice entry.
     // Keep one entry per reference/container, preserving other references'
     // queries and all physical records, including repeated read names.
     let mut seen = HashSet::new();
@@ -441,6 +441,8 @@ enum BamCursor {
     Unmapped,
 }
 
+// One per open file, so the size gap costs nothing worth a Box.
+#[allow(clippy::large_enum_variant)]
 enum IndexedBackend {
     Bam {
         reader: noodles_bam::io::Reader<BgzfInput>,
@@ -598,18 +600,18 @@ impl IndexedReader {
                         reader: heads.reader,
                         header: heads.header,
                         iter_builder: |reader, header| -> Result<CramRecordIter> {
-                            // noodles filters on the interval only, so a
-                            // multi-reference slice also yields other references'
-                            // records; keep this reference's.
-                            let query = reader
+                            let mut query = reader
                                 .query(header, &region)
-                                .with_context(|| format!("failed to query CRAM tid {tid}"))?
-                                .filter(move |result| {
-                                    result.as_ref().map_or(true, |record| {
-                                        record.reference_sequence_id() == Some(tid as usize)
-                                    })
-                                });
-                            Ok(Box::new(query))
+                                .with_context(|| format!("failed to query CRAM tid {tid}"))?;
+                            // `Query::records` clones every record; move them out instead.
+                            let mut buf = noodles_sam::alignment::RecordBuf::default();
+                            Ok(Box::new(std::iter::from_fn(move || {
+                                match query.read_record_buf(&mut buf) {
+                                    Ok(0) => None,
+                                    Ok(_) => Some(Ok(std::mem::take(&mut buf))),
+                                    Err(e) => Some(Err(e)),
+                                }
+                            })))
                         },
                     }
                     .try_build()?,
@@ -664,7 +666,7 @@ impl IndexedReader {
                         reader: heads.reader,
                         header: heads.header,
                         iter_builder: |reader, header| -> Result<CramRecordIter> {
-                            // With no unplaced CRAI entry, noodles 0.94 seeks EOF
+                            // With no unplaced CRAI entry, noodles seeks EOF
                             // and reports a truncated container instead of an empty query.
                             if reader
                                 .index()
@@ -823,7 +825,7 @@ mod tests {
     use noodles::{cram, sam};
 
     use super::{FetchTarget, IndexedReader, Read, Reader};
-    use crate::rna::bam::Record;
+    use crate::rna::bam::{index, Record};
 
     static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -1025,8 +1027,7 @@ mod tests {
             writer.try_finish().unwrap();
         }
         let bai_path = std::path::PathBuf::from(format!("{}.bai", bam_path.display()));
-        let index = noodles::bam::fs::index(&bam_path).unwrap();
-        noodles::bam::bai::fs::write(&bai_path, &index).unwrap();
+        index::build(&bam_path, Some(&bai_path), index::Type::Bai, 14).unwrap();
 
         let got = fetch_everything(&bam_path, None);
         let _ = std::fs::remove_file(&bam_path);
