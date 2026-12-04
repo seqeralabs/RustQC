@@ -13,7 +13,7 @@
     "@astrojs/starlight": "^0.43.2",
     "@catppuccin/starlight": "^2.1.0",
     "astro": "^7.4.13",
-    "sharp": "^0.35.5",
+    "sharp": "^0.35.6",
     "starlight-image-zoom": "^0.16.3"
   }
 }
