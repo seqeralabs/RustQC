@@ -12,6 +12,7 @@
 use crate::gtf::Gene;
 use crate::io::format_count;
 use crate::rna::bam::{self, FetchDefinition, Read as BamRead};
+use crate::rna::bigwig::GenomeCovAccum;
 use crate::rna::qualimap::QualimapAccum;
 use crate::rna::rseqc::accumulators::{
     InferExpAccum, RseqcAccumulators, RseqcAnnotations, RseqcConfig,
@@ -305,6 +306,8 @@ pub struct CountResult {
     /// Qualimap RNA-Seq QC results (if enabled).
     #[allow(dead_code)]
     pub qualimap: Option<crate::rna::qualimap::QualimapResult>,
+    /// Genome coverage for bigWig tracks (if enabled).
+    pub genomecov: Option<crate::rna::bigwig::GenomeCovResult>,
 }
 
 /// featureCounts counting-mode options (`-M` / `-O`).
@@ -568,6 +571,9 @@ struct ChromResult {
 
     /// Qualimap RNA-Seq QC accumulator (if enabled).
     qualimap: Option<QualimapAccum>,
+
+    /// Genome coverage accumulator for bigWig tracks (if enabled).
+    genomecov: Option<GenomeCovAccum>,
 }
 
 impl ChromResult {
@@ -602,6 +608,7 @@ impl ChromResult {
             fc_biotype_ambiguous: 0,
             fc_biotype_no_features: 0,
             qualimap: None,
+            genomecov: None,
         }
     }
 
@@ -753,6 +760,14 @@ impl ChromResult {
                 self_qm.merge(other_qm);
             } else {
                 self.qualimap = Some(other_qm);
+            }
+        }
+        // Merge genome coverage accumulators
+        if let Some(other_gc) = other.genomecov {
+            if let Some(ref mut self_gc) = self.genomecov {
+                self_gc.merge(other_gc);
+            } else {
+                self.genomecov = Some(other_gc);
             }
         }
     }
@@ -1062,6 +1077,8 @@ fn process_chromosome_batch(
     rseqc_annotations: Option<&RseqcAnnotations>,
     htslib_threads: usize,
     qualimap_index: Option<&crate::rna::qualimap::QualimapIndex>,
+    bigwig: Option<&crate::config::BigwigConfig>,
+    tid_to_len: &[u64],
     cram_tags: bam::CramTags,
     gene_to_biotype: &[u16],
     num_biotypes: usize,
@@ -1072,6 +1089,7 @@ fn process_chromosome_batch(
     if qualimap_index.is_some() {
         result.qualimap = Some(crate::rna::qualimap::QualimapAccum::new(stranded));
     }
+    result.genomecov = bigwig.map(|cfg| GenomeCovAccum::new(cfg, stranded));
     let mut rseqc_accums = rseqc_config.map(|cfg| RseqcAccumulators::new(cfg, rseqc_annotations));
 
     // Pre-compute resolved chromosome names per TID (apply prefix/mapping once,
@@ -1148,6 +1166,14 @@ fn process_chromosome_batch(
                 }
             }
 
+            // --- bigWig genome coverage (bedtools genomecov equivalent) ---
+            if let Some(ref mut gc) = result.genomecov {
+                let tid = record.tid();
+                if let Some(&len) = usize::try_from(tid).ok().and_then(|t| tid_to_len.get(t)) {
+                    gc.process_read(&record, tid as u32, len);
+                }
+            }
+
             // Resolve chromosome for gene counting
             let rec_tid = record.tid();
             let chrom = if rec_tid >= 0 && (rec_tid as usize) < tid_to_gtf_chrom.len() {
@@ -1171,6 +1197,10 @@ fn process_chromosome_batch(
                 true,
             );
         }
+    }
+
+    if let Some(ref mut gc) = result.genomecov {
+        gc.finish();
     }
 
     Ok((result, rseqc_accums))
@@ -1307,6 +1337,7 @@ pub fn count_reads(
     rseqc_config: Option<&RseqcConfig>,
     rseqc_annotations: Option<&RseqcAnnotations>,
     qualimap_index: Option<&crate::rna::qualimap::QualimapIndex>,
+    bigwig: Option<&crate::config::BigwigConfig>,
     cram_tags: bam::CramTags,
     fc_options: FeatureCountsOptions,
     progress: Option<&ProgressBar>,
@@ -1485,6 +1516,8 @@ pub fn count_reads(
                         rseqc_annotations,
                         htslib_threads,
                         qualimap_index,
+                        bigwig,
+                        &tid_to_len,
                         cram_tags,
                         &gene_to_biotype,
                         num_biotypes,
@@ -1519,6 +1552,7 @@ pub fn count_reads(
             rseqc_config.map(|cfg| RseqcAccumulators::new(cfg, rseqc_annotations));
         let mut qualimap_accum: Option<crate::rna::qualimap::QualimapAccum> =
             qualimap_index.map(|_| crate::rna::qualimap::QualimapAccum::new(stranded));
+        let mut genomecov_accum = bigwig.map(|cfg| GenomeCovAccum::new(cfg, stranded));
 
         // Pre-compute resolved chromosome names for RSeQC tools
         // (apply chromosome prefix and mapping, same as parallel path)
@@ -1593,6 +1627,14 @@ pub fn count_reads(
                 }
             }
 
+            // --- bigWig genome coverage (bedtools genomecov equivalent) ---
+            if let Some(ref mut gc) = genomecov_accum {
+                let tid = record.tid();
+                if let Some(&len) = usize::try_from(tid).ok().and_then(|t| tid_to_len.get(t)) {
+                    gc.process_read(&record, tid as u32, len);
+                }
+            }
+
             // Resolve chromosome for gene counting
             let tid = record.tid();
             let chrom = if tid >= 0 && (tid as usize) < tid_to_rseqc_chrom.len() {
@@ -1618,6 +1660,10 @@ pub fn count_reads(
         }
 
         result.qualimap = qualimap_accum;
+        if let Some(ref mut gc) = genomecov_accum {
+            gc.finish();
+        }
+        result.genomecov = genomecov_accum;
         (result, rseqc_accums)
     };
 
@@ -1855,6 +1901,14 @@ pub fn count_reads(
             }
             _ => None,
         },
+        genomecov: merged.genomecov.map(|acc| {
+            let chrom_sizes: Vec<(String, u64)> = tid_to_name
+                .iter()
+                .cloned()
+                .zip(tid_to_len.iter().copied())
+                .collect();
+            acc.into_result(chrom_sizes)
+        }),
     })
 }
 

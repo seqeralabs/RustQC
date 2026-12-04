@@ -67,8 +67,8 @@ src/
   io.rs                          Shared I/O utilities (gzip-transparent file reading)
   gtf.rs                         GTF annotation file parser
   rna/
-    mod.rs                       Re-exports all submodules (bam_flags, dupradar, featurecounts,
-                                   preseq, qualimap, rng, rseqc)
+    mod.rs                       Re-exports all submodules (bam_flags, bigwig, dupradar,
+                                   featurecounts, preseq, qualimap, rng, rseqc)
     bam_flags.rs                 BAM flag constants
     dupradar/
       mod.rs                     Re-exports counting, dupmatrix, fitting, plots
@@ -80,6 +80,11 @@ src/
       mod.rs                     Re-exports output
       output.rs                  featureCounts-format output and biotype counting
     preseq.rs                    preseq lc_extrap library complexity extrapolation
+    bigwig/
+      mod.rs                     Re-exports accumulator, output and writer
+      accumulator.rs             bedtools genomecov streaming coverage accumulation
+      output.rs                  Per-track bigWig output (file names, scaling)
+      writer.rs                  bigWig file writer (bedGraphToBigWig layout and zoom levels)
     rng.rs                       MT19937 + libstdc++ binomial port for preseq bootstrap
     qualimap/
       mod.rs                     Re-exports accumulator, coverage, index, output, plots, report

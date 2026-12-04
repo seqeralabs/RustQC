@@ -98,6 +98,24 @@ Qualimap rnaseq report.
 - Website: [qualimap.conesalab.org](http://qualimap.conesalab.org/)
 - Publication: [doi.org/10.1093/bioinformatics/bts503](https://doi.org/10.1093/bioinformatics/bts503)
 
+## bigWig coverage tracks
+
+RustQC writes genome-wide bigWig coverage tracks that match
+[bedtools](https://github.com/arq5x/bedtools2) `genomecov` followed by UCSC
+`bedClip` and `bedGraphToBigWig`, with nf-core/rnaseq's settings by default.
+See the [bigWig](../rna/bigwig/) page for output files, options, and
+validation details.
+
+> Quinlan AR, Hall IM. BEDTools: a flexible suite of utilities for comparing
+> genomic features. *Bioinformatics*. 2010;26(6):841-842.
+
+- bedtools: [github.com/arq5x/bedtools2](https://github.com/arq5x/bedtools2)
+- Publication: [doi.org/10.1093/bioinformatics/btq033](https://doi.org/10.1093/bioinformatics/btq033)
+- bigWig format (UCSC): Kent WJ, Zweig AS, Barber G, Hinrichs AS, Karolchik D.
+  BigWig and BigBed: enabling browsing of large distributed datasets.
+  *Bioinformatics*. 2010;26(17):2204-2207.
+  [doi.org/10.1093/bioinformatics/btq351](https://doi.org/10.1093/bioinformatics/btq351)
+
 ## Key dependencies
 
 RustQC is built with the following open-source Rust libraries:

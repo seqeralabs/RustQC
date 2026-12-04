@@ -19,7 +19,7 @@ settings live under a top-level `rna:` key, matching the `rustqc rna` subcommand
 
 :::note
 The `rna:` section controls all tools: dupRadar, featureCounts, the RSeQC tools
-(including TIN and split_bam), Qualimap, preseq, and samtools. Each tool has an `enabled` toggle
+(including TIN and split_bam), Qualimap, bigWig coverage tracks, preseq, and samtools. Each tool has an `enabled` toggle
 and tool-specific parameter overrides where applicable.
 CLI flags take precedence over config file values.
 :::
@@ -166,6 +166,14 @@ Run `rustqc rna --help` to see the associated environment variable for each flag
 | `RUSTQC_PRESEQ_STEP_SIZE` | `--preseq-step-size` |
 | `RUSTQC_PRESEQ_N_BOOTSTRAPS` | `--preseq-n-bootstraps` |
 | `RUSTQC_PRESEQ_SEG_LEN` | `--preseq-seg-len` |
+| `RUSTQC_SKIP_BIGWIG` | `--skip-bigwig` |
+| `RUSTQC_BIGWIG_TRACKS` | `--bigwig-tracks` |
+| `RUSTQC_BIGWIG_SPLIT` | `--bigwig-split` |
+| `RUSTQC_BIGWIG_DU` | `--bigwig-du` |
+| `RUSTQC_BIGWIG_SCALE` | `--bigwig-scale` |
+| `RUSTQC_BIGWIG_BGA` | `--bigwig-bga` |
+| `RUSTQC_BIGWIG_READ_END` | `--bigwig-read-end` |
+| `RUSTQC_BIGWIG_FRAGMENT_SIZE` | `--bigwig-fragment-size` |
 
 ## Full example
 
@@ -245,6 +253,17 @@ rna:
   # Qualimap RNA-Seq QC
   qualimap:
     enabled: true
+
+  # bigWig genome coverage tracks (bedtools genomecov, nf-core/rnaseq compatible)
+  bigwig:
+    enabled: true
+    # tracks: [combined, forward, reverse] # Default: combined, plus forward/reverse if stranded
+    split: true # -split
+    du: true # -du
+    scale: 1.0 # -scale
+    bga: false # -bga
+    # read_end: 5p # -5 (5p) or -3 (3p)
+    # fragment_size: 200 # -fs
 
   # Library complexity (preseq lc_extrap)
   preseq:
@@ -619,6 +638,46 @@ gene body coverage profiling (100 percentile bins, 5' to 3'), 5'/3' bias metrics
 read origin classification (exonic/intronic/intergenic), strand-specificity
 estimation, and splice junction motif counting. Produces Qualimap-compatible
 output files parseable by MultiQC.
+
+## bigwig
+
+```yaml
+rna:
+  bigwig:
+    enabled: true # Set to false to skip bigWig coverage tracks
+    tracks: [combined, forward, reverse] # Default: combined, plus forward/reverse if stranded
+    split: true # bedtools genomecov -split
+    du: true # -du (strand tracks only)
+    scale: 1.0 # -scale
+    bga: false # -bga: write zero-coverage spans
+    read_end: 5p # -5 (5p) or -3 (3p); unset by default
+    fragment_size: 200 # -fs; unset by default
+```
+
+Writes genome-wide bigWig coverage tracks to the `bigwig/` subdirectory, the
+same as `bedtools genomecov` followed by `bedClip` and `bedGraphToBigWig`. The
+defaults give the files that nf-core/rnaseq publishes:
+
+- `{sample}.bigWig`: all reads (`-split -bg`)
+- `{sample}.forward.bigWig` and `{sample}.reverse.bigWig`, for stranded
+  libraries only: `-split -du -strand +/- -bg`, with the `+`/`-` filters
+  swapped for reverse-stranded libraries
+
+| Key | Default | bedtools | Description |
+|-----|---------|----------|-------------|
+| `enabled` | `true` | | Write the tracks. CLI: `--skip-bigwig` |
+| `tracks` | see description | `-strand` | List of `combined`, `forward`, `reverse`. Unset: `combined`, plus `forward` and `reverse` for stranded libraries. CLI: `--bigwig-tracks` |
+| `split` | `true` | `-split` | Split reads at `N` CIGAR operations. CLI: `--bigwig-split[=BOOL]` |
+| `du` | `true` | `-du` | Use the opposite strand for read 2 of a pair with a mapped mate, for the strand tracks. CLI: `--bigwig-du[=BOOL]` |
+| `scale` | `1.0` | `-scale` | Multiply each depth by this factor. CLI: `--bigwig-scale` |
+| `bga` | `false` | `-bga` | Also write zero-coverage spans (as `0`, not as gaps). CLI: `--bigwig-bga[=BOOL]` |
+| `read_end` | unset | `-5` / `-3` | Count only the 5' (`5p`) or 3' (`3p`) base of each read. CLI: `--bigwig-read-end` |
+| `fragment_size` | unset | `-fs` | Extend each read to this length from its 5' end. CLI: `--bigwig-fragment-size` |
+
+No GTF annotation is used for the coverage, but `--gtf` is still required by
+`rustqc rna`. See [bigWig Coverage Tracks](../rna/bigwig/) for the exact
+bedtools command for each file, the read filters, and how to reproduce the
+nf-core/rnaseq files.
 
 ## preseq
 

@@ -168,6 +168,10 @@ pub struct RnaConfig {
     #[serde(default)]
     pub qualimap: QualimapConfig,
 
+    /// bigWig genome coverage track configuration.
+    #[serde(default)]
+    pub bigwig: BigwigConfig,
+
     /// split_bam (RSeQC `split_bam.py`) BED region classification configuration.
     #[serde(default)]
     pub split_bam: SplitBamConfig,
@@ -755,6 +759,112 @@ pub struct QualimapConfig {
 impl Default for QualimapConfig {
     fn default() -> Self {
         Self { enabled: true }
+    }
+}
+
+/// A bigWig coverage track. `forward`/`reverse` name the transcript strand, so
+/// for a reverse-stranded library `forward` counts reads on the `-` strand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BigwigTrack {
+    /// All reads (`{sample}.bigWig`).
+    Combined,
+    /// Forward-strand transcripts (`{sample}.forward.bigWig`).
+    Forward,
+    /// Reverse-strand transcripts (`{sample}.reverse.bigWig`).
+    Reverse,
+}
+
+impl std::fmt::Display for BigwigTrack {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Combined => "combined",
+            Self::Forward => "forward",
+            Self::Reverse => "reverse",
+        })
+    }
+}
+
+/// Count only one end of each read (bedtools genomecov `-5` / `-3`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Deserialize)]
+pub enum ReadEnd {
+    /// The 5' end (`-5`).
+    #[value(name = "5p")]
+    #[serde(rename = "5p")]
+    FivePrime,
+    /// The 3' end (`-3`).
+    #[value(name = "3p")]
+    #[serde(rename = "3p")]
+    ThreePrime,
+}
+
+/// Configuration for bigWig genome coverage tracks (`bedtools genomecov` +
+/// `bedClip` + `bedGraphToBigWig`).
+///
+/// The defaults reproduce nf-core/rnaseq: a combined `-split -bg` track, plus
+/// `-split -du -strand +/- -bg` forward/reverse tracks for stranded libraries.
+///
+/// Example:
+/// ```yaml
+/// bigwig:
+///   enabled: true
+///   tracks: [combined, forward, reverse]
+///   split: true
+///   du: true
+///   scale: 1.0
+///   bga: false
+///   read_end: 5p
+///   fragment_size: 200
+/// ```
+#[derive(Debug, Deserialize)]
+#[serde(default)]
+pub struct BigwigConfig {
+    /// Whether to generate bigWig coverage tracks. Defaults to true.
+    pub enabled: bool,
+    /// Tracks to write. Unset: `combined`, plus `forward` and `reverse` for
+    /// stranded libraries.
+    pub tracks: Option<Vec<BigwigTrack>>,
+    /// Split reads at `N` CIGAR operations (`-split`). Defaults to true.
+    pub split: bool,
+    /// Flip the strand of read 2 for strand filtering (`-du`). Defaults to true.
+    pub du: bool,
+    /// Multiply every depth by this factor (`-scale`). Defaults to 1.0.
+    pub scale: f32,
+    /// Also write zero-coverage spans (`-bga`). Defaults to false.
+    pub bga: bool,
+    /// Count only the 5' or 3' end of each read (`-5` / `-3`).
+    pub read_end: Option<ReadEnd>,
+    /// Extend each read to this fragment size (`-fs`).
+    pub fragment_size: Option<u32>,
+}
+
+impl Default for BigwigConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            tracks: None,
+            split: true,
+            du: true,
+            scale: 1.0,
+            bga: false,
+            read_end: None,
+            fragment_size: None,
+        }
+    }
+}
+
+impl BigwigConfig {
+    /// The tracks to write for a library of the given strandedness.
+    pub fn tracks_for(&self, stranded: Strandedness) -> Vec<BigwigTrack> {
+        match &self.tracks {
+            Some(tracks) => tracks.clone(),
+            None if stranded == Strandedness::Unstranded => vec![BigwigTrack::Combined],
+            None => vec![
+                BigwigTrack::Combined,
+                BigwigTrack::Forward,
+                BigwigTrack::Reverse,
+            ],
+        }
     }
 }
 
@@ -1605,6 +1715,30 @@ preseq:
 
     fn rna(yaml: &str) -> RnaConfig {
         serde_yaml_ng::from_str(yaml).unwrap()
+    }
+
+    #[test]
+    fn test_bigwig_config() {
+        let cfg: RnaConfig = serde_yaml_ng::from_str("bigwig: {}").unwrap();
+        assert!(cfg.bigwig.enabled);
+        assert!(cfg.bigwig.split && cfg.bigwig.du && !cfg.bigwig.bga);
+        assert_eq!(
+            cfg.bigwig.tracks_for(Strandedness::Unstranded),
+            vec![BigwigTrack::Combined]
+        );
+        assert_eq!(cfg.bigwig.tracks_for(Strandedness::Reverse).len(), 3);
+
+        let yaml = "bigwig:\n  tracks: [forward]\n  split: false\n  du: false\n  scale: 0.5\n  bga: true\n  read_end: 3p\n  fragment_size: 150\n";
+        let cfg: RnaConfig = serde_yaml_ng::from_str(yaml).unwrap();
+        let bw = &cfg.bigwig;
+        assert_eq!(
+            bw.tracks_for(Strandedness::Unstranded),
+            vec![BigwigTrack::Forward]
+        );
+        assert!(!bw.split && !bw.du && bw.bga);
+        assert_eq!(bw.scale, 0.5);
+        assert_eq!(bw.read_end, Some(ReadEnd::ThreePrime));
+        assert_eq!(bw.fragment_size, Some(150));
     }
 
     #[test]

@@ -5,6 +5,7 @@
 
 pub mod bam;
 pub mod bam_flags;
+pub mod bigwig;
 pub mod dupradar;
 pub mod featurecounts;
 pub(crate) mod fonts;
