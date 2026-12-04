@@ -1121,6 +1121,48 @@ fn test_split_bam_matches_rseqc() {
     }
 }
 
+#[test]
+fn test_split_bam_preserves_expected_unmapped_mapq() {
+    let root = unique_test_dir("split-bam-mapq");
+    let data = Path::new("tests/data/unmapped_sweep");
+    let bed = root.join("all.bed");
+    fs::write(&bed, "chr1\t0\t1000\nchr2\t0\t1000\n").unwrap();
+    let bam_input = root.join("unavailable.bam");
+    write_bam_fixture(
+        &bam_input,
+        &[("chr1", 1000)],
+        &["unmapped\t4\t*\t0\t255\t*\t*\t0\t0\tACGT\tIIII"],
+    );
+
+    for (input, expected_mapq) in [
+        (data.join("multi_ref_slice.cram"), vec![0, 0, 0]),
+        (bam_input, vec![255]),
+    ] {
+        let sample = input.file_stem().unwrap().to_str().unwrap();
+        let outdir = root.join(sample);
+        let output = Command::new(rustqc_binary())
+            .args(["rna", "--tools", "split_bam", "--split-bam-write-bams"])
+            .arg("--split-bam-bed")
+            .arg(&bed)
+            .arg("--reference")
+            .arg(data.join("sweep.fa"))
+            .arg("--outdir")
+            .arg(&outdir)
+            .arg(&input)
+            .output()
+            .expect("Failed to execute rustqc");
+        assert!(
+            output.status.success(),
+            "rustqc failed for {sample}:\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let (_, reads) = read_bam(&outdir.join(format!("rseqc/split_bam/{sample}.junk.bam")));
+        let mapq: Vec<_> = reads.iter().map(bam::Record::mapq).collect();
+        assert_eq!(mapq, expected_mapq, "Unmapped MAPQ for {sample}");
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
 /// Config-file activation, no BAMs by default, and BED names matched against
 /// alignment names even when a GTF chromosome mapping renames a contig
 /// (chr2 → gtf_chr2 for GTF lookups; the BED's chr2 blocks must still apply).

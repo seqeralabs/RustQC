@@ -731,6 +731,8 @@ rustqc rna sample.markdup.bam --gtf genes.gtf \
 
 The BAM files keep the input header unchanged and the records in input order,
 matching `split_bam.py`.
+For CRAM inputs, the exported BAMs use MAPQ 0 for unmapped reads whose mapping
+quality was omitted by CRAM, matching htslib's decoding.
 
 ### Configuration
 
