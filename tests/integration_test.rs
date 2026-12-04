@@ -1177,7 +1177,7 @@ fn test_split_bam_off_without_bed() {
 // samtools flagstat / stats parity for QC-failed and dual-flagged records
 //
 // Cases adapted from seqeralabs/RustQC#175 (Nico DeVeaux) and #131
-// (Benjamin Demaille). Expected text is samtools 1.22.1 output.
+// (Benjamin Demaille). Expected text is samtools 1.25 output.
 // ===================================================================
 
 /// The two plain mapped reads every flagstat case sits between, so that some
@@ -1308,7 +1308,7 @@ fn test_flagstat_qc_failed_duplicate_counts_as_duplicate() {
 }
 
 /// SECONDARY takes priority over SUPPLEMENTARY, in flagstat and in the
-/// `stats` summary numbers alike (samtools 1.22.1 `flagstat_loop` and
+/// `stats` summary numbers alike (samtools 1.25 `flagstat_loop` and
 /// `stats.c`): a record with both flags is secondary only.
 #[test]
 fn test_secondary_supplementary_overlap_counts_secondary_only() {
@@ -1392,7 +1392,7 @@ fn test_flagstat_secondary_supplementary_qcfail_duplicate() {
 
 /// SAM lines for every 12-bit flag in three placements: mate on the same
 /// contig, mate on the other contig (MAPQ 60), and mate on the other contig
-/// with MAPQ 3. `tests/expected/samtools/all_flags.*` is samtools 1.22.1's
+/// with MAPQ 3. `tests/expected/samtools/all_flags.*` is samtools 1.25's
 /// output for exactly these records (see the README there).
 fn all_flags_sam_lines() -> Vec<String> {
     let mut chr1 = Vec::new();
@@ -1412,7 +1412,7 @@ fn all_flags_sam_lines() -> Vec<String> {
     chr1
 }
 
-/// Every flag, against the unmodified samtools 1.22.1 golden output, on both
+/// Every flag, against the unmodified samtools 1.25 golden output, on both
 /// the serial and per-contig parallel paths: all of `flagstat` and the `SN`
 /// section of `stats`.
 #[test]
@@ -1454,6 +1454,72 @@ fn test_samtools_flagstat_and_stats_match_on_every_flag() {
     }
 }
 
+/// The samtools 1.25 `stats` regression inputs for the changes since 1.22.1
+/// (`tests/data/samtools_stats/`): a spliced read past the coverage buffer,
+/// a read longer than the buffer, duplicate-flagged supplementary records and
+/// pairs with TLEN 0. All non-comment lines must match samtools 1.25.
+#[test]
+fn test_samtools_stats_matches_1_25_regression_inputs() {
+    for name in [
+        "20_spliced",
+        "21_mixed_lengths",
+        "22_dup_supp",
+        "23_isize_zero",
+    ] {
+        let sam = fs::read_to_string(format!("tests/data/samtools_stats/{name}.sam")).unwrap();
+        let chroms: Vec<(String, u64)> = sam
+            .lines()
+            .filter(|l| l.starts_with("@SQ"))
+            .map(|l| {
+                let tag = |t: &str| {
+                    l.split('\t')
+                        .find_map(|f| f.strip_prefix(t))
+                        .unwrap()
+                        .to_string()
+                };
+                (tag("SN:"), tag("LN:").parse().unwrap())
+            })
+            .collect();
+        let chrom_refs: Vec<(&str, u64)> = chroms.iter().map(|(c, l)| (c.as_str(), *l)).collect();
+        let records: Vec<&str> = sam.lines().filter(|l| !l.starts_with('@')).collect();
+        let expected = fs::read_to_string(format!("tests/expected/samtools/{name}.stats")).unwrap();
+
+        for threads in [1, 2] {
+            let root = unique_test_dir(&format!("stats-{name}-t{threads}"));
+            let bam_path = root.join(format!("{name}.bam"));
+            let gtf_path = root.join("a.gtf");
+            let outdir = root.join("out");
+            fs::create_dir_all(&outdir).unwrap();
+            // One gene over the whole contig, so that every read is assigned.
+            let len = chroms[0].1;
+            fs::write(
+                &gtf_path,
+                format!(
+                    "ref\tt\tgene\t1\t{len}\t.\t+\t.\tgene_id \"g1\"; gene_name \"g1\";\n\
+                     ref\tt\texon\t1\t{len}\t.\t+\t.\tgene_id \"g1\"; transcript_id \"t1\"; exon_number \"1\";\n"
+                ),
+            )
+            .unwrap();
+            write_bam_fixture(&bam_path, &chrom_refs, &records);
+
+            let output = run_rustqc_custom(&outdir, &bam_path, &gtf_path, threads, true, &[]);
+            assert!(
+                output.status.success(),
+                "rustqc failed on {name} with --threads {threads}:\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let stats = fs::read_to_string(outdir.join(format!("samtools/{name}.stats"))).unwrap();
+            let data: String = stats
+                .lines()
+                .filter(|l| !l.starts_with('#'))
+                .map(|l| format!("{l}\n"))
+                .collect();
+            assert_eq!(data, expected, "{name} stats with --threads {threads}");
+            let _ = fs::remove_dir_all(root);
+        }
+    }
+}
+
 // ===================================================================
 // Unmapped sweep on the parallel path
 // ===================================================================
@@ -1461,7 +1527,7 @@ fn test_samtools_flagstat_and_stats_match_on_every_flag() {
 /// A placed unmapped mate (0x4 with a reference) in the last reference's final
 /// 16 kb, plus two unplaced reads. The parallel path's unmapped sweep must not
 /// count the placed mate a second time. Expected text is `samtools flagstat`
-/// 1.22.1 output for this input.
+/// 1.25 output for this input.
 #[test]
 fn test_parallel_unmapped_sweep_counts_placed_unmapped_mate_once() {
     let expected = "\
@@ -1526,7 +1592,7 @@ fn test_parallel_unmapped_sweep_counts_placed_unmapped_mate_once() {
 /// The same records as a samtools-written CRAM holding all of them in one
 /// multi-reference slice: each per-reference fetch on the parallel path must
 /// return only its own reference's records. Expected text is `samtools
-/// flagstat` 1.22.1 output for this file.
+/// flagstat` 1.25 output for this file.
 #[test]
 fn test_parallel_cram_multi_reference_slice_counts_each_record_once() {
     let expected = "\

@@ -296,7 +296,7 @@ mod tests {
     }
 
     // ------------------------------------------------------------------------
-    // Oracle: samtools 1.22.1 `flagstat_loop` and `out_fmt_default`
+    // Oracle: samtools 1.25 `flagstat_loop` and `out_fmt_default`
     // (bam_stat.c), transcribed independently of `FlagstatCounts`.
     // Test cases adapted from seqeralabs/RustQC#175 (Nico DeVeaux).
     // ------------------------------------------------------------------------
@@ -582,7 +582,7 @@ mod tests {
 
     #[test]
     fn large_counter_percentages_match_samtools_c() {
-        // samtools 1.22.1 bam_stat.c percent():
+        // samtools 1.25 bam_stat.c percent():
         // sprintf(buffer, "%.2f%%", (float)n / total * 100.0).
         // Expected strings were checked by compiling that C function unchanged.
         let cases = [

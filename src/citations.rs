@@ -25,7 +25,7 @@ const DUPRADAR: Citation = Citation {
 };
 
 const FEATURECOUNTS: Citation = Citation {
-    heading: "featureCounts / Subread (v2.0.6)",
+    heading: "featureCounts / Subread (v2.1.1)",
     description: "RustQC produces featureCounts-compatible gene-level read counts.",
     reference: "Liao Y, Smyth GK, Shi W. featureCounts: an efficient general purpose program for assigning sequence reads to genomic features. *Bioinformatics*. 2014;30(7):923-930.",
     url: "http://subread.sourceforge.net/",
@@ -49,7 +49,7 @@ const PRESEQ: Citation = Citation {
 };
 
 const SAMTOOLS: Citation = Citation {
-    heading: "Samtools (v1.22.1)",
+    heading: "Samtools (v1.25)",
     description: "RustQC produces Samtools-compatible flagstat, idxstats, and stats output.",
     reference: "Danecek P, Bonfield JK, Liddle J, et al. Twelve years of Samtools and BCFtools. *GigaScience*. 2021;10(2):giab008.",
     url: "http://www.htslib.org/",

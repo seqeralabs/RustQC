@@ -275,10 +275,19 @@ came from rounding and floating-point precision details of the samtools
 calculation, which RustQC now reproduces, so every data line of the GCD section
 matches as well.
 
-RustQC reproduces `samtools stats` 1.22.1 run without options on a
-coordinate-sorted BAM. One case is known to differ: the coverage distribution
-(`COV`) when reads are 300 bases or longer, because samtools then resizes its
-coverage buffer and drops part of the pending coverage.
+RustQC reproduces `samtools stats` 1.25 run without options on a
+coordinate-sorted BAM, the version nf-core/rnaseq uses. Since 1.25, samtools
+counts the coverage distribution (`COV`) without wrapping long spliced
+alignments around its coverage buffer, leaves secondary and supplementary
+records out of *reads duplicated* and *bases duplicated*, and leaves pairs with
+TLEN 0 out of the insert size average and standard deviation. RustQC follows
+all three changes. One rare case is known to differ in `COV`: samtools does not
+count one position when a read at the last start position before a gap or the
+end of a contig has an aligned block that ends exactly one buffer size (1500
+times a power of two bases) after the read start.
+
+The `flagstat` and `idxstats` outputs of samtools 1.25 are the same as those of
+1.22.1.
 
 <details>
 <summary>Large dataset (GM12878)</summary>

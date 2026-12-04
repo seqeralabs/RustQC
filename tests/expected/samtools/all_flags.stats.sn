@@ -9,7 +9,7 @@ SN	reads mapped and paired:	384	# paired-end technology bit set + both mates map
 SN	reads unmapped:	1536
 SN	reads properly paired:	192	# proper-pair bit set
 SN	reads paired:	1536	# paired-end technology bit set
-SN	reads duplicated:	3072	# PCR or optical duplicate bit set
+SN	reads duplicated:	1536	# PCR or optical duplicate bit set
 SN	reads MQ0:	0	# mapped and MQ=0
 SN	reads QC failed:	1536
 SN	non-primary alignments:	6144
@@ -20,7 +20,7 @@ SN	total last fragment length:	1536	# ignores clipping
 SN	bases mapped:	6144	# ignores clipping
 SN	bases mapped (cigar):	12288	# more accurate
 SN	bases trimmed:	0
-SN	bases duplicated:	12288
+SN	bases duplicated:	6144
 SN	mismatches:	0	# from NM fields
 SN	error rate:	0.000000e+00	# mismatches / bases mapped (cigar)
 SN	average length:	4

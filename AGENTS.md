@@ -333,6 +333,9 @@ is not running (only dupRadar needs duplicate-marked input).
 - RSeQC 5.0.4 parity fixtures for these two (`tests/data/test_genes.bed`,
   `tests/data/read_gc/test.dna.bam`, `tests/expected/rseqc/`) came from upstream
   runs (`geneBody_coverage.py` on `tests/data/test.bam`, `read_GC.py -q 30`); do not edit by hand.
+- samtools parity fixtures (`tests/expected/samtools/`, inputs in `tests/data/samtools_stats/`)
+  come from samtools 1.25, the version nf-core/rnaseq uses; regenerate them with the commands
+  in `tests/expected/samtools/README.md`, do not edit by hand.
 - Under `rna:`, there are also sections for `preseq:`, `qualimap:`, `bigwig:`,
   `flagstat:`, `idxstats:`, and `samtools_stats:`. Each has an `enabled: bool` toggle.
   `bigwig:` mirrors `bedtools genomecov` options: `tracks` (`combined`/`forward`/`reverse`;
