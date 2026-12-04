@@ -27,7 +27,7 @@ path = "src/main.rs"
 clap = { version = "4", features = ["derive", "env"] }
 
 # BAM file reading (pure Rust, replaces rust-htslib)
-noodles = { version = "0.111", features = ["bam", "sam", "cram", "csi", "bgzf", "core", "fasta"] }
+noodles = { version = "0.120", features = ["bam", "sam", "cram", "csi", "bgzf", "core", "fasta"] }
 
 # Self-referential structs: lets the CRAM backends hold a noodles streaming
 # iterator alongside the reader it borrows, so CRAM reads stream one container
