@@ -3,9 +3,9 @@
 //! A collection of Rust-based QC tools for bioinformatics.
 //! The `rna` subcommand runs all RNA-Seq QC analyses in a single pass:
 //! dupRadar duplication rate analysis, featureCounts-compatible gene counting,
-//! 9 RSeQC-equivalent tools (bam_stat, infer_experiment, read_duplication,
+//! 11 RSeQC-equivalent tools (bam_stat, infer_experiment, read_duplication,
 //! read_distribution, junction_annotation, junction_saturation, inner_distance, TIN,
-//! and split_bam when a BED file is given),
+//! geneBody_coverage, read_GC, and split_bam when a BED file is given),
 //! preseq library complexity extrapolation, samtools-compatible outputs
 //! (flagstat, idxstats, stats), Qualimap gene body coverage profiling, and
 //! nf-core/rnaseq-compatible bigWig coverage tracks.
@@ -199,6 +199,12 @@ fn run_rna(args: cli::RnaArgs, ui: &Ui) -> Result<()> {
     }
     if args.skip_read_duplication {
         config.read_duplication.enabled = false;
+    }
+    if args.skip_gene_body_coverage {
+        config.gene_body_coverage.enabled = false;
+    }
+    if args.skip_read_gc {
+        config.read_gc.enabled = false;
     }
     if args.skip_preseq {
         config.preseq.enabled = false;
@@ -554,6 +560,15 @@ fn run_rna(args: cli::RnaArgs, ui: &Ui) -> Result<()> {
         }
     };
 
+    let gene_body_index = if config.gene_body_coverage.enabled {
+        ui.detail("Building gene body coverage index...");
+        Some(rna::rseqc::gene_body_coverage::GeneBodyIndex::from_genes(
+            &genes,
+        ))
+    } else {
+        None
+    };
+
     let chrom_mapping = config.alignment_to_gtf_mapping();
     let chrom_prefix = config.chromosome_prefix().map(|s| s.to_owned());
 
@@ -628,7 +643,7 @@ fn run_rna(args: cli::RnaArgs, ui: &Ui) -> Result<()> {
         exon_bitset: exon_bitset.as_ref(),
         transcript_tree: transcript_tree.as_ref(),
         mapq_cut: args.mapq_cut,
-        infer_experiment_sample_size: config.infer_experiment.sample_size.unwrap_or(200_000),
+        infer_experiment_sample_size: config.infer_experiment.sample_size.unwrap_or(u64::MAX),
         min_intron: config.junction_annotation.min_intron.unwrap_or(50),
         junction_saturation_min_coverage: config.junction_saturation.min_coverage.unwrap_or(1),
         junction_saturation_percentile_floor: config
@@ -654,6 +669,7 @@ fn run_rna(args: cli::RnaArgs, ui: &Ui) -> Result<()> {
         split_bam_regions: split_bam_regions.as_ref(),
         gtf_path: &args.gtf,
         sample_name_override: effective_sample_name,
+        gene_body_index: gene_body_index.as_ref(),
     };
 
     // Step 2: Process all alignment files (in parallel when multiple)
@@ -901,6 +917,8 @@ struct SharedParams<'a> {
     split_bam_regions: Option<&'a rna::rseqc::split_bam::SplitBamRegions>,
     /// Path to GTF file (for Qualimap report output).
     gtf_path: &'a str,
+    /// Pre-built sampled positions for gene body coverage (from GTF).
+    gene_body_index: Option<&'a rna::rseqc::gene_body_coverage::GeneBodyIndex>,
 }
 
 // ============================================================================
@@ -1106,6 +1124,9 @@ fn process_single_bam(
         preseq_enabled: config.preseq.enabled,
         preseq_max_segment_length: config.preseq.max_segment_length,
         split_bam_enabled: split_bam_lookup.is_some(),
+        gene_body_coverage_enabled: config.gene_body_coverage.enabled
+            && params.gene_body_index.is_some_and(|i| !i.is_empty()),
+        read_gc_enabled: config.read_gc.enabled,
     };
 
     let rseqc_annotations = RseqcAnnotations {
@@ -1116,6 +1137,7 @@ fn process_single_bam(
         transcript_tree: params.transcript_tree,
         tin_index: params.tin_index,
         split_bam: split_bam_lookup.as_ref(),
+        gene_body_index: params.gene_body_index,
     };
 
     let any_rseqc_enabled = rseqc_config.bam_stat_enabled
@@ -1127,7 +1149,9 @@ fn process_single_bam(
         || rseqc_config.inner_distance_enabled
         || rseqc_config.preseq_enabled
         || rseqc_config.tin_enabled
-        || rseqc_config.split_bam_enabled;
+        || rseqc_config.split_bam_enabled
+        || rseqc_config.gene_body_coverage_enabled
+        || rseqc_config.read_gc_enabled;
 
     // === Build Qualimap exon index (if enabled) ===
     let qualimap_index = if params.config.qualimap.enabled {
@@ -2037,6 +2061,7 @@ fn write_rseqc_outputs(
         };
         std::fs::create_dir_all(&preseq_dir)?;
         let output_path = preseq_dir.join(format!("{}.lc_extrap.txt", sample_name));
+        let skipped_path = preseq_dir.join(format!("{}.preseq_skipped.txt", sample_name));
         accum.finalize();
         let total_reads = accum.total_fragments;
         let n_distinct = accum.n_distinct();
@@ -2059,6 +2084,7 @@ fn write_rseqc_outputs(
                     &output_path,
                     params.config.preseq.confidence_level,
                 )?;
+                remove_stale_preseq_output(&skipped_path)?;
                 let p = output_path.display().to_string();
                 ui.output_item("preseq", &p);
                 ui.output_detail(&format!("{} extrapolation points", result.curve.len(),));
@@ -2066,12 +2092,95 @@ fn write_rseqc_outputs(
             }
             Err(e) => {
                 ui.warn(&format!("preseq: skipped — {}", e));
+                rna::preseq::write_skipped_output(&skipped_path, &e.to_string())?;
+                remove_stale_preseq_output(&output_path)?;
+                let p = skipped_path.display().to_string();
+                ui.output_item("preseq status", &p);
+                written.push(("preseq status".into(), p));
             }
         }
+    }
+
+    // --- gene body coverage (5' -> 3') ---
+    if let (Some(accum), Some(index)) = (accums.gene_body, params.gene_body_index) {
+        let gbc_dir = if flat {
+            outdir.to_path_buf()
+        } else {
+            outdir.join("rseqc").join("gene_body_coverage")
+        };
+        std::fs::create_dir_all(&gbc_dir)?;
+        let result = accum.into_result(index);
+
+        let txt_path = gbc_dir.join(format!("{}.geneBodyCoverage.txt", sample_name));
+        rna::rseqc::gene_body_coverage::write_gene_body_coverage(&result, sample_name, &txt_path)?;
+
+        let prefix = gbc_dir.join(sample_name).display().to_string();
+        let r_path = gbc_dir.join(format!("{}.geneBodyCoverage.r", sample_name));
+        rna::rseqc::gene_body_coverage::write_gene_body_r_script(
+            &result,
+            sample_name,
+            &prefix,
+            &r_path,
+        )?;
+
+        let plot_path = gbc_dir.join(format!("{}.geneBodyCoverage.curves.png", sample_name));
+        rna::rseqc::plots::gene_body_coverage_plot(&result, sample_name, &plot_path)?;
+
+        let p = gbc_dir.display().to_string();
+        ui.output_item("gene_body_coverage", &format!("{p}/{sample_name}.*"));
+        ui.output_detail(&format!(
+            "{} transcripts profiled",
+            format_count(result.num_transcripts as u64)
+        ));
+        written.push(("gene_body_coverage".into(), p));
+    }
+
+    // --- read GC distribution ---
+    if let Some(accum) = accums.read_gc {
+        let gc_dir = if flat {
+            outdir.to_path_buf()
+        } else {
+            outdir.join("rseqc").join("read_gc")
+        };
+        std::fs::create_dir_all(&gc_dir)?;
+        let result = accum.into_result();
+
+        let xls_path = gc_dir.join(format!("{}.GC.xls", sample_name));
+        rna::rseqc::read_gc::write_gc_table(&result, &xls_path)?;
+
+        let prefix = gc_dir.join(sample_name).display().to_string();
+        let r_path = gc_dir.join(format!("{}.GC_plot.r", sample_name));
+        rna::rseqc::read_gc::write_gc_r_script(&result, &prefix, &r_path)?;
+
+        let plot_path = gc_dir.join(format!("{}.GC_plot.png", sample_name));
+        rna::rseqc::plots::read_gc_plot(&result, sample_name, &plot_path)?;
+
+        if result.missing_sequence > 0 {
+            ui.warn(&format!(
+                "read_GC: {} reads had no stored sequence and were skipped",
+                format_count(result.missing_sequence)
+            ));
+        }
+
+        let p = gc_dir.display().to_string();
+        ui.output_item("read_GC", &format!("{p}/{sample_name}.*"));
+        if let Some(mean) = result.mean_gc() {
+            ui.output_detail(&format!("mean GC {:.2}%", mean));
+        }
+        written.push(("read_GC".into(), p));
     }
 
     Ok(RseqcOutputs {
         written,
         infer_experiment: infer_experiment_result,
     })
+}
+
+fn remove_stale_preseq_output(path: &Path) -> Result<()> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e)
+            .with_context(|| format!("Failed to remove stale preseq output: {}", path.display())),
+    }
 }

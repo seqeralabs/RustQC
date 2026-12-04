@@ -179,6 +179,14 @@ pub struct RnaConfig {
     /// CRAM input handling.
     #[serde(default)]
     pub cram: CramConfig,
+
+    /// Gene body coverage (RSeQC geneBody_coverage) configuration.
+    #[serde(default)]
+    pub gene_body_coverage: GeneBodyCoverageConfig,
+
+    /// Read GC distribution (RSeQC read_GC) configuration.
+    #[serde(default)]
+    pub read_gc: ReadGcConfig,
 }
 
 impl RnaConfig {
@@ -435,7 +443,8 @@ pub struct InferExperimentConfig {
     /// Whether to run infer_experiment analysis. Defaults to true.
     pub enabled: bool,
 
-    /// Maximum number of reads to sample for strandedness inference.
+    /// Maximum number of usable reads to sample for strandedness inference.
+    /// When unset, processes all reads.
     /// Can be overridden by `--infer-experiment-sample-size` CLI flag.
     pub sample_size: Option<u64>,
 }
@@ -856,6 +865,49 @@ impl BigwigConfig {
                 BigwigTrack::Reverse,
             ],
         }
+    }
+}
+
+/// Configuration for gene body coverage profiling (RSeQC `geneBody_coverage.py`).
+///
+/// Profiles read coverage along the gene body from 5' to 3' in 100 percentile
+/// bins — the standard signal for RNA degradation and 3'-end bias.
+///
+/// Example:
+/// ```yaml
+/// gene_body_coverage:
+///   enabled: true
+/// ```
+#[derive(Debug, Deserialize)]
+#[serde(default)]
+pub struct GeneBodyCoverageConfig {
+    /// Whether to profile gene body coverage. Defaults to true.
+    pub enabled: bool,
+}
+
+impl Default for GeneBodyCoverageConfig {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
+}
+
+/// Configuration for the read GC distribution (RSeQC `read_GC.py`).
+///
+/// Example:
+/// ```yaml
+/// read_gc:
+///   enabled: true
+/// ```
+#[derive(Debug, Deserialize)]
+#[serde(default)]
+pub struct ReadGcConfig {
+    /// Whether to compute the read GC distribution. Defaults to true.
+    pub enabled: bool,
+}
+
+impl Default for ReadGcConfig {
+    fn default() -> Self {
+        Self { enabled: true }
     }
 }
 

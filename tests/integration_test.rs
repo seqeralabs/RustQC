@@ -1946,3 +1946,309 @@ fn test_bigwig_per_strand_track_presence() {
 
     let _ = fs::remove_dir_all(root);
 }
+
+// ============================================================================
+// Gene body coverage / read GC (RSeQC geneBody_coverage.py / read_GC.py)
+// ============================================================================
+
+/// Reference gene body coverage profile for `tests/data/test.bam`.
+///
+/// Produced by RSeQC 5.05 (`geneBody_coverage.py`) using a BED12 file built
+/// from `tests/data/test.gtf` with the same representative-transcript choice
+/// RustQC makes (the transcript with the most exonic bases per gene).
+const EXPECTED_GENE_BODY_COVERAGE: [u64; 100] = [
+    4, 10, 15, 15, 14, 17, 14, 13, 17, 16, //
+    15, 19, 20, 19, 24, 24, 32, 35, 35, 29, //
+    29, 30, 34, 35, 40, 35, 30, 29, 29, 30, //
+    32, 34, 33, 31, 29, 29, 31, 37, 38, 35, //
+    33, 37, 44, 49, 50, 52, 52, 48, 47, 53, //
+    53, 52, 49, 44, 43, 43, 45, 50, 48, 50, //
+    52, 56, 52, 48, 45, 43, 40, 38, 38, 37, //
+    38, 38, 34, 28, 35, 34, 35, 35, 32, 32, //
+    33, 28, 29, 27, 25, 19, 22, 20, 22, 21, //
+    25, 27, 26, 21, 21, 17, 16, 13, 10, 1, //
+];
+
+#[test]
+fn test_gene_body_coverage_matches_rseqc() {
+    let root = unique_test_dir("genebody");
+    let outdir = root.display().to_string();
+    let output = run_rustqc(&outdir);
+    assert!(
+        output.status.success(),
+        "rustqc failed:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let path = format!("{outdir}/rseqc/gene_body_coverage/test.geneBodyCoverage.txt");
+    let contents = fs::read_to_string(&path).expect("geneBodyCoverage.txt not written");
+    let mut lines = contents.lines();
+
+    let header = lines.next().expect("missing header line");
+    let expected_header: String = std::iter::once("Percentile".to_string())
+        .chain((1..=100).map(|i| i.to_string()))
+        .collect::<Vec<_>>()
+        .join("\t");
+    assert_eq!(header, expected_header, "header must match RSeQC format");
+
+    let data = lines.next().expect("missing sample line");
+    let mut fields = data.split('\t');
+    assert_eq!(
+        fields.next(),
+        Some("test"),
+        "first column is the sample name"
+    );
+
+    let values: Vec<f64> = fields
+        .map(|v| v.parse::<f64>().expect("coverage value must parse"))
+        .collect();
+    assert_eq!(values.len(), 100, "expected 100 percentile bins");
+
+    for (i, (&got, &want)) in values
+        .iter()
+        .zip(EXPECTED_GENE_BODY_COVERAGE.iter())
+        .enumerate()
+    {
+        assert_eq!(
+            got,
+            want as f64,
+            "bin {} differs from the RSeQC reference",
+            i + 1
+        );
+    }
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn test_read_gc_table_matches_rseqc() {
+    let root = unique_test_dir("readgc");
+    let outdir = root.display().to_string();
+    let output = run_rustqc(&outdir);
+    assert!(
+        output.status.success(),
+        "rustqc failed:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let path = format!("{outdir}/rseqc/read_gc/test.GC.xls");
+    let contents = fs::read_to_string(&path).expect("GC.xls not written");
+
+    // Every read in tests/data/test.bam is poly-A, so RSeQC 5.05 reports a
+    // single 0.00% bucket holding all 483 reads that pass its filters.
+    assert_eq!(
+        contents.trim(),
+        "GC%\tread_count\n0.00\t483",
+        "GC table must match the RSeQC reference"
+    );
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// read_GC on a BAM with real read sequences must equal RSeQC 5.0.4's
+/// `read_GC.py` output bin for bin. The RNA fixture's reads are all `A`, so
+/// only this fixture exercises the binning (including `%4.2f` ties).
+///
+/// `tests/data/read_gc/test.dna.bam` is a duplicate-marked human chr22 slice
+/// from nf-core/test-datasets; the reference is `read_GC.py -q 30` on it.
+#[test]
+fn test_read_gc_matches_rseqc_on_real_sequences() {
+    use rustqc::rna::bam::Read;
+    use rustqc::rna::rseqc::read_gc::ReadGcAccum;
+    use std::collections::BTreeMap;
+
+    let mut reader = bam::Reader::from_path("tests/data/read_gc/test.dna.bam").unwrap();
+    let mut accum = ReadGcAccum::new(30);
+    let mut record = bam::Record::new();
+    while let Some(result) = reader.read(&mut record) {
+        result.unwrap();
+        accum.process_read(&record);
+    }
+    let got: BTreeMap<String, u64> = accum.into_result().as_map().into_iter().collect();
+
+    // Upstream writes its rows in Python dict order, so compare as maps.
+    let expected: BTreeMap<String, u64> = fs::read_to_string("tests/expected/rseqc/read_gc.GC.xls")
+        .unwrap()
+        .lines()
+        .skip(1)
+        .map(|line| {
+            let (pct, count) = line.split_once('\t').unwrap();
+            (pct.trim().to_string(), count.parse().unwrap())
+        })
+        .collect();
+
+    assert_eq!(got.len(), expected.len(), "number of distinct GC values");
+    let diffs: Vec<_> = expected
+        .iter()
+        .filter(|(k, v)| got.get(*k) != Some(*v))
+        .map(|(k, v)| format!("{k}: expected {v}, got {:?}", got.get(k)))
+        .collect();
+    assert!(
+        diffs.is_empty(),
+        "GC bins differ from RSeQC:\n{}",
+        diffs.join("\n")
+    );
+}
+
+// ===================================================================
+// No-genic-reads diagnostic
+// ===================================================================
+
+/// Run `rustqc rna` on one mapped read at `bam_chrom:11`, outside the only
+/// gene (`gtf_chrom:900-3000`), with optional YAML config. Returns the output.
+fn run_no_genic_reads(
+    label: &str,
+    bam_chrom: &str,
+    gtf_chrom: &str,
+    config: Option<&str>,
+) -> std::process::Output {
+    let root = unique_test_dir(label);
+    let bam_path = root.join("s.bam");
+    let gtf_path = root.join("a.gtf");
+    let outdir = root.join("out");
+    fs::create_dir_all(&outdir).unwrap();
+    fs::write(
+        &gtf_path,
+        format!(
+            "{gtf_chrom}\tt\tgene\t900\t3000\t.\t+\t.\tgene_id \"g1\"; gene_name \"g1\";\n\
+             {gtf_chrom}\tt\texon\t900\t3000\t.\t+\t.\tgene_id \"g1\"; transcript_id \"t1\"; exon_number \"1\";\n"
+        ),
+    )
+    .unwrap();
+    let read = format!(
+        "r0\t0\t{bam_chrom}\t11\t60\t50M\t*\t0\t0\tACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTAC\t??????????????????????????????????????????????????"
+    );
+    write_bam_fixture(&bam_path, &[(bam_chrom, 100_000)], &[&read]);
+
+    let mut cmd = Command::new(rustqc_binary());
+    cmd.args(["rna", "--skip-dup-check", "--gtf"])
+        .arg(&gtf_path)
+        .arg("--outdir")
+        .arg(&outdir)
+        .arg(&bam_path);
+    if let Some(yaml) = config {
+        let config_path = root.join("config.yaml");
+        fs::write(&config_path, yaml).unwrap();
+        cmd.arg("--config").arg(&config_path);
+    }
+    let output = cmd.output().expect("Failed to execute rustqc");
+    let _ = fs::remove_dir_all(root);
+    output
+}
+
+/// When BAM and GTF share chromosome names but no read lands in a gene,
+/// the error must not claim a naming mismatch. It still fails.
+#[test]
+fn test_no_genic_reads_with_shared_names_is_not_a_name_mismatch() {
+    let output = run_no_genic_reads("no-genic-shared", "chr1", "chr1", None);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success(),
+        "rustqc should still fail:\n{stderr}"
+    );
+    assert!(
+        !stderr.contains("Chromosome name mismatch"),
+        "BAM and GTF both name chr1, so this is not a name mismatch:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("No reads could be assigned to any gene"),
+        "missing no-assigned-reads diagnostic:\n{stderr}"
+    );
+}
+
+/// Names that only match after `chromosome_prefix` are not a mismatch either.
+#[test]
+fn test_no_genic_reads_with_prefix_mapped_names_is_not_a_name_mismatch() {
+    let output = run_no_genic_reads(
+        "no-genic-prefix",
+        "1",
+        "chr1",
+        Some("rna:\n  chromosome_prefix: \"chr\"\n"),
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success(),
+        "rustqc should still fail:\n{stderr}"
+    );
+    assert!(
+        !stderr.contains("Chromosome name mismatch"),
+        "chromosome_prefix maps 1 to chr1, so this is not a name mismatch:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("No reads could be assigned to any gene"),
+        "missing no-assigned-reads diagnostic:\n{stderr}"
+    );
+}
+
+/// A real naming mismatch (BAM `1`, GTF `chr1`) keeps the mismatch diagnostic.
+#[test]
+fn test_no_genic_reads_with_disjoint_names_is_a_name_mismatch() {
+    let output = run_no_genic_reads("no-genic-disjoint", "1", "chr1", None);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "rustqc should fail:\n{stderr}");
+    assert!(
+        stderr.contains("Chromosome name mismatch"),
+        "missing chromosome-name diagnostic:\n{stderr}"
+    );
+}
+
+/// A physical gene overlap rejected by strandedness is an assignment failure.
+#[test]
+fn test_no_genic_reads_with_wrong_strand_is_assignment_failure() {
+    let root = unique_test_dir("no-genic-wrong-strand");
+    let bam_path = root.join("s.bam");
+    let gtf_path = root.join("a.gtf");
+    fs::write(
+        &gtf_path,
+        "chr1\tt\tgene\t900\t3000\t.\t+\t.\tgene_id \"g1\"; gene_name \"g1\";\n\
+         chr1\tt\texon\t900\t3000\t.\t+\t.\tgene_id \"g1\"; transcript_id \"t1\"; exon_number \"1\";\n",
+    )
+    .unwrap();
+    let read = format!(
+        "r0\t16\tchr1\t1001\t60\t50M\t*\t0\t0\t{}\t{}",
+        "A".repeat(50),
+        "I".repeat(50)
+    );
+    write_bam_fixture(&bam_path, &[("chr1", 100_000)], &[&read]);
+    let run = |stranded: &str| {
+        Command::new(env!("CARGO_BIN_EXE_rustqc"))
+            .args(["rna", "--skip-dup-check", "--skip-preseq", "--gtf"])
+            .arg(&gtf_path)
+            .args(["--stranded", stranded, "--outdir"])
+            .arg(root.join(stranded))
+            .arg(&bam_path)
+            .output()
+            .expect("Failed to execute rustqc")
+    };
+    let control = run("unstranded");
+    assert!(
+        control.status.success(),
+        "the overlapping read must be assigned in the unstranded control:\n{}",
+        String::from_utf8_lossy(&control.stderr)
+    );
+    let output = run("forward");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success(),
+        "assignment failure must remain fatal:\n{stderr}"
+    );
+    assert!(
+        !stderr.contains("Chromosome name mismatch"),
+        "chromosome names match:\n{stderr}"
+    );
+    assert!(
+        !stderr.contains("overlaps a gene"),
+        "the read overlaps chr1:1001-1050 within g1 at chr1:900-3000; the unstranded control passed:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("configured gene-assignment rules"),
+        "missing assignment-rule diagnostic:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("annotation")
+            && stderr.contains("genome assembly")
+            && stderr.contains("strandedness"),
+        "missing diagnostic guidance:\n{stderr}"
+    );
+    fs::remove_dir_all(root).unwrap();
+}

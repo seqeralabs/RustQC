@@ -71,6 +71,8 @@ pub struct RseqcAnnotations<'a> {
     pub tin_index: Option<&'a super::tin::TinIndex>,
     /// Per-target BED blocks for split_bam (built per alignment file).
     pub split_bam: Option<&'a SplitBamLookup<'a>>,
+    /// Sampled percentile positions for gene body coverage.
+    pub gene_body_index: Option<&'a super::gene_body_coverage::GeneBodyIndex>,
 }
 
 /// Per-tool configuration parameters.
@@ -82,7 +84,7 @@ pub struct RseqcAnnotations<'a> {
 pub struct RseqcConfig {
     /// MAPQ cutoff for read quality filtering.
     pub mapq_cut: u8,
-    /// Maximum reads to sample for infer_experiment.
+    /// Maximum infer_experiment reads; u64::MAX retains unlimited sampling.
     pub infer_experiment_sample_size: u64,
     /// Minimum intron size for junction filtering.
     pub min_intron: u64,
@@ -118,6 +120,10 @@ pub struct RseqcConfig {
     pub inner_distance_enabled: bool,
     /// Whether TIN analysis is enabled.
     pub tin_enabled: bool,
+    /// Whether gene body coverage profiling is enabled.
+    pub gene_body_coverage_enabled: bool,
+    /// Whether the read GC distribution is enabled.
+    pub read_gc_enabled: bool,
     /// Number of equally-spaced sampling positions per transcript for TIN.
     pub tin_sample_size: usize,
     /// Minimum number of read starts for a transcript to compute TIN.
@@ -1175,10 +1181,8 @@ impl BamStatAccum {
 
 /// infer_experiment accumulator — strand protocol inference.
 ///
-/// Processes ALL reads (no sampling cap). Upstream RSeQC `infer_experiment.py`
-/// samples 200K reads, but since RustQC processes in a single pass, processing
-/// all reads gives equivalent-or-better results on small data and avoids
-/// sampling divergence on large data.
+/// Explicit caps are collected in a file-order prepass before chromosome workers
+/// run; the normal worker accumulators retain the all-read behavior when unset.
 #[derive(Debug, Default)]
 pub struct InferExpAccum {
     /// Paired-end strand class counts (keys: "1++", "1--", "2+-", "2-+", etc.)
@@ -1198,6 +1202,18 @@ impl InferExpAccum {
         model: &GeneModel,
         mapq_cut: u8,
     ) {
+        self.process_sample_read(record, chrom, model, mapq_cut);
+    }
+
+    /// Count one record and report whether it consumed a sample slot.
+    /// Ambiguous transcript overlaps consume a slot, matching native RSeQC.
+    pub(crate) fn process_sample_read(
+        &mut self,
+        record: &bam::Record,
+        chrom: &str,
+        model: &GeneModel,
+        mapq_cut: u8,
+    ) -> bool {
         let flags = record.flags();
 
         // Skip QC-fail, dup, secondary, unmapped.
@@ -1208,11 +1224,11 @@ impl InferExpAccum {
             || flags & BAM_FSECONDARY != 0
             || flags & BAM_FUNMAP != 0
         {
-            return;
+            return false;
         }
 
         if record.mapq() < mapq_cut {
-            return;
+            return false;
         }
 
         let map_strand = if record.is_reverse() { '-' } else { '+' };
@@ -1240,7 +1256,7 @@ impl InferExpAccum {
 
         let strands = model.find_strands(chrom, read_start, read_end);
         if strands.is_empty() {
-            return;
+            return false;
         }
 
         // Build key in reusable buffer to avoid per-read allocation.
@@ -1270,6 +1286,7 @@ impl InferExpAccum {
                 map.insert(self.key_buf.clone(), 1);
             }
         }
+        true
     }
 
     /// Merge another accumulator into this one.
@@ -2013,6 +2030,10 @@ pub struct RseqcAccumulators {
     pub preseq: Option<PreseqAccum>,
     /// split_bam accumulator (`None` when disabled).
     pub split_bam: Option<SplitBamAccum>,
+    /// gene body coverage accumulator (`None` when disabled).
+    pub gene_body: Option<super::gene_body_coverage::GeneBodyCoverageAccum>,
+    /// read GC distribution accumulator (`None` when disabled).
+    pub read_gc: Option<super::read_gc::ReadGcAccum>,
 }
 
 impl RseqcAccumulators {
@@ -2029,6 +2050,8 @@ impl RseqcAccumulators {
             tin: None,
             preseq: None,
             split_bam: None,
+            gene_body: None,
+            read_gc: None,
         }
     }
 
@@ -2089,6 +2112,18 @@ impl RseqcAccumulators {
             },
             split_bam: if config.split_bam_enabled {
                 Some(SplitBamAccum::default())
+            } else {
+                None
+            },
+            gene_body: if config.gene_body_coverage_enabled {
+                annotations
+                    .and_then(|a| a.gene_body_index)
+                    .map(super::gene_body_coverage::GeneBodyCoverageAccum::new)
+            } else {
+                None
+            },
+            read_gc: if config.read_gc_enabled {
+                Some(super::read_gc::ReadGcAccum::new(config.mapq_cut))
             } else {
                 None
             },
@@ -2186,6 +2221,18 @@ impl RseqcAccumulators {
         if let (Some(ref mut accum), Some(lookup)) = (&mut self.split_bam, annotations.split_bam) {
             accum.process_read(record, lookup);
         }
+
+        // gene body coverage: needs sampled positions, uses uppercased chrom
+        if let (Some(ref mut accum), Some(index)) =
+            (&mut self.gene_body, annotations.gene_body_index)
+        {
+            accum.process_read(record, chrom_upper, index);
+        }
+
+        // read GC: sequence-only, applies its own MAPQ/flag filters
+        if let Some(ref mut accum) = self.read_gc {
+            accum.process_read(record);
+        }
     }
 
     /// Merge another set of accumulators into this one.
@@ -2218,6 +2265,12 @@ impl RseqcAccumulators {
             a.merge(b);
         }
         if let (Some(ref mut a), Some(b)) = (&mut self.split_bam, other.split_bam) {
+            a.merge(b);
+        }
+        if let (Some(ref mut a), Some(b)) = (&mut self.gene_body, other.gene_body) {
+            a.merge(b);
+        }
+        if let (Some(ref mut a), Some(b)) = (&mut self.read_gc, other.read_gc) {
             a.merge(b);
         }
     }

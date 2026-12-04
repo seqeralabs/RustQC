@@ -14,7 +14,10 @@ use crate::io::format_count;
 use crate::rna::bam::{self, FetchDefinition, Read as BamRead};
 use crate::rna::bigwig::GenomeCovAccum;
 use crate::rna::qualimap::QualimapAccum;
-use crate::rna::rseqc::accumulators::{RseqcAccumulators, RseqcAnnotations, RseqcConfig};
+use crate::rna::rseqc::accumulators::{
+    InferExpAccum, RseqcAccumulators, RseqcAnnotations, RseqcConfig,
+};
+use crate::rna::rseqc::infer_experiment::GeneModel;
 use crate::Strandedness;
 use anyhow::{Context, Result};
 use coitrees::{COITree, Interval, IntervalTree};
@@ -1258,6 +1261,60 @@ fn partition_chromosomes(lengths: &[u64], num_workers: usize) -> Vec<Vec<u32>> {
     batches
 }
 
+/// Collect the first usable reads in file order, independent of chromosome batching.
+fn sample_infer_experiment(
+    bam_path: &str,
+    reference: Option<&str>,
+    tid_to_name: &[String],
+    chrom_mapping: &HashMap<String, String>,
+    chrom_prefix: Option<&str>,
+    model: &GeneModel,
+    config: &RseqcConfig,
+) -> Result<InferExpAccum> {
+    let chromosomes: Vec<String> = tid_to_name
+        .iter()
+        .map(|name| {
+            if let Some(mapped) = chrom_mapping.get(name) {
+                mapped.clone()
+            } else if let Some(prefix) = chrom_prefix {
+                format!("{prefix}{name}")
+            } else {
+                name.clone()
+            }
+        })
+        .collect();
+    let mut bam = bam::Reader::from_path(bam_path).with_context(|| {
+        format!("Failed to open alignment file for infer_experiment sampling: {bam_path}")
+    })?;
+    if let Some(path) = reference {
+        bam.set_reference(path)
+            .with_context(|| format!("Failed to set reference FASTA: {path}"))?;
+    }
+    let limit = config.infer_experiment_sample_size;
+    let mut sampled = 0;
+    let mut accum = InferExpAccum::default();
+    let mut record = bam::Record::new();
+    while sampled < limit {
+        let Some(result) = bam.read(&mut record) else {
+            break;
+        };
+        result.context("Error reading alignment record for infer_experiment sampling")?;
+        let chrom = if record.tid() >= 0 {
+            chromosomes
+                .get(record.tid() as usize)
+                .map(String::as_str)
+                .unwrap_or("")
+        } else {
+            ""
+        };
+        if accum.process_sample_read(&record, chrom, model, config.mapq_cut) {
+            sampled += 1;
+        }
+    }
+    debug!("infer_experiment sampled {sampled} usable reads in file order (cap {limit})");
+    Ok(accum)
+}
+
 ///   an index for `threads > 1`; SAM files always use single-threaded mode)
 /// * `genes` - Gene annotation map from GTF parsing
 /// * `stranded` - Library strandedness (unstranded, forward, or reverse)
@@ -1309,6 +1366,34 @@ pub fn count_reads(
             .collect();
         (names, lengths)
     };
+
+    // Aggregate worker maps cannot recover a global file-order prefix. Sample
+    // explicit caps separately; other analyses retain their normal parallel pass.
+    let mut worker_rseqc_config = rseqc_config.cloned();
+    let sampled_infer_exp = match (
+        rseqc_config,
+        rseqc_annotations.and_then(|annotations| annotations.gene_model),
+    ) {
+        (Some(cfg), Some(model))
+            if cfg.infer_experiment_enabled && cfg.infer_experiment_sample_size != u64::MAX =>
+        {
+            let sampled = sample_infer_experiment(
+                bam_path,
+                reference,
+                &tid_to_name,
+                chrom_mapping,
+                chrom_prefix,
+                model,
+                cfg,
+            )?;
+            if let Some(worker_config) = &mut worker_rseqc_config {
+                worker_config.infer_experiment_enabled = false;
+            }
+            Some(sampled)
+        }
+        _ => None,
+    };
+    let rseqc_config = worker_rseqc_config.as_ref();
 
     if skip_dup_check {
         log::info!("Skipping duplicate-marking verification (--skip-dup-check)");
@@ -1698,6 +1783,33 @@ pub fn count_reads(
         .filter(|c| c.all_multi > 0)
         .count();
     if merged.total_mapped > 0 && genes_with_reads == 0 {
+        // Only a naming mismatch if no alignment name, after prefix/mapping,
+        // is a GTF chromosome.
+        let shared_chroms: Vec<&str> = tid_to_name
+            .iter()
+            .filter(|bam_name| {
+                let gtf_name = match chrom_mapping.get(bam_name.as_str()) {
+                    Some(mapped) => mapped.clone(),
+                    None => format!("{}{}", chrom_prefix.unwrap_or(""), bam_name),
+                };
+                index.contains_key(&gtf_name)
+            })
+            .take(5)
+            .map(|s| s.as_str())
+            .collect();
+        if !shared_chroms.is_empty() {
+            anyhow::bail!(
+                "No reads could be assigned to any gene under the configured gene-assignment rules \
+                 ({} mapped reads).\n\
+                 \n\
+                 Chromosomes in both the alignment and the GTF (first 5): {}\n\
+                 \n\
+                 The chromosome names match. Check the annotation, genome assembly, and \
+                 strandedness setting for this library.",
+                merged.total_mapped,
+                shared_chroms.join(", ")
+            );
+        }
         let bam_chroms: Vec<&str> = tid_to_name.iter().take(5).map(|s| s.as_str()).collect();
         // First 5 annotated chromosomes in GTF order (not the index's hash order).
         let mut gtf_chroms: Vec<&str> = Vec::with_capacity(5);
@@ -1709,6 +1821,18 @@ pub fn count_reads(
                 gtf_chroms.push(exon.chrom.as_str());
             }
         }
+        // An empty annotation index is not a naming mismatch — there is nothing
+        // on the GTF side to match against. Say so instead of suggesting a
+        // chromosome_mapping that cannot possibly help.
+        anyhow::ensure!(
+            !gtf_chroms.is_empty(),
+            "No reads could be assigned to any gene because the annotation is empty: \
+             the parsed GTF contains no genes on any chromosome.\n\
+             \n\
+             This is an annotation problem, not a chromosome naming mismatch. Check that the \
+             GTF file is uncorrupted, tab-separated GTF (not GFF3) with 'exon' features carrying \
+             'gene_id' attributes."
+        );
         anyhow::bail!(
             "Chromosome name mismatch: no reads could be assigned to any gene.\n\
              \n\
@@ -1741,6 +1865,10 @@ pub fn count_reads(
             (name, counts)
         })
         .collect();
+
+    if let (Some(accums), Some(infer_exp)) = (&mut merged_rseqc, sampled_infer_exp) {
+        accums.infer_exp = Some(infer_exp);
+    }
 
     Ok(CountResult {
         gene_counts: gene_counts_map,
