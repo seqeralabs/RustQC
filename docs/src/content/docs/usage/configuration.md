@@ -20,7 +20,8 @@ settings live under a top-level `rna:` key, matching the `rustqc rna` subcommand
 :::note
 The `rna:` section controls all tools: dupRadar, featureCounts, the RSeQC tools
 (including TIN and split_bam), Qualimap, bigWig coverage tracks, preseq, and samtools. Each tool has an `enabled` toggle
-and tool-specific parameter overrides where applicable.
+and tool-specific parameter overrides where applicable. A [`tools` list](#tool-selection)
+runs only the listed tools.
 CLI flags take precedence over config file values.
 :::
 
@@ -129,6 +130,7 @@ Run `rustqc rna --help` to see the associated environment variable for each flag
 
 | Variable | CLI flag | Description |
 |----------|----------|-------------|
+| `RUSTQC_TOOLS` | `--tools` | Comma-separated list of tools to run |
 | `RUSTQC_THREADS` | `--threads` | Number of threads |
 | `RUSTQC_MAPQ` | `--mapq` | MAPQ quality cutoff |
 | `RUSTQC_BIOTYPE_ATTRIBUTE` | `--biotype-attribute` | GTF biotype attribute name |
@@ -191,6 +193,9 @@ rna:
   # CRAM input
   cram:
     decode_md: auto # auto, always, or never
+
+  # Run only these tools (default: all; see "Tool selection")
+  # tools: [samtools_stats, flagstat, idxstats]
 
   # Output settings
   sample_name: "MySample" # Override BAM-derived sample name for output filenames
@@ -285,6 +290,23 @@ rna:
   samtools_stats:
     enabled: true
 ```
+
+## Tool selection
+
+`tools` lists the tools to run. Every other tool is off, and the `enabled`
+toggles are ignored. The names are the section names used in this file, for
+example `samtools_stats`, `read_gc` or `featurecounts`; see
+[`--tools`](../usage/cli-reference/#--tools-tools) for the full list and the
+tools that need a GTF.
+
+```yaml
+rna:
+  tools: [samtools_stats, flagstat, idxstats]
+```
+
+The CLI `--tools` flag replaces this list. `--skip-*` flags still remove tools
+from it. A list from a lower-priority config file is replaced, not merged, by a
+list in a higher-priority one.
 
 ## Library settings
 

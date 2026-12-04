@@ -1583,6 +1583,56 @@ fn test_parallel_cram_multi_reference_slice_counts_each_record_once() {
     }
 }
 
+/// CRAM 3.1 with samtools' default codecs decodes on worker threads (#151).
+#[test]
+fn test_cram_31_default_codecs_on_worker_threads() {
+    let data = Path::new("tests/data/cram31");
+    let root = unique_test_dir("cram31");
+
+    let bam_out = root.join("bam");
+    let output = Command::new(rustqc_binary())
+        .args(["rna", "--skip-dup-check", "--threads", "1", "--gtf"])
+        .arg("tests/data/test.gtf")
+        .arg("--outdir")
+        .arg(&bam_out)
+        .arg("tests/data/test.bam")
+        .output()
+        .expect("Failed to execute rustqc");
+    assert!(
+        output.status.success(),
+        "rustqc failed on the BAM:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let expected = fs::read_to_string(bam_out.join("samtools/test.flagstat")).unwrap();
+
+    for threads in [1, 4] {
+        let outdir = root.join(format!("cram-t{threads}"));
+        let output = Command::new(rustqc_binary())
+            .args(["rna", "--skip-dup-check", "--cram-decode-md", "never"])
+            .args(["--threads", &threads.to_string()])
+            .arg("--reference")
+            .arg(data.join("ref.fa"))
+            .arg("--gtf")
+            .arg("tests/data/test.gtf")
+            .arg("--outdir")
+            .arg(&outdir)
+            .arg(data.join("test.cram"))
+            .output()
+            .expect("Failed to execute rustqc");
+        assert!(
+            output.status.success(),
+            "rustqc failed on CRAM 3.1 with --threads {threads}:\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let flagstat = fs::read_to_string(outdir.join("samtools/test.flagstat")).unwrap();
+        assert_eq!(
+            flagstat, expected,
+            "CRAM 3.1 flagstat with --threads {threads}"
+        );
+    }
+    let _ = fs::remove_dir_all(root);
+}
+
 /// Multiple CRAI slice entries for one reference/container must not duplicate reads.
 #[test]
 fn test_parallel_cram_same_reference_multi_slice_counts_each_record_once() {
@@ -2251,4 +2301,233 @@ fn test_no_genic_reads_with_wrong_strand_is_assignment_failure() {
         "missing diagnostic guidance:\n{stderr}"
     );
     fs::remove_dir_all(root).unwrap();
+}
+
+// ===================================================================
+// --tools: run only the selected tools (issue #173)
+// ===================================================================
+
+/// Run `rustqc rna <input>` into a fresh directory with extra args.
+fn run_tools(label: &str, input: &str, extra: &[&str]) -> (PathBuf, std::process::Output) {
+    let outdir = unique_test_dir(label);
+    let output = Command::new(rustqc_binary())
+        .args(["rna", input, "--outdir"])
+        .arg(&outdir)
+        .args(extra)
+        .output()
+        .expect("Failed to execute rustqc");
+    (outdir, output)
+}
+
+/// All files under `dir`, relative to it.
+fn relative_files(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for entry in fs::read_dir(d).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                stack.push(path);
+            } else {
+                out.push(path.strip_prefix(dir).unwrap().to_path_buf());
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// Every file the `subset` run wrote (except CITATIONS.md) must be
+/// byte-identical to the same file from the `full` run, once the output
+/// directory echoed in the featureCounts header is masked.
+fn assert_subset_matches_full(full: &Path, subset: &Path) {
+    for rel in relative_files(subset) {
+        if rel == Path::new("CITATIONS.md") {
+            continue;
+        }
+        let a = fs::read(full.join(&rel))
+            .unwrap_or_else(|e| panic!("{} missing from full run: {e}", rel.display()));
+        let b = fs::read(subset.join(&rel)).unwrap();
+        let mask = |bytes: Vec<u8>, dir: &Path| {
+            String::from_utf8_lossy(&bytes).replace(&*dir.to_string_lossy(), "OUT")
+        };
+        assert!(
+            mask(a, full) == mask(b, subset),
+            "{} differs from the full run",
+            rel.display()
+        );
+    }
+}
+
+#[test]
+fn test_tools_subset_outputs_match_full_run() {
+    let input = "tests/data/test.bam";
+    let (full, out) = run_tools("tools-full", input, &["--gtf", "tests/data/test.gtf"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // No --gtf: samtools tools need no annotation. Comma list and repeated flag.
+    let (sub, out) = run_tools(
+        "tools-samtools",
+        input,
+        &["--tools", "samtools_stats", "--tools", "flagstat"],
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        relative_files(&sub),
+        vec![
+            PathBuf::from("CITATIONS.md"),
+            PathBuf::from("samtools/test.flagstat"),
+            PathBuf::from("samtools/test.stats"),
+        ]
+    );
+    assert_subset_matches_full(&full, &sub);
+    let citations = fs::read_to_string(sub.join("CITATIONS.md")).unwrap();
+    assert!(citations.contains("## Samtools") && !citations.contains("## dupRadar"));
+
+    let (gtf_sub, out) = run_tools(
+        "tools-gtf",
+        input,
+        &[
+            "--gtf",
+            "tests/data/test.gtf",
+            "--tools",
+            "featurecounts,read_distribution",
+        ],
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let files = relative_files(&gtf_sub);
+    assert!(files.contains(&PathBuf::from("featurecounts/test.featureCounts.tsv")));
+    assert!(files.contains(&PathBuf::from(
+        "rseqc/read_distribution/test.read_distribution.txt"
+    )));
+    assert!(!files
+        .iter()
+        .any(|f| f.starts_with("dupradar") || f.starts_with("samtools")));
+    assert_subset_matches_full(&full, &gtf_sub);
+
+    for d in [full, sub, gtf_sub] {
+        fs::remove_dir_all(d).unwrap();
+    }
+}
+
+#[test]
+fn test_tools_needing_gtf_without_gtf_errors() {
+    let input = "tests/data/test.bam";
+    let (dir, out) = run_tools("tools-no-gtf", input, &["--tools", "flagstat,tin"]);
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("--gtf is required by: tin."), "{stderr}");
+    assert!(
+        stderr.contains("samtools_stats"),
+        "should list GTF-free tools: {stderr}"
+    );
+    assert!(!dir.join("samtools").exists(), "nothing should run");
+
+    let (dir2, out) = run_tools("tools-default-no-gtf", input, &[]);
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("--gtf is required by: dupradar"),
+        "{stderr}"
+    );
+    fs::remove_dir_all(dir).unwrap();
+    fs::remove_dir_all(dir2).unwrap();
+}
+
+/// Only dupRadar needs duplicate-marked input, so the duplicate check runs
+/// only when dupRadar is selected.
+#[test]
+fn test_tools_dup_check_only_for_dupradar() {
+    let nodup = "tests/data/test_nodup.bam";
+    let gtf = "tests/data/test.gtf";
+    let (a, out) = run_tools(
+        "tools-nodup-fc",
+        nodup,
+        &["--gtf", gtf, "--tools", "featurecounts,flagstat"],
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let (b, out) = run_tools(
+        "tools-nodup-dr",
+        nodup,
+        &["--gtf", gtf, "--tools", "dupradar"],
+    );
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("No duplicate-flagged reads found"),
+        "{stderr}"
+    );
+    fs::remove_dir_all(a).unwrap();
+    fs::remove_dir_all(b).unwrap();
+}
+
+/// The config `tools:` list selects tools over their `enabled` toggles,
+/// `--tools` replaces it, and `--skip-*` flags still remove tools.
+#[test]
+fn test_tools_config_list_and_precedence() {
+    let input = "tests/data/test.bam";
+    let root = unique_test_dir("tools-config");
+    let config = root.join("tools.yaml");
+    fs::write(
+        &config,
+        "rna:\n  tools: [idxstats, read_gc]\n  idxstats:\n    enabled: false\n",
+    )
+    .unwrap();
+    let cfg = config.to_string_lossy().to_string();
+
+    let (a, out) = run_tools("tools-config-a", input, &["-c", &cfg]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let files = relative_files(&a);
+    assert!(files.contains(&PathBuf::from("samtools/test.idxstats")));
+    assert!(files.iter().any(|f| f.starts_with("rseqc/read_gc")));
+
+    let (b, out) = run_tools(
+        "tools-config-b",
+        input,
+        &["-c", &cfg, "--tools", "flagstat,read_gc", "--skip-read-gc"],
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        relative_files(&b),
+        vec![
+            PathBuf::from("CITATIONS.md"),
+            PathBuf::from("samtools/test.flagstat"),
+        ]
+    );
+
+    let (c, out) = run_tools(
+        "tools-config-c",
+        input,
+        &["--tools", "read_gc", "--skip-read-gc"],
+    );
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("No tools left to run"));
+
+    for d in [root, a, b, c] {
+        fs::remove_dir_all(d).unwrap();
+    }
 }

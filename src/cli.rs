@@ -7,13 +7,12 @@
 //! inner_distance), TIN (Transcript Integrity Number), preseq library complexity
 //! extrapolation, samtools-compatible outputs (flagstat, idxstats, stats),
 //! Qualimap RNA-seq QC, and nf-core/rnaseq-compatible bigWig coverage tracks.
-//! Individual tools can be disabled via the YAML config file.
-//!
-//! A GTF gene annotation file is required for all analyses.
+//! `--tools` runs only the named analyses; tools can also be disabled via the
+//! YAML config file. The GTF annotation is needed only by the tools that use it.
 
 use clap::{CommandFactory, Parser, Subcommand};
 
-use rustqc::config::{BigwigTrack, CramDecodeMd, ReadEnd};
+use rustqc::config::{BigwigTrack, CramDecodeMd, ReadEnd, Tool};
 use rustqc::Strandedness;
 
 /// Fast quality control tools for sequencing data, written in Rust.
@@ -31,8 +30,8 @@ pub enum Commands {
     /// RNA-Seq QC — single-pass analysis of BAM/SAM/CRAM files.
     ///
     /// Runs featureCounts, dupRadar, Qualimap, bigWig coverage tracks, samtools stats, and RSeQC
-    /// analyses in one pass. Requires a GTF annotation and duplicate-marked
-    /// (not removed) alignments.
+    /// analyses in one pass. Requires duplicate-marked (not removed) alignments,
+    /// and a GTF annotation for the annotation-based tools.
     Rna(RnaArgs),
 }
 
@@ -53,7 +52,7 @@ pub struct RnaArgs {
     #[arg(value_name = "INPUT", num_args = 1.., required = true, help_heading = "Input / Output")]
     pub input: Vec<String>,
 
-    /// GTF gene annotation (plain or .gz)
+    /// GTF gene annotation (plain or .gz); needed by annotation-based tools
     #[arg(
         short,
         long,
@@ -61,7 +60,7 @@ pub struct RnaArgs {
         env = "RUSTQC_GTF",
         help_heading = "Input / Output"
     )]
-    pub gtf: String,
+    pub gtf: Option<String>,
 
     /// Reference FASTA (required for CRAM)
     #[arg(
@@ -126,6 +125,17 @@ pub struct RnaArgs {
     pub paired: bool,
 
     // ── General ─────────────────────────────────────────────────────────
+    /// Run only these tools (comma-separated or repeated) [default: all]
+    #[arg(
+        long,
+        value_enum,
+        value_delimiter = ',',
+        value_name = "TOOLS",
+        env = "RUSTQC_TOOLS",
+        help_heading = "General"
+    )]
+    pub tools: Option<Vec<Tool>>,
+
     /// Number of threads [default: 1]
     #[arg(
         short,
@@ -552,7 +562,8 @@ mod tests {
         match cli.command {
             Commands::Rna(args) => {
                 assert_eq!(args.input, vec!["test.bam"]);
-                assert_eq!(args.gtf, "genes.gtf");
+                assert_eq!(args.gtf.as_deref(), Some("genes.gtf"));
+                assert_eq!(args.tools, None);
                 assert_eq!(args.stranded, None);
                 assert!(!args.paired);
                 assert_eq!(args.threads, 1);
@@ -588,7 +599,7 @@ mod tests {
         match cli.command {
             Commands::Rna(args) => {
                 assert_eq!(args.input, vec!["a.bam", "b.bam", "c.bam"]);
-                assert_eq!(args.gtf, "genes.gtf");
+                assert_eq!(args.gtf.as_deref(), Some("genes.gtf"));
             }
             #[allow(unreachable_patterns)]
             _ => panic!("Expected Rna subcommand"),
@@ -617,7 +628,7 @@ mod tests {
         ]);
         match cli.command {
             Commands::Rna(args) => {
-                assert_eq!(args.gtf, "genes.gtf");
+                assert_eq!(args.gtf.as_deref(), Some("genes.gtf"));
                 assert_eq!(args.stranded, Some(Strandedness::Reverse));
                 assert!(args.paired);
                 assert_eq!(args.threads, 4);
@@ -658,11 +669,71 @@ mod tests {
         .is_err());
     }
 
+    /// `--gtf` is optional at parse time; `run_rna` checks it against the
+    /// selected tools.
     #[test]
-    fn test_rna_missing_gtf() {
-        // --gtf is required, so omitting it should fail
-        let result = Cli::try_parse_from(["rustqc", "rna", "test.bam"]);
-        assert!(result.is_err(), "Expected error when --gtf is not provided");
+    fn test_rna_gtf_optional() {
+        let Commands::Rna(args) = Cli::parse_from(["rustqc", "rna", "test.bam"]).command;
+        assert_eq!(args.gtf, None);
+    }
+
+    fn parse_tools(flags: &[&str]) -> Result<Option<Vec<Tool>>, clap::Error> {
+        let argv = ["rustqc", "rna", "t.bam"].iter().chain(flags);
+        Cli::try_parse_from(argv).map(|cli| {
+            let Commands::Rna(args) = cli.command;
+            args.tools
+        })
+    }
+
+    #[test]
+    fn test_rna_tools_comma_separated_and_repeated() {
+        assert_eq!(
+            parse_tools(&["--tools", "samtools_stats,flagstat", "--tools", "read_gc"]).unwrap(),
+            Some(vec![Tool::SamtoolsStats, Tool::Flagstat, Tool::ReadGc])
+        );
+        assert_eq!(
+            parse_tools(&["--tools=gene_body_coverage"]).unwrap(),
+            Some(vec![Tool::GeneBodyCoverage])
+        );
+    }
+
+    #[test]
+    fn test_rna_tools_accepts_every_config_section_name() {
+        for name in [
+            "dupradar",
+            "featurecounts",
+            "qualimap",
+            "bam_stat",
+            "infer_experiment",
+            "read_duplication",
+            "read_distribution",
+            "junction_annotation",
+            "junction_saturation",
+            "inner_distance",
+            "tin",
+            "gene_body_coverage",
+            "read_gc",
+            "split_bam",
+            "preseq",
+            "flagstat",
+            "idxstats",
+            "samtools_stats",
+            "bigwig",
+        ] {
+            let tools = parse_tools(&["--tools", name]).unwrap().unwrap();
+            assert_eq!(tools.len(), 1);
+            assert_eq!(tools[0].to_string(), name);
+        }
+    }
+
+    #[test]
+    fn test_rna_tools_unknown_name_lists_valid_names() {
+        let err = parse_tools(&["--tools", "flagstat,samtools-stats"])
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("samtools-stats"), "{err}");
+        assert!(err.contains("samtools_stats"), "{err}");
+        assert!(err.contains("gene_body_coverage"), "{err}");
     }
 
     #[test]

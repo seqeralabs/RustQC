@@ -4,11 +4,20 @@
 
 ### Features
 
+- Add `--tools` to run only the named tools, for example `--tools samtools_stats,flagstat,idxstats` ([#173](https://github.com/seqeralabs/RustQC/issues/173))
+  - Names are the config section names; also settable as `rna.tools` in the config file. A tool list overrides the `enabled` toggles, and `--skip-*` flags still apply
+  - `--gtf` is now only required when a selected tool uses the annotation
+  - Deselected tools cost nothing: without `dupradar` or `featurecounts`, the gene-overlap lookup, gene counting and mate pairing are skipped, and samtools `stats` counters are only collected when `samtools_stats` runs
+  - The duplicate-marking check now only runs when dupRadar runs
 - Add RSeQC `geneBody_coverage` and `read_GC`, validated against RSeQC 5.0.4 (#127, #134)
 - Add bigWig genome coverage tracks in the existing BAM streaming pass, matching `bedtools genomecov` + UCSC `bedClip` + `bedGraphToBigWig` ([#112](https://github.com/seqeralabs/RustQC/issues/112), [#114](https://github.com/seqeralabs/RustQC/pull/114))
   - By default writes nf-core/rnaseq's files: `{sample}.bigWig` (`-split -bg`), plus `{sample}.forward.bigWig` / `{sample}.reverse.bigWig` (`-split -du -strand +/-`, swapped for reverse-stranded libraries) for stranded libraries
   - Options for `-split`, `-du`, `-strand` (track selection), `-scale`, `-bga`, `-5`/`-3` and `-fs`, under `rna.bigwig` in the config and as `--bigwig-*` flags; `--skip-bigwig` turns the tracks off
   - Pure-Rust bigWig writer with `bedGraphToBigWig`'s file layout, zoom levels and zoom summaries; no C dependencies
+
+### Bug fixes
+
+- Fix a stack overflow when reading CRAM 3.1 files written with samtools' default codecs using more than one thread (#151)
 
 ### Other changes
 

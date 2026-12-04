@@ -22,8 +22,10 @@ library complexity, and samtools-compatible outputs.
 ### Synopsis
 
 ```
-rustqc rna <INPUT>... --gtf <GTF> [OPTIONS]
+rustqc rna <INPUT>... [--gtf <GTF>] [--tools <TOOLS>] [OPTIONS]
 ```
+
+With no `--tools`, every tool runs and `--gtf` is required.
 
 ### Positional arguments
 
@@ -46,20 +48,73 @@ rustqc rna sample.bam --gtf genes.gtf
 rustqc rna sample1.bam sample2.bam sample3.bam --gtf genes.gtf
 ```
 
+### Tool selection
+
+#### `--tools <TOOLS>`
+
+Run only the named tools. Give a comma-separated list, repeat the flag, or both:
+
+```bash
+# samtools stats, flagstat and idxstats only: no GTF needed
+rustqc rna sample.bam --tools samtools_stats,flagstat,idxstats
+
+# Same as --tools featurecounts,tin
+rustqc rna sample.bam --gtf genes.gtf --tools featurecounts --tools tin
+```
+
+The names are the section names of the [configuration file](../usage/configuration/).
+An unknown name is an error that lists the valid names.
+
+| Name                  | Output                                          | Needs `--gtf` |
+| --------------------- | ----------------------------------------------- | ------------- |
+| `dupradar`            | [dupRadar](../rna/dupradar/)                    | yes           |
+| `featurecounts`       | [featureCounts](../rna/featurecounts/) and biotype counts | yes |
+| `qualimap`            | [Qualimap rnaseq](../rna/qualimap/)             | yes           |
+| `bam_stat`            | [RSeQC bam_stat](../rna/rseqc/)                 | no            |
+| `infer_experiment`    | RSeQC infer_experiment                          | yes           |
+| `read_duplication`    | RSeQC read_duplication                          | no            |
+| `read_distribution`   | RSeQC read_distribution                         | yes           |
+| `junction_annotation` | RSeQC junction_annotation                       | yes           |
+| `junction_saturation` | RSeQC junction_saturation                       | yes           |
+| `inner_distance`      | RSeQC inner_distance                            | yes           |
+| `tin`                 | RSeQC TIN                                       | yes           |
+| `gene_body_coverage`  | RSeQC geneBody_coverage                         | yes           |
+| `read_gc`             | RSeQC read_GC                                   | no            |
+| `split_bam`           | RSeQC split_bam (needs `--split-bam-bed`)       | no            |
+| `preseq`              | [preseq lc_extrap](../rna/preseq/)              | no            |
+| `flagstat`            | [samtools flagstat](../rna/samtools/)           | no            |
+| `idxstats`            | samtools idxstats                               | no            |
+| `samtools_stats`      | samtools stats                                  | no            |
+| `bigwig`              | [bigWig coverage tracks](../rna/bigwig/)        | no            |
+
+Deselected tools cost nothing per read. When neither `dupradar` nor
+`featurecounts` is selected, RustQC also skips the gene-overlap lookup, gene
+counting and mate pairing, and does not parse the GTF if no selected tool
+needs it. The [duplicate-marking check](#--skip-dup-check) runs only when
+`dupradar` is selected.
+
+How the selection combines with other settings:
+
+- `--tools` replaces a `tools:` list in the configuration file.
+- A tool list turns on exactly the listed tools. The `enabled` toggles in the configuration file are ignored.
+- `--skip-*` flags still apply, and remove tools from the list.
+- With no tool list, the `enabled` toggles and `--skip-*` flags decide, as before.
+
+**Default:** all tools (`split_bam` only when a BED file is given)
+
 ### Annotation options
 
 #### `--gtf <GTF>` / `-g <GTF>`
 
-Path to a GTF gene annotation file (plain or gzip-compressed). **Required.**
+Path to a GTF gene annotation file (plain or gzip-compressed). Required by the
+tools that use an annotation (see the table above), which includes the default
+run of all tools. Without `--gtf`, RustQC exits with an error that names the
+selected tools that need it.
 The GTF must contain `exon` features with a `gene_id` attribute.
-Transcript-level structure (exon blocks, CDS features) is extracted automatically
-and used by all analyses: dupRadar, featureCounts, the RSeQC tools (including TIN),
-Qualimap, preseq, and samtools.
+Transcript-level structure (exon blocks, CDS features) is extracted automatically.
 
 Gzip compression is detected automatically by inspecting the file header (magic
 bytes), so the `.gz` extension is not required.
-
-Individual tools can be disabled via the [configuration file](../usage/configuration/).
 
 #### `-o, --outdir <DIR>`
 
@@ -140,7 +195,8 @@ with no sequence, and records with no reference are left alone. Also settable as
 
 Skip the validation that checks for duplicate-flagged reads in the BAM file.
 By default, RustQC verifies that reads have the duplicate flag (SAM flag `0x400`)
-set during parsing and exits with an error if none are found.
+set during parsing and exits with an error if none are found. The check runs
+only when dupRadar runs, because only dupRadar needs duplicate-marked input.
 
 Use this flag if you want to run on a file without duplicate marking for
 testing purposes.
@@ -227,7 +283,8 @@ Show additional detail during processing.
 ### RSeQC tool options
 
 These flags control parameters for specific RSeQC-equivalent analyses. Each
-tool runs by default as part of `rustqc rna` and can be disabled via the
+tool runs by default as part of `rustqc rna`. Use [`--tools`](#--tools-tools)
+to run only some of them, or disable tools via the
 [configuration file](../usage/configuration/).
 
 | Option                    | Default | Description                                         |

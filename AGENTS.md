@@ -123,9 +123,9 @@ Inter-module access uses `crate::` paths (e.g., `use crate::rna::dupradar::count
 
 The CLI uses a single subcommand:
 
-- `rustqc rna <BAM>... --gtf <GTF> [OPTIONS]`
+- `rustqc rna <BAM>... [--gtf <GTF>] [--tools <TOOLS>] [OPTIONS]`
 
-A GTF gene annotation file (`--gtf`) is required. This runs all analyses:
+With no `--tools`, this runs all analyses and needs a GTF (`--gtf`):
 dupRadar duplicate rate analysis, featureCounts-compatible gene counting,
 the RSeQC-equivalent tools (bam_stat, infer_experiment, read_duplication,
 read_distribution, junction_annotation, junction_saturation, inner_distance,
@@ -134,6 +134,16 @@ TIN, geneBody_coverage, read_GC, and split_bam when `--split-bam-bed` is given),
 Qualimap-compatible output, and nf-core/rnaseq-compatible bigWig coverage
 tracks. The GTF parser extracts transcript-level
 structure (exons + CDS features) to derive all data needed by every tool.
+
+`--tools a,b` (repeatable; `config::Tool`, names = config section names) runs
+only those tools, and `--gtf` is then required only if one of them uses the
+annotation (`Tool::needs_gtf`; bam_stat, read_duplication, read_gc, split_bam,
+preseq, flagstat, idxstats, samtools_stats and bigwig do not). Precedence:
+`--tools` replaces `rna.tools` in the config; a tool list overrides the
+`enabled` toggles (`RnaConfig::select_tools`); `--skip-*` flags apply last.
+Deselected tools must cost nothing per read: without dupradar/featurecounts,
+`count_reads(count_genes = false)` skips gene overlap, counting and mate
+pairing, and the GTF is not parsed unless a selected tool needs it.
 
 Individual tools can be disabled via the YAML config file (each has an `enabled`
 toggle). Tool-specific parameters (e.g., `--min-intron`, `--inner-distance-lower-bound`)
@@ -281,7 +291,8 @@ running the RNA duplication analysis. This is implemented in two layers:
    but duplicates weren't actually flagged.
 
 Both checks are skipped when `--skip-dup-check` is passed (stored as `RnaArgs.skip_dup_check`,
-forwarded to `count_reads()` as the `skip_dup_check: bool` parameter).
+forwarded to `count_reads()` as the `skip_dup_check: bool` parameter), and when dupRadar
+is not running (only dupRadar needs duplicate-marked input).
 
 ## Notes for Agents
 
@@ -298,7 +309,9 @@ forwarded to `count_reads()` as the `skip_dup_check: bool` parameter).
   Nextflow pipeline. When benchmarks are re-run, verify that all results referenced in the docs
   and the top-level `README.md` are updated to reflect the new numbers.
 - The YAML config mirrors the CLI subcommand hierarchy: all RNA-Seq settings live
-  under a top-level `rna:` key. Within `rna:`, output toggles are nested under
+  under a top-level `rna:` key. `rna.tools` is the config form of `--tools`.
+  When adding a tool, add a `Tool` variant (named after its config section) and
+  handle it in `select_tools` / `enabled_tools`. Within `rna:`, output toggles are nested under
   `dupradar:` and `featurecounts:` keys. Each output file can be individually
   enabled/disabled (all default to `true`).
 - Under `rna:`, there are sections for each of the 11 RSeQC tools (`bam_stat:`,

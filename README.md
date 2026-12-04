@@ -71,6 +71,9 @@ sudo mv ./rustqc /usr/local/bin/
 
 # Run RNA-Seq QC
 rustqc rna sample.markdup.bam --gtf genes.gtf --paired --outdir results/
+
+# Run only some tools (these need no GTF)
+rustqc rna sample.markdup.bam --tools samtools_stats,flagstat,idxstats --outdir results/
 ```
 
 ```bash

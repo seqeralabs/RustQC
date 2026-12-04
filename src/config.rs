@@ -108,6 +108,11 @@ pub struct RnaConfig {
     #[serde(default)]
     pub flat_output: bool,
 
+    /// Run only these tools. Every other tool is off, whatever its `enabled`
+    /// toggle says. The CLI `--tools` flag replaces this list.
+    #[serde(default)]
+    pub tools: Option<Vec<Tool>>,
+
     /// dupRadar-specific output configuration.
     #[serde(default)]
     pub dupradar: DupradarConfig,
@@ -208,6 +213,64 @@ impl RnaConfig {
         match self.cram.decode_md {
             CramDecodeMd::Never => CramTags::NONE,
             CramDecodeMd::Always | CramDecodeMd::Auto => CramTags::BOTH,
+        }
+    }
+}
+
+// ============================================================================
+// Tool selection
+// ============================================================================
+
+/// An analysis that `--tools` (or `rna.tools` in the config) can select.
+/// Each name is the tool's config section name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[value(rename_all = "snake_case")]
+pub enum Tool {
+    Dupradar,
+    Featurecounts,
+    Qualimap,
+    BamStat,
+    InferExperiment,
+    ReadDuplication,
+    ReadDistribution,
+    JunctionAnnotation,
+    JunctionSaturation,
+    InnerDistance,
+    Tin,
+    GeneBodyCoverage,
+    ReadGc,
+    SplitBam,
+    Preseq,
+    Flagstat,
+    Idxstats,
+    SamtoolsStats,
+    Bigwig,
+}
+
+impl Tool {
+    /// Whether the tool reads the GTF annotation.
+    pub fn needs_gtf(self) -> bool {
+        !matches!(
+            self,
+            Tool::BamStat
+                | Tool::ReadDuplication
+                | Tool::ReadGc
+                | Tool::SplitBam
+                | Tool::Preseq
+                | Tool::Flagstat
+                | Tool::Idxstats
+                | Tool::SamtoolsStats
+                | Tool::Bigwig
+        )
+    }
+}
+
+impl std::fmt::Display for Tool {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.to_possible_value() {
+            Some(v) => f.write_str(v.get_name()),
+            None => write!(f, "{self:?}"),
         }
     }
 }
@@ -1254,11 +1317,94 @@ impl RnaConfig {
             || self.inner_distance.enabled
             || self.tin.enabled
             || self.split_bam.active_bed().is_some()
+            || self.gene_body_coverage.enabled
+            || self.read_gc.enabled
     }
 
     /// Returns true if any samtools-compatible output is enabled.
     pub fn any_samtools_output(&self) -> bool {
         self.flagstat.enabled || self.idxstats.enabled || self.samtools_stats.enabled
+    }
+
+    /// Returns true if the dupRadar / featureCounts gene counting pass has
+    /// any output to feed.
+    pub fn any_gene_counting_output(&self) -> bool {
+        self.any_dupradar_output() || self.any_featurecounts_output() || self.any_biotype_output()
+    }
+
+    /// Turn on exactly the tools in `tools` and turn off every other one.
+    ///
+    /// dupRadar and featureCounts have no `enabled` toggle: when deselected,
+    /// all their output files are switched off; when selected, their
+    /// per-file toggles are kept.
+    pub fn select_tools(&mut self, tools: &[Tool]) {
+        let on = |t: Tool| tools.contains(&t);
+        if !on(Tool::Dupradar) {
+            self.dupradar = DupradarConfig {
+                dup_matrix: false,
+                intercept_slope: false,
+                density_scatter_plot: false,
+                boxplot: false,
+                expression_histogram: false,
+                multiqc_intercept: false,
+                multiqc_curve: false,
+            };
+        }
+        if !on(Tool::Featurecounts) {
+            let fc = &mut self.featurecounts;
+            fc.counts_file = false;
+            fc.summary_file = false;
+            fc.biotype_summary_file = false;
+            fc.biotype_counts = false;
+            fc.biotype_counts_mqc = false;
+            fc.biotype_rrna_mqc = false;
+        }
+        self.qualimap.enabled = on(Tool::Qualimap);
+        self.bam_stat.enabled = on(Tool::BamStat);
+        self.infer_experiment.enabled = on(Tool::InferExperiment);
+        self.read_duplication.enabled = on(Tool::ReadDuplication);
+        self.read_distribution.enabled = on(Tool::ReadDistribution);
+        self.junction_annotation.enabled = on(Tool::JunctionAnnotation);
+        self.junction_saturation.enabled = on(Tool::JunctionSaturation);
+        self.inner_distance.enabled = on(Tool::InnerDistance);
+        self.tin.enabled = on(Tool::Tin);
+        self.gene_body_coverage.enabled = on(Tool::GeneBodyCoverage);
+        self.read_gc.enabled = on(Tool::ReadGc);
+        self.split_bam.enabled = on(Tool::SplitBam);
+        self.preseq.enabled = on(Tool::Preseq);
+        self.flagstat.enabled = on(Tool::Flagstat);
+        self.idxstats.enabled = on(Tool::Idxstats);
+        self.samtools_stats.enabled = on(Tool::SamtoolsStats);
+        self.bigwig.enabled = on(Tool::Bigwig);
+    }
+
+    /// The tools that will run with this configuration.
+    pub fn enabled_tools(&self) -> Vec<Tool> {
+        Tool::value_variants()
+            .iter()
+            .copied()
+            .filter(|&t| match t {
+                Tool::Dupradar => self.any_dupradar_output(),
+                Tool::Featurecounts => self.any_featurecounts_output() || self.any_biotype_output(),
+                Tool::Qualimap => self.qualimap.enabled,
+                Tool::BamStat => self.bam_stat.enabled,
+                Tool::InferExperiment => self.infer_experiment.enabled,
+                Tool::ReadDuplication => self.read_duplication.enabled,
+                Tool::ReadDistribution => self.read_distribution.enabled,
+                Tool::JunctionAnnotation => self.junction_annotation.enabled,
+                Tool::JunctionSaturation => self.junction_saturation.enabled,
+                Tool::InnerDistance => self.inner_distance.enabled,
+                Tool::Tin => self.tin.enabled,
+                Tool::GeneBodyCoverage => self.gene_body_coverage.enabled,
+                Tool::ReadGc => self.read_gc.enabled,
+                Tool::SplitBam => self.split_bam.active_bed().is_some(),
+                Tool::Preseq => self.preseq.enabled,
+                Tool::Flagstat => self.flagstat.enabled,
+                Tool::Idxstats => self.idxstats.enabled,
+                Tool::SamtoolsStats => self.samtools_stats.enabled,
+                Tool::Bigwig => self.bigwig.enabled,
+            })
+            .collect()
     }
 }
 
@@ -1784,5 +1930,66 @@ preseq:
         c.cram.decode_md = CramDecodeMd::Never;
         assert_eq!(c.cram_tags_for_counting(), CramTags::NONE);
         assert_eq!(c.cram_tags_for_split_bam(), CramTags::NONE);
+    }
+
+    #[test]
+    fn test_default_enables_every_tool_but_split_bam() {
+        let enabled = RnaConfig::default().enabled_tools();
+        for &t in Tool::value_variants() {
+            assert_eq!(enabled.contains(&t), t != Tool::SplitBam, "{t}");
+        }
+    }
+
+    #[test]
+    fn test_select_tools_overrides_enabled_toggles() {
+        let mut c = rna("tin:\n  enabled: false\nflagstat:\n  enabled: false\n");
+        c.select_tools(&[Tool::Tin, Tool::SamtoolsStats]);
+        assert_eq!(c.enabled_tools(), vec![Tool::Tin, Tool::SamtoolsStats]);
+        assert!(!c.any_gene_counting_output());
+        assert_eq!(c.cram_tags_for_counting(), CramTags::NM);
+
+        c.select_tools(&[Tool::Flagstat]);
+        assert_eq!(c.enabled_tools(), vec![Tool::Flagstat]);
+        assert_eq!(c.cram_tags_for_counting(), CramTags::NONE);
+    }
+
+    #[test]
+    fn test_select_tools_keeps_selected_per_file_toggles() {
+        let mut c = rna("dupradar:\n  boxplot: false\n");
+        c.select_tools(&[Tool::Dupradar]);
+        assert_eq!(c.enabled_tools(), vec![Tool::Dupradar]);
+        assert!(!c.dupradar.boxplot);
+        assert!(c.dupradar.dup_matrix);
+        assert!(!c.any_featurecounts_output() && !c.any_biotype_output());
+        assert!(c.any_gene_counting_output());
+    }
+
+    #[test]
+    fn test_tools_needing_gtf() {
+        let no_gtf = [
+            Tool::BamStat,
+            Tool::ReadDuplication,
+            Tool::ReadGc,
+            Tool::SplitBam,
+            Tool::Preseq,
+            Tool::Flagstat,
+            Tool::Idxstats,
+            Tool::SamtoolsStats,
+            Tool::Bigwig,
+        ];
+        for &t in Tool::value_variants() {
+            assert_eq!(t.needs_gtf(), !no_gtf.contains(&t), "{t}");
+        }
+    }
+
+    #[test]
+    fn test_tools_config_list() {
+        let c = rna("tools: [samtools_stats, read_gc]\n");
+        assert_eq!(c.tools, Some(vec![Tool::SamtoolsStats, Tool::ReadGc]));
+        let err = serde_yaml_ng::from_str::<RnaConfig>("tools: [samtools-stats]")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("samtools_stats"), "{err}");
+        assert_eq!(Tool::GeneBodyCoverage.to_string(), "gene_body_coverage");
     }
 }
