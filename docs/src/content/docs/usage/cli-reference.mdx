@@ -254,7 +254,8 @@ Write all output files directly into the output directory instead of organizing
 them into subdirectories. By default, RustQC creates `dupradar/`,
 `featurecounts/`, `rseqc/<tool>/`, `qualimap/`, `bigwig/`, `preseq/`, and `samtools/`
 subdirectories under the output directory. With `--flat-output`, all files are
-written to the top-level output directory.
+written to the top-level output directory. Qualimap stores each report in its
+own `<sample>.qualimap/` directory when given multiple input alignments.
 
 This can also be set in the [configuration file](../usage/configuration/) under
 the `rna:` section as `flat_output: true`.
