@@ -514,16 +514,21 @@ pub fn parse_gtf(path: &str, extra_attributes: &[String]) -> Result<IndexMap<Str
         if n == 0 {
             break;
         }
-        let raw = trim_line_end(&buf);
+        // Validate every line, comments included, with the error `lines()` gave.
+        let line = std::str::from_utf8(trim_line_end(&buf))
+            .map_err(|_| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "stream did not contain valid UTF-8",
+                )
+            })
+            .context("Failed to read line from GTF file")?;
 
         // Skip comments and empty lines
-        if raw.is_empty() || raw[0] == b'#' {
+        if line.starts_with('#') || line.is_empty() {
             continue;
         }
         diag.data_lines += 1;
-
-        let line = std::str::from_utf8(raw)
-            .with_context(|| format!("GTF file contains invalid UTF-8: {}", path))?;
 
         let Some(fields) = split_gtf_fields(line) else {
             diag.short_lines += 1;
@@ -534,7 +539,9 @@ pub fn parse_gtf(path: &str, extra_attributes: &[String]) -> Result<IndexMap<Str
         if feature_type == "exon" {
             diag.exon_lines += 1;
         }
-        diag.feature_types.insert(feature_type.to_string());
+        if !diag.feature_types.contains(feature_type) {
+            diag.feature_types.insert(feature_type.to_string());
+        }
 
         // We care about exon, CDS, start_codon, and stop_codon features
         if feature_type != "exon"
@@ -1210,6 +1217,63 @@ chr1\ttest\texon\t100\t200\t.\t+\t.\tID=exon:E1;Parent=transcript:T1\n",
         assert!(
             msg.contains("no annotation lines"),
             "error should report an empty annotation: {msg}"
+        );
+    }
+
+    #[test]
+    fn test_parse_gtf_line_handling() {
+        // Comments, CRLF, a 10th column, repeated keys, missing transcript_id and
+        // ';' without a following space must parse as `lines()` + `split('\t')` did.
+        let (path, _f) = write_temp_gtf(
+            "\
+#!genome-build test\n\
+\n\
+chr1\tsrc\texon\t100\t200\t.\t+\t.\tgene_id \"G1\"; transcript_id \"T1\"; gene_biotype \"pc\";\r\n\
+chr1\tsrc\texon\t300\t400\t.\t+\t.\tgene_id \"G1\"; transcript_id \"T1\";\tignored\n\
+chr1\tsrc\texon\t150\t160\t-\t-\t.\tgene_id \"G2\"; gene_id \"G3\"; transcript_id \"T2\"; transcript_id \"T3\";\n\
+chr1\tsrc\texon\t170\t180\t.\t-\t.\tgene_id \"G2\";gene_biotype \"lnc\";\n\
+chr1\tsrc\texon\t1\t2\t.\t+\t.\n",
+        );
+
+        let genes = parse_gtf(path.to_str().unwrap(), &["gene_biotype".to_string()]).unwrap();
+        let ids: Vec<&str> = genes.keys().map(|k| k.as_str()).collect();
+        assert_eq!(ids, ["G1", "G2"]);
+
+        let g1 = &genes["G1"];
+        assert_eq!(
+            g1.attributes["gene_biotype"], "pc",
+            "CR must not leak into values"
+        );
+        assert_eq!(g1.transcripts[0].transcript_id, "T1");
+        assert_eq!(g1.transcripts[0].exons, vec![(100, 200), (300, 400)]);
+
+        let g2 = &genes["G2"];
+        assert!(
+            g2.attributes.is_empty(),
+            "attributes come from the first exon"
+        );
+        let tx: Vec<(&str, bool)> = g2
+            .transcripts
+            .iter()
+            .map(|t| (t.transcript_id.as_str(), t.has_transcript_id))
+            .collect();
+        assert_eq!(tx, [("T2", true), ("G2__no_tx", false)]);
+    }
+
+    #[test]
+    fn test_parse_gtf_invalid_utf8_in_comment() {
+        // `lines()` rejected invalid UTF-8 on any line, comments included.
+        let (path, _f) = write_temp_gtf("");
+        std::fs::write(
+            &path,
+            b"# bad \xff byte\nchr1\tsrc\texon\t1\t2\t.\t+\t.\tgene_id \"G1\";\n",
+        )
+        .unwrap();
+
+        let err = parse_gtf(path.to_str().unwrap(), &[]).unwrap_err();
+        assert_eq!(
+            format!("{err:#}"),
+            "Failed to read line from GTF file: stream did not contain valid UTF-8"
         );
     }
 
