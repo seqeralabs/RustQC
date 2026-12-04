@@ -2,7 +2,7 @@
 name = "rustqc"
 version = "0.2.1"
 edition = "2021"
-rust-version = "1.89"
+rust-version = "1.99"
 authors = ["Phil Ewels <phil.ewels@seqera.io>", "Jon Manning <jonathan.manning@seqera.io>"]
 description = "Fast RNA-seq QC in a single pass: dupRadar, featureCounts, 9 RSeQC tools, preseq, samtools stats, Qualimap, and bigWig coverage tracks — reimplemented in Rust"
 license = "GPL-3.0-or-later"
