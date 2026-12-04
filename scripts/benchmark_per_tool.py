@@ -233,6 +233,7 @@ def main():
         return cmd + ["-c", f"{wd}/configs/{config}.yaml"]
 
     gnu = platform.system() != "Darwin"
+    time_bin = shutil.which("time") or "/usr/bin/time"
 
     def run(config, outdir, log, keep=False):
         os.makedirs(outdir)
@@ -243,7 +244,7 @@ def main():
         with open(log, "w") as fh:
             fh.write(shlex.join(cmd) + "\n")
             fh.flush()
-            rc = subprocess.run(["/usr/bin/time", "-v" if gnu else "-l", "-o", time_file] + cmd,
+            rc = subprocess.run([time_bin, "-v" if gnu else "-l", "-o", time_file] + cmd,
                                 stdout=fh, stderr=subprocess.STDOUT).returncode
         with open(time_file) as fh:
             row = parse_time(fh.read(), gnu)

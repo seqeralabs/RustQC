@@ -117,6 +117,7 @@ tests/
   create_test_data.R   — R script to regenerate test data + references
 scripts/
   benchmark_per_tool.py — per-tool speed/memory benchmark (docs: usage/performance)
+  benchmark_all.py      — whole benchmark on one Linux node: RustQC, scaling and upstream tools, resumable
   update_docs_plots.py  — copies a release's plots from the benchmark run into docs/public
   gene_body_bed.py      — BED of RustQC's geneBody transcripts, for the upstream docs plot
 ```
