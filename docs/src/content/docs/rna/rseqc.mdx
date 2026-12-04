@@ -620,9 +620,8 @@ RustQC reproduces what that pileup counts at each sampled position:
 - Deleted and skipped (`N`) bases are not counted. A transcript that passes the
   minimum read check but has no counted base gets `100 / l` when some read spans
   a sampled position, and `0` otherwise, as in `tin.py`.
-
-The one pileup setting not reproduced is the `max_depth` cap of 8,000 reads per
-position, which only matters for extremely deep transcripts.
+- Like pysam's pileup, coverage is capped at 8,000 reads per position. This
+  only matters for very deep transcripts.
 
 <details>
 <summary>Small dataset - Identical</summary>
@@ -654,8 +653,9 @@ in under 15 minutes total (inclusive of all other analyses).
 
 </details>
 
-Like `tin.py`, RustQC reports one TIN score per transcript. Rows are written in
-GTF transcript order, while `tin.py` follows the order of its BED file.
+Like `tin.py`, RustQC reports one TIN score per transcript. Rows come in the
+order of the BED file that nf-core/rnaseq's `gtf2bed` writes from the GTF,
+which is the order `tin.py` uses in the pipeline.
 
 ## split_bam
 
@@ -793,6 +793,20 @@ pools raw depth across transcripts. The two profiles are related but not
 interchangeable.
 </Aside>
 
+On the GM12878 benchmark BAM, with RSeQC given a BED of the same transcripts
+that RustQC profiles:
+
+<div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem; margin: 1rem 0;">
+  <div style="text-align: center; font-weight: bold;">RSeQC</div>
+  <div style="text-align: center; font-weight: bold;">RustQC</div>
+  <div style="background: white; border-radius: 8px; padding: 0.25rem;">
+    <img src={`${base}benchmarks/large/rseqc/gene_body_coverage/GM12878_REP1.geneBodyCoverage.curves.png`} alt="RSeQC gene body coverage plot" width="100%" style="border-radius: 8px;" />
+  </div>
+  <div style="background: white; border-radius: 8px; padding: 0.25rem;">
+    <img src={`${base}benchmarks/large/rseqc/gene_body_coverage/GM12878_REP1.markdup.sorted.geneBodyCoverage.curves.png`} alt="RustQC gene body coverage plot" width="100%" style="border-radius: 8px;" />
+  </div>
+</div>
+
 Disable with `--skip-gene-body-coverage` or `rna.gene_body_coverage.enabled: false`.
 
 ## read_GC
@@ -826,6 +840,19 @@ reproducible under parallel processing.
 
 Reads stored without a sequence (`SEQ` = `*`) are skipped and reported as a
 warning; upstream divides by zero on those.
+
+On the GM12878 benchmark BAM:
+
+<div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem; margin: 1rem 0;">
+  <div style="text-align: center; font-weight: bold;">RSeQC</div>
+  <div style="text-align: center; font-weight: bold;">RustQC</div>
+  <div style="background: white; border-radius: 8px; padding: 0.25rem;">
+    <img src={`${base}benchmarks/large/rseqc/read_gc/GM12878_REP1.GC_plot.png`} alt="RSeQC read GC distribution plot" width="100%" style="border-radius: 8px;" />
+  </div>
+  <div style="background: white; border-radius: 8px; padding: 0.25rem;">
+    <img src={`${base}benchmarks/large/rseqc/read_gc/GM12878_REP1.markdup.sorted.GC_plot.png`} alt="RustQC read GC distribution plot" width="100%" style="border-radius: 8px;" />
+  </div>
+</div>
 
 Disable with `--skip-read-gc` or `rna.read_gc.enabled: false`.
 

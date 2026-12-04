@@ -1,0 +1,178 @@
+---
+title: RustQC 1.0
+description: What's new in RustQC 1.0. Four new tools, output that matches the upstream tools, --tools to run only the analyses you need, a pure-Rust build, and a default run about a third faster than 0.2.1.
+---
+
+import FullRunChart from "../../../components/FullRunChart.astro";
+import PerToolChart from "../../../components/PerToolChart.astro";
+
+RustQC 1.0 adds four tools, and its output now matches the upstream tools,
+in most cases byte for byte. It lets you run only the analyses you need and
+builds with nothing but a Rust toolchain. The default run also does more
+than 0.2.1's and still finishes about a third sooner.
+
+For every change, with links to the pull requests, see the
+[full changelog](https://github.com/seqeralabs/RustQC/blob/main/CHANGELOG.md).
+
+## New tools
+
+RustQC now runs 11 RSeQC tools and writes bigWig coverage tracks, all in the
+same single pass over the BAM.
+
+- geneBody_coverage and read_GC, from RSeQC 5.0.4
+  ([#127](https://github.com/seqeralabs/RustQC/issues/127),
+  [#134](https://github.com/seqeralabs/RustQC/pull/134)).
+- split_bam, from RSeQC's `split_bam.py`. It runs when you give it a
+  BED file of regions such as rRNA genes (`--split-bam-bed`), and
+  `--split-bam-write-bams` also writes the `.in`, `.ex` and `.junk` BAMs
+  ([#191](https://github.com/seqeralabs/RustQC/pull/191)).
+- bigWig coverage tracks, the output of `bedtools genomecov` followed by UCSC
+  `bedClip` and `bedGraphToBigWig`. By default RustQC writes the same three
+  files as nf-core/rnaseq, and the `--bigwig-*` flags cover the other
+  `genomecov` options ([#112](https://github.com/seqeralabs/RustQC/issues/112)).
+  See [bigWig](../../rna/bigwig/).
+
+featureCounts also gained `--count-multi-mapping` and
+`--count-multi-overlapping`, the equivalents of featureCounts `-M` and `-O`.
+
+## Output that matches the upstream tools
+
+The featureCounts counts file and the samtools `stats`, `flagstat` and
+`idxstats` output are now byte-identical to the real tools. TIN scores,
+which came out about 2% low in 0.2.1, now agree with `tin.py` to within
+1.5e-14. We compared each tool with the version nf-core/rnaseq uses,
+mostly on the RustQC-benchmarks datasets.
+
+| Tool | In 0.2.1 | In 1.0 |
+| ---- | -------- | ------ |
+| TIN | About 2% lower than `tin.py`: 2,090 of 2,100 transcripts differed, by up to 8.8 TIN points, and 17 scored 0 | Every transcript within 1.5e-14 of RSeQC 5.0.4's `tin.py`, in the same row order, on 16 inputs including high-depth loci |
+| featureCounts | Same counts, but the exon coordinate columns of 1,314 of 2,905 genes were in a different order. Supplementary and QC-fail records were not counted | Counts file and summary byte-identical to Subread featureCounts 2.1.1, apart from the `# Program:` line, with and without `-M`/`-O` |
+| samtools `stats` | The GC-depth percentiles, the depth-1 coverage bin and the last digit of the error rate differed, and GC-depth changed with `--threads` | Every non-comment line identical to samtools 1.25 on 9 benchmark BAMs, at any `--threads` |
+| samtools `flagstat` and `idxstats` | flagstat's QC-failed column was always 0 | Identical to samtools 1.25 |
+| Qualimap | Different 5'-3' bias (1.19 where Qualimap gives 1.3 on the benchmark data), numbers printed as `60.0%` rather than `60%`, and secondary, supplementary and QC-fail reads skipped | `rnaseq_qc_results.txt` identical to Qualimap 2.3's apart from the input paths. Every value matches on the large benchmark too; only junction motifs with equal counts are listed in a different order |
+| junction_saturation | Sampling points differed from RSeQC's, and the output changed with `--threads` | Sampling points and the 100% point identical to RSeQC 5.0.4. The points in between use RustQC's seeded random sampling, so they are reproducible but not RSeQC's unseeded draws |
+| dupRadar MultiQC files | Different YAML headers, and a curve of 101 evenly spaced points | Same layout as the nf-core dupradar module's files. The intercept and slope can differ from R's in the last digits |
+
+The new tools match RSeQC as well. geneBody_coverage gives the same 100
+bins and read_GC the same table. split_bam writes the same summary as
+`split_bam.py`, byte for byte, and the same BAMs, record for record.
+
+In 0.2.1 some results also depended on `--threads`: inner_distance,
+junction_saturation, the GC-depth section of samtools `stats`, mate pairing
+in dupRadar and featureCounts, and the dupRadar density plot. With 1, 2 or
+6 threads, 1.0 now writes identical files apart from timestamps
+([#205](https://github.com/seqeralabs/RustQC/pull/205)).
+
+Details are in the pull requests:
+TIN [#194](https://github.com/seqeralabs/RustQC/pull/194) and
+[#195](https://github.com/seqeralabs/RustQC/pull/195),
+featureCounts [#193](https://github.com/seqeralabs/RustQC/pull/193) and
+[#206](https://github.com/seqeralabs/RustQC/pull/206),
+samtools [#198](https://github.com/seqeralabs/RustQC/pull/198),
+Qualimap [#204](https://github.com/seqeralabs/RustQC/pull/204),
+junction_saturation [#201](https://github.com/seqeralabs/RustQC/pull/201) and
+dupRadar [#203](https://github.com/seqeralabs/RustQC/pull/203).
+
+## Run only the tools you need
+
+`--tools` runs just the analyses you name
+([#173](https://github.com/seqeralabs/RustQC/issues/173)):
+
+```sh
+rustqc rna sample.bam --tools samtools_stats,flagstat,idxstats
+```
+
+- The names are the config section names, and `rna.tools` sets the same
+  list in the config file.
+- `--gtf` is needed only when one of the selected tools uses the annotation.
+- Tools you leave out cost nothing. The samtools-style counters above run
+  in about the time it takes to read the BAM.
+
+## Performance
+
+The default run takes **3:10** instead of 4:53, even though 1.0 runs three
+more tools by default (bigwig, gene_body_coverage and read_GC). Both
+releases were timed on the same Apple M1 Pro laptop with the same
+200M-alignment BAM, 8 threads, taking the median of three runs. The
+[Performance](../../usage/performance/#benchmark-setup) page describes the
+setup and how to run the benchmark yourself.
+
+<FullRunChart compare />
+
+### Each tool on its own
+
+Each tool was timed on its own: with `--tools` in 1.0, and in 0.2.1 with a
+config file that turned every other tool off. Hover over a bar for its CPU
+time and memory.
+
+<PerToolChart metric="wall" compare />
+
+In 0.2.1, every run counted reads per gene, whichever tools were switched
+on, so even a run with every tool off took 39 seconds. Switching on one of
+the simple counters (bam_stat, flagstat, idxstats or samtools_stats) took
+it to about a minute. In 1.0 those counters take about 30 seconds, the
+cost of reading the BAM. TIN, junction_annotation and inner_distance each
+take less than half as long as before.
+
+<PerToolChart metric="rss" compare />
+
+Ten of the fifteen tools that 0.2.1 also has need less memory in 1.0, the
+simple counters about a tenth as much. read_duplication, qualimap, TIN,
+dupRadar and featureCounts need about the same as before, or a little more.
+
+Changes that contributed include:
+
+- Reading BAM records without copying them, and decompressing BAM blocks
+  on helper threads ([#209](https://github.com/seqeralabs/RustQC/pull/209)).
+- Skipping the work of tools that are not selected
+  ([#173](https://github.com/seqeralabs/RustQC/issues/173)).
+- Buffering every output file writer
+  ([#139](https://github.com/seqeralabs/RustQC/pull/139)).
+- Parsing the GTF without allocating for every line
+  ([#140](https://github.com/seqeralabs/RustQC/pull/140)).
+
+## Pure Rust
+
+RustQC no longer needs any C or C++ libraries.
+
+- BAM, SAM and CRAM are read with [noodles](https://crates.io/crates/noodles)
+  instead of rust-htslib ([#113](https://github.com/seqeralabs/RustQC/issues/113)).
+  Building from source no longer needs cmake or the htslib libraries.
+- preseq's random number generator is a Rust port of the libstdc++ one, so
+  its bootstrap results stay identical to preseq's. Plot text uses a bundled
+  copy of DejaVu Sans, so fontconfig and freetype are no longer needed
+  ([#211](https://github.com/seqeralabs/RustQC/pull/211)).
+- For CRAM input, RustQC regenerates the `NM` and `MD` tags as htslib does,
+  so `samtools stats` mismatch counts and split_bam's BAMs are the same as for
+  BAM input ([#210](https://github.com/seqeralabs/RustQC/pull/210)).
+- RustQC's analyses can also be used as a Rust library
+  ([#101](https://github.com/seqeralabs/RustQC/pull/101)). See
+  [Rust Library](../../usage/library/).
+
+## Bug fixes
+
+- CRAM 3.1 files written with samtools' default codecs no longer crash with
+  more than one thread ([#151](https://github.com/seqeralabs/RustQC/issues/151)).
+- Indexed CRAM reads no longer return records twice, and unplaced reads are
+  counted once ([#177](https://github.com/seqeralabs/RustQC/pull/177),
+  [#178](https://github.com/seqeralabs/RustQC/pull/178)).
+- When preseq cannot estimate a library's complexity, RustQC writes
+  `<sample>.preseq_skipped.txt` with the reason instead of no file
+  ([#215](https://github.com/seqeralabs/RustQC/pull/215)).
+- `--infer-experiment-sample-size` now takes effect
+  ([#216](https://github.com/seqeralabs/RustQC/pull/216)).
+- A GTF that gives no genes, or a run where no reads land on genes, now
+  fails with an error that says why
+  ([#217](https://github.com/seqeralabs/RustQC/pull/217)).
+- Plot axes no longer repeat tick labels or show every tick as 0
+  ([#212](https://github.com/seqeralabs/RustQC/pull/212)).
+
+## Upgrading
+
+- Expect featureCounts, dupRadar, samtools `stats`, TIN, Qualimap and
+  junction_saturation results to differ from 0.2.1's, for the reasons in
+  the table above.
+- Building from source needs Rust 1.99 or later, and nothing else.
+- Linux binaries are built on Ubuntu 22.04, so they run on systems with
+  an older glibc ([#102](https://github.com/seqeralabs/RustQC/pull/102)). The
+  Docker images are now based on Debian trixie.

@@ -3,11 +3,22 @@ title: Benchmark Details
 description: Overall performance comparison between the traditional workflow and RustQC's single-pass approach.
 ---
 
-## Large dataset: GM12878 REP1 (~186M reads)
+import { Aside } from "@astrojs/starlight/components";
 
-A paired-end RNA-seq BAM aligned to GRCh38 (63,677 genes), benchmarked on AWS
-(2026-03-09) using the [nf-core/rnaseq](https://nf-co.re/rnaseq/) pipeline for
-the traditional tools and `rustqc rna` for RustQC.
+<Aside type="caution" title="Measured before the first release">
+This comparison ran on AWS on 9 March 2026, with a development build from
+before RustQC 0.1.0. RustQC 1.0 runs four more analyses and is faster, but
+has not been through this comparison yet; it will be rerun on AWS. For 1.0
+timings, measured on a laptop, see [Performance](../../usage/performance/#per-tool-cost).
+</Aside>
+
+## Large dataset: GM12878 REP1
+
+A paired-end RNA-seq BAM from the nf-core/rnaseq full-size tests: 201.6M
+alignments, aligned to GRCh37 and annotated with the Ensembl GRCh37 GTF
+(63,677 genes). The traditional tools ran in the
+[nf-core/rnaseq](https://nf-co.re/rnaseq/) pipeline, and RustQC ran as
+`rustqc rna`.
 
 | Step                         | Traditional workflow |      RustQC |
 | ---------------------------- | -------------------: | ----------: |
@@ -32,14 +43,18 @@ the traditional tools and `rustqc rna` for RustQC.
 | **All outputs, single pass** |                   -- | **14m 54s** |
 | **Sequential total**         |         **~15h 34m** | **14m 54s** |
 
-RustQC ran with 174.2% average CPU utilisation (multi-threaded). In a real
-pipeline some traditional tools run in parallel, but TIN alone (9h 45m) sets a
-hard lower bound on wall-clock time. Peak memory: 11.4 GB for RustQC vs. up to
-10.2 GB for read_duplication alone.
+RustQC kept 1.7 cores busy on average. In a real pipeline some of the
+traditional tools run in parallel, but TIN alone takes 9h 45m, so the pipeline
+can't finish sooner than that. RustQC peaked at 11.4 GB of memory, against up
+to 10.2 GB for read_duplication on its own.
 
-The speedup comes from three things: a single BAM pass instead of one per tool,
-compiled Rust instead of interpreted R/Python, and multi-threaded parallelism
-across chromosomes.
+Most of the speedup comes from reading the BAM once instead of once per tool.
+Compiled Rust instead of R and Python, and spreading chromosomes across
+threads, account for the rest.
+
+The traditional column has no equivalent for the analyses added since:
+geneBody_coverage, read_GC, split_bam and the bigWig tracks
+(`bedtools genomecov` in nf-core/rnaseq).
 
 ## Output correctness
 
@@ -68,6 +83,6 @@ Exact container tags and commands are in the
 ## Benchmark conditions
 
 - AWS cloud (2026-03-09), run via nf-core/rnaseq pipeline
-- RustQC: all tools enabled, multi-threaded
+- RustQC: a development build from before 0.1.0, all tools enabled, multi-threaded
 - Traditional tools: each in its own container; timings are wall-clock from the Nextflow execution trace
 - Reproducibility: the [RustQC-benchmarks](https://github.com/seqeralabs/RustQC-benchmarks) pipeline reproduces the full comparison

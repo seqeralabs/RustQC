@@ -1,0 +1,167 @@
+---
+// Default run (all tools) from src/data/per-tool-benchmarks.json: the current release's
+// figures, or (with `compare`) the previous release against the current one.
+import data from "../data/per-tool-benchmarks.json";
+import { gb, mmss } from "../scripts/format";
+
+interface Props {
+  compare?: boolean;
+}
+const { compare = false } = Astro.props;
+
+const [OLD, NEW] = data.versions;
+const old = data.configs.all_tools[OLD];
+const cur = data.configs.all_tools[NEW];
+
+type Key = keyof typeof cur;
+interface Metric {
+  name: string;
+  row: string;
+  key: Key;
+  fmt: (v: number) => string;
+}
+const METRICS: Record<string, Metric> = {
+  wall: { name: "Wall time", row: "Wall time", key: "wall_s", fmt: mmss },
+  cpu: { name: "CPU time", row: "CPU time (user + system)", key: "cpu_s", fmt: (v) => `${Math.round(v)} s` },
+  cores: { name: "Cores busy", row: "Average cores busy", key: "cores", fmt: (v) => v.toFixed(1) },
+  rss: { name: "Peak RSS", row: "Peak RSS", key: "rss_gb", fmt: (v) => gb(v) },
+  instructions: { name: "Instructions", row: "Instructions (trillions)", key: "instructions_t", fmt: (v) => `${v.toFixed(1)} T` },
+  cycles: { name: "CPU cycles", row: "CPU cycles (trillions)", key: "cycles_t", fmt: (v) => `${v.toFixed(1)} T` },
+};
+const { wall, cpu, cores, rss, instructions } = METRICS;
+const panels = compare ? [wall, cpu, rss, instructions] : [wall, cpu, cores, rss];
+const change = (m: Metric) => Math.round((cur[m.key] / old[m.key] - 1) * 100);
+---
+
+<figure
+  class="bench-viz frc"
+  data-chart
+  aria-label={compare
+    ? `Default run, RustQC ${OLD} vs ${NEW}: wall time, CPU time, peak RSS and instructions`
+    : `Default run, RustQC ${NEW}: wall time, CPU time, cores busy and peak RSS`}
+>
+  {
+    compare && (
+      <figcaption class="legend not-content">
+        <span>
+          <span class="swatch old" />
+          RustQC {OLD}
+        </span>
+        <span>
+          <span class="swatch new" />
+          RustQC {NEW}
+        </span>
+      </figcaption>
+    )
+  }
+  <div class="frc-panels not-content">
+    {
+      panels.map((m) => {
+        const [a, b] = [old[m.key], cur[m.key]];
+        const max = Math.max(a, b);
+        const c = change(m);
+        return (
+          <div class="frc-panel">
+            <div class="frc-name">{m.name}</div>
+            <div class="frc-hero">{m.fmt(b)}</div>
+            {compare && (
+              <>
+                <div class="frc-delta">
+                  <span aria-hidden="true">{c > 0 ? "▲" : "▼"}</span> {c > 0 ? "+" : "−"}{Math.abs(c)}% vs {OLD}
+                </div>
+                <div class="frc-bars">
+                  {[
+                    { cls: "old", version: OLD, v: a },
+                    { cls: "new", version: NEW, v: b },
+                  ].map((bar) => (
+                    <div class="line">
+                      <span
+                        class={`mark ${bar.cls}`}
+                        style={`--f: ${(bar.v / max).toFixed(4)}`}
+                        data-tip={`${m.name}, ${bar.version}: ${m.fmt(bar.v)}`}
+                      />
+                      <span class="val">{m.fmt(bar.v)}</span>
+                    </div>
+                  ))}
+                </div>
+              </>
+            )}
+          </div>
+        );
+      })
+    }
+  </div>
+  {
+    compare && (
+      <details>
+        <summary>Show the numbers</summary>
+        <table>
+          <thead>
+            <tr>
+              <th />
+              <th>{OLD}</th>
+              <th>{NEW}</th>
+              <th>Change</th>
+            </tr>
+          </thead>
+          <tbody>
+            {Object.values(METRICS).map((m) => (
+              <tr>
+                <td>{m.row}</td>
+                <td>{m.fmt(old[m.key])}</td>
+                <td>{m.fmt(cur[m.key])}</td>
+                <td>{m === cores ? "" : `${change(m) > 0 ? "+" : ""}${change(m)}%`}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </details>
+    )
+  }
+</figure>
+
+<script>
+  import "../scripts/chart-tooltip.ts";
+</script>
+
+<style>
+  .frc {
+    margin: 1.5rem 0;
+  }
+  .frc .legend {
+    margin-bottom: 0.75rem;
+  }
+  .frc-panels {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 0.75rem;
+  }
+  @media (max-width: 45rem) {
+    .frc-panels {
+      grid-template-columns: repeat(2, 1fr);
+    }
+  }
+  .frc-panel {
+    padding: 0.8rem 0.9rem 0.9rem;
+    border: 1px solid var(--sl-color-hairline);
+    border-radius: 0.5rem;
+  }
+  .frc-name {
+    color: var(--viz-ink-2);
+  }
+  .frc-hero {
+    font-size: var(--sl-text-3xl);
+    font-weight: 600;
+    line-height: 1.15;
+  }
+  .frc-delta {
+    margin-bottom: 0.75rem;
+    font-size: var(--sl-text-xs);
+    color: var(--viz-ink-2);
+  }
+  .frc-bars {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+</style>

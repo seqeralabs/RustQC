@@ -17,7 +17,7 @@
 <p align="center">
   <a href="https://seqeralabs.github.io/RustQC/">Documentation</a> &bull;
   <a href="https://seqeralabs.github.io/RustQC/getting-started/quickstart/">Quickstart</a> &bull;
-  <a href="https://seqeralabs.github.io/RustQC/rna/benchmark-details/">Benchmarks</a> &bull;
+  <a href="https://seqeralabs.github.io/RustQC/usage/accuracy/">Output accuracy</a> &bull;
   <a href="https://github.com/seqeralabs/RustQC/releases">Releases</a>
 </p>
 
