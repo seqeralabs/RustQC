@@ -1,0 +1,71 @@
+---
+// Every upstream step of the whole-workflow benchmark, with totals against RustQC's
+// default run, from src/data/full-benchmark.json.
+import { bench, dur, gb, LABELS, NOT_COMPARED, rustqc, traditional, upstream } from "../scripts/full-benchmark";
+
+const steps = Object.entries(upstream)
+  .map(([name, s]) => ({ name, ...s, excluded: NOT_COMPARED.includes(name) }))
+  .sort((a, b) => Number(a.excluded) - Number(b.excluded) || b.wall_s - a.wall_s);
+const peak = Math.max(...steps.filter((s) => !s.excluded).map((s) => s.rss_gb));
+---
+
+<table class="upstream-table">
+  <thead>
+    <tr>
+      <th>Step</th>
+      <th>Threads</th>
+      <th>Wall time</th>
+      <th>CPU time</th>
+      <th>Peak RSS</th>
+    </tr>
+  </thead>
+  <tbody>
+    {
+      steps.map((s) => (
+        <tr class={s.excluded ? "excluded" : undefined}>
+          <td>
+            {LABELS[s.name]}
+            {s.excluded && <sup>*</sup>}
+          </td>
+          <td>{s.threads}</td>
+          <td>{dur(s.wall_s)}</td>
+          <td>{dur(s.cpu_s)}</td>
+          <td>{gb(s.rss_gb)}</td>
+        </tr>
+      ))
+    }
+  </tbody>
+  <tbody>
+    <tr class="sum">
+      <td>Traditional tools, one after another</td>
+      <td></td>
+      <td>{dur(traditional.wall_s)}</td>
+      <td>{dur(traditional.cpu_s)}</td>
+      <td>{gb(peak)}</td>
+    </tr>
+    <tr class="sum">
+      <td>RustQC, every tool in one pass</td>
+      <td>{bench.rustqc.threads}</td>
+      <td>{dur(rustqc.wall_s)}</td>
+      <td>{dur(rustqc.cpu_s)}</td>
+      <td>{gb(rustqc.rss_gb)}</td>
+    </tr>
+  </tbody>
+</table>
+
+<style>
+  .upstream-table td:not(:first-child),
+  .upstream-table th:not(:first-child) {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+  }
+  .upstream-table tbody + tbody {
+    border-top: 2px solid var(--sl-color-gray-5);
+  }
+  .upstream-table tr.sum td {
+    font-weight: 600;
+  }
+  .upstream-table tr.excluded td {
+    color: var(--sl-color-gray-3);
+  }
+</style>

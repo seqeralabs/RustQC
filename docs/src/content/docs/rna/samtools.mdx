@@ -4,6 +4,7 @@ description: Output files and benchmark comparisons for RustQC's Samtools-compat
 ---
 
 import { Aside, FileTree } from "@astrojs/starlight/components";
+import ToolTiming from "../../../components/ToolTiming.astro";
 
 export const base = import.meta.env.BASE_URL;
 
@@ -181,48 +182,23 @@ CHK	1a2b3c4d	5e6f7a8b	9c0d1e2f
 
 RustQC produces Samtools-compatible output files (flagstat, idxstats, and full stats
 output including SN and all histogram sections) as part of its single-pass BAM
-processing. This section compares the output of each tool against the originals,
-validated on two datasets from an AWS cloud run (nf-core AWS megatests, 2026-03-09).
+processing. This section compares the output of each tool against samtools 1.25
+on two datasets: the small test BAM, and the GM12878 BAM, from the [benchmark run](../benchmark-details/) on AWS in December 2026 with RustQC 1.0.0.
 
 ### Performance
 
-> **Note:** RustQC runtime shown is for all tools combined in a single pass. See [Benchmark Details](../benchmark-details/) for a full breakdown.
+`samtools idxstats` reads only the BAM index, so it finishes almost at once. RustQC counts the records instead, from the same pass as everything else.
 
-Individual Samtools tool times are shown for reference.
-
-<details>
-<summary>Small dataset (~52K reads, chr6 subset)</summary>
-
-| Tool                        |   Runtime |        RSS |
-| --------------------------- | --------: | ---------: |
-| samtools flagstat           |      &lt;1s |     3.1 MB |
-| samtools idxstats           |      &lt;1s |     3.1 MB |
-| samtools stats              |      &lt;1s |     3.2 MB |
-| **RUSTQC_RNA (all-in-one)** | **25.9s** | **182 MB** |
-
-</details>
-
-<details>
-<summary>Large dataset (~186M reads, GM12878)</summary>
-
-| Tool                        |     Runtime |         RSS |
-| --------------------------- | ----------: | ----------: |
-| samtools flagstat           |       3m 5s |      5.1 MB |
-| samtools idxstats           |         16s |      4.8 MB |
-| samtools stats              |      9m 48s |      8.2 MB |
-| **RUSTQC_RNA (all-in-one)** | **14m 54s** | **11.4 GB** |
-
-</details>
+<ToolTiming rows={[["samtools_flagstat", "flagstat"], ["samtools_idxstats", "idxstats"], ["samtools_stats", "samtools_stats"]]} />
 
 ### flagstat comparison
 
 **Result: Identical**
 
-All flagstat metrics match exactly between `samtools flagstat` and RustQC on both
-the small and large datasets.
+The flagstat files are byte-identical on both the small and the large dataset.
 
 <details>
-<summary>Large dataset (GM12878, ~186M reads)</summary>
+<summary>Large dataset (GM12878 REP1, 201.6M alignments)</summary>
 
 | Metric          |             samtools |               RustQC |
 | --------------- | -------------------: | -------------------: |
@@ -260,20 +236,16 @@ Samtools flagstat output.
 
 **Result: Identical**
 
-Per-chromosome read counts match exactly across all reference sequences.
-Both files include the same reference names, lengths, mapped counts, and
-unmapped counts, plus the `*` row for unplaced reads.
+The idxstats files are byte-identical on both datasets: the same reference
+names, lengths, mapped and unmapped counts, plus the `*` row for unplaced reads.
 
 ### stats comparison
 
-**Result: Near-identical**
+**Result: Identical data**
 
-All SN (Summary Numbers) fields and 19 of 20 histogram sections match exactly
-between `samtools stats` and RustQC on both datasets. In this run the GCD (GC
-depth) section showed small differences (max absolute difference of 0.018). They
-came from rounding and floating-point precision details of the samtools
-calculation, which RustQC now reproduces, so every data line of the GCD section
-matches as well.
+Every one of the 10,509 data lines matches on the large dataset: the SN
+section and all 20 histogram sections, CHK and GCD included. Only the `#`
+comment lines at the top of the file differ.
 
 RustQC reproduces `samtools stats` 1.25 run without options on a
 coordinate-sorted BAM, the version nf-core/rnaseq uses. Since 1.25, samtools
@@ -333,7 +305,7 @@ header comment required for MultiQC parsing.
 ## Configuration
 
 Each output (flagstat, idxstats, stats) can be individually enabled or disabled.
-See the [Configuration](../usage/configuration/#samtools) page for details.
+See the [Configuration](../../usage/configuration/#samtools) page for details.
 
 ## References
 

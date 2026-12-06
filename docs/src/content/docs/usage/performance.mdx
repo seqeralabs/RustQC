@@ -1,7 +1,12 @@
 ---
 title: Performance & Tuning
-description: Per-tool cost breakdown, cumulative removal analysis, and guidance on tuning RustQC for speed by disabling unneeded tools or adjusting thread counts.
+description: Per-tool cost breakdown and guidance on tuning RustQC for speed by disabling unneeded tools or adjusting thread counts.
 ---
+
+import FullRunChart from "../../../components/FullRunChart.astro";
+import PerToolChart from "../../../components/PerToolChart.astro";
+import { bench } from "../../../scripts/full-benchmark";
+import { mmss } from "../../../scripts/format";
 
 export const base = import.meta.env.BASE_URL;
 
@@ -13,6 +18,31 @@ cost for reading and decoding the BAM that all tools amortise together.
 This page documents how much each individual tool contributes to the total
 runtime, how disabling tools affects performance, and how to tune thread
 counts for your hardware.
+
+## Two benchmarks
+
+The RustQC docs draw on two benchmarks, each with its own script in the
+repository. Both use the same GM12878 BAM and Ensembl GRCh37 GTF, but they
+answer different questions.
+
+| | Whole-workflow benchmark | Per-tool benchmark |
+| --- | --- | --- |
+| **Question** | How does RustQC compare with the tools it replaces? | What does each RustQC tool cost, and did this release get faster? |
+| **Runs** | Every upstream tool as nf-core/rnaseq runs it, then RustQC: every tool, each tool alone, and the default run at 1 to 32 threads | RustQC only: each tool alone and the default run, for this release and the previous one |
+| **Machine** | A 32 vCPU AWS `m5d.8xlarge` (Linux, x86-64) | An Apple M1 Pro laptop (macOS) |
+| **Script** | `scripts/benchmark_all.py` | `scripts/benchmark_per_tool.py` |
+| **Takes** | About 18 hours, most of it in RSeQC's `tin.py` | About an hour |
+| **Used for** | The homepage and README chart, [Benchmark Details](../../rna/benchmark-details/), the run-time tables on each tool page, [CPU scaling](#cpu-scaling) below, and the output comparisons with the upstream tools | [Per-tool cost](#per-tool-cost) and [All tools enabled](#all-tools-enabled) below, the release-to-release comparison in the [changelog](../../changelog/v1-0/#performance), and the RustQC plots on the tool pages |
+
+The per-tool benchmark times the new release and the previous one on the
+same laptop, so the two compare directly. The whole-workflow
+benchmark runs on a cloud machine like the ones pipelines use, and it is the
+only one that runs the upstream tools.
+
+Their numbers differ because the machines do. The default run takes 3:10 on
+the laptop and 5:34 on AWS with `-t 8`, and peaks at about 7 GB of memory on
+macOS against 12.5 GB on Linux. Compare numbers within one benchmark, not
+across the two.
 
 ## SIMD-optimized binaries
 
@@ -28,22 +58,25 @@ Pre-built binaries are available with SIMD optimizations that enable the compile
 **macOS:**
 - **Apple M1**: Optimized scheduling for Apple Silicon M-series chips.
 
-Run `rustqc --version` to see which features your CPU supports and whether a faster build is available. See the [Installation](/getting-started/installation/) page for download instructions.
+Run `rustqc --version` to see which features your CPU supports and whether a faster build is available. See the [Installation](../../getting-started/installation/) page for download instructions.
 
 ## Recommendations
 
 - **Leave all tools enabled** unless you have a specific reason not to.
-  The full run completes in ~10 minutes for a large BAM -- far faster than
-  running the equivalent traditional tools separately.
-- **Disabling TIN** provides the single largest speedup. TIN's large
-  per-transcript data structures (~1 GB+) cause cache thrashing that slows
-  every other tool in the pipeline. Removing it alone saves ~4 minutes
-  (~38% of the total runtime).
-- **Disabling TIN + read_duplication** together brings the runtime under
-  2.5 minutes.
-- **Thread count:** `-t 4` to `-t 8` is the productive range for a
-  single human BAM. Beyond ~8 threads, runtime plateaus at roughly 2x
-  speedup with increasing memory usage (see [CPU scaling benchmarks](#cpu-scaling-benchmarks) below).
+  A full run on a 200M-alignment human BAM takes about 3 minutes on an
+  Apple M1 Pro laptop, far faster than running the equivalent traditional
+  tools separately.
+- **The most expensive tools** on their own are bigwig, qualimap,
+  read_duplication and samtools_stats. Each adds 17-26 seconds to the
+  ~30 seconds it takes to read the BAM (see [Per-tool cost](#per-tool-cost)).
+  If you only need a few outputs, `--tools` runs just those.
+- **Memory:** a full run with `-t 8` peaks at about 7 GB on macOS and
+  12.5 GB on Linux. read_duplication (5.7 GB on its own) and qualimap
+  (3.8 GB) need the most; `--skip-read-duplication` is the biggest saving
+  if memory is tight.
+- **Thread count:** `-t 8` gets most of the speedup for a single human
+  BAM, 4.6 times faster than one thread. `-t 16` is a little faster
+  again, and beyond that only memory use grows (see [CPU scaling](#cpu-scaling) below).
 - **Multiple BAMs:** the useful thread count scales with the number of
   input files (e.g. 4 human BAMs can productively use ~32 threads).
 - **Ensure a BAM index exists** (`.bai`/`.csi`). Without one, only a
@@ -55,116 +88,123 @@ Run `rustqc --version` to see which features your CPU supports and whether a fas
 
 The per-tool benchmarks were measured with the following setup:
 
-| Parameter        | Value                                                         |
-| ---------------- | ------------------------------------------------------------- |
-| **BAM file**     | GM12878 REP1, paired-end RNA-seq, GRCh38 (~186M reads, 10 GB) |
-| **Annotation**   | GENCODE v46 GTF (63,677 genes)                                |
-| **Hardware**     | Apple M1 Pro, 10 cores, 16 GB RAM                             |
-| **Threads**      | 8 (`-t 8`)                                                    |
-| **Build**        | `cargo build --release` (LTO, codegen-units=1, opt-level=3)   |
-| **Strandedness** | Reverse (`-s reverse`)                                        |
-| **Mode**         | Paired-end (`-p`), all tools enabled by default               |
-
-The **baseline** is a run with every tool disabled (BAM decode + dispatch
-overhead only): **34 seconds**.
+| Parameter         | Value                                                                                     |
+| ----------------- | ----------------------------------------------------------------------------------------- |
+| **BAM file**      | GM12878 REP1, paired-end RNA-seq, GRCh37 (201.6M alignments, 94.7M fragments, 12 GB)       |
+| **Annotation**    | Ensembl GRCh37 GTF from iGenomes, as used for the alignment (63,677 genes)                |
+| **split_bam BED** | The 566 genes with `gene_biotype "rRNA"` in that GTF, one BED12 block per gene            |
+| **Hardware**      | Apple M1 Pro (8 performance + 2 efficiency cores), 16 GB RAM, input on the internal SSD   |
+| **OS**            | macOS 27.2.1                                                                              |
+| **RustQC**        | 1.0.0 (commit `bc3e692`)                                                                  |
+| **Build**         | `cargo build --release` with rustc 1.100.1 (generic aarch64, not the Apple M1 build)      |
+| **Threads**       | 8 (`-t 8`)                                                                                |
+| **Strandedness**  | Reverse (`-s reverse`)                                                                    |
+| **Mode**          | Paired-end (`-p`)                                                                         |
+| **Timing**        | Median of three runs after one untimed warm-up; wall time and peak RSS from `/usr/bin/time -l` |
+| **Date**          | 4 December 2026                                                                           |
 
 ### Results
 
-Each tool was benchmarked in isolation -- a run with only that single tool
-enabled, all others disabled. The "marginal cost" is the difference between
-the single-tool run and the no-tools baseline.
+Each tool was run on its own with `--tools <name>`. Hover over a bar for
+its CPU time and memory.
 
-| Tool                  | Run time (mm:ss) | Marginal cost (mm:ss) |
-| --------------------- | ---------------: | --------------------: |
-| read_duplication      |             1:35 |                  1:01 |
-| infer_experiment      |             0:53 |                  0:19 |
-| bam_stat              |             0:52 |                  0:18 |
-| samtools_stats        |             0:51 |                  0:17 |
-| idxstats              |             0:50 |                  0:16 |
-| flagstat              |             0:50 |                  0:16 |
-| qualimap              |             0:48 |                  0:14 |
-| junction_annotation   |             0:47 |                  0:13 |
-| inner_distance        |             0:45 |                  0:11 |
-| preseq                |             0:40 |                  0:06 |
-| tin                   |             0:39 |                  0:05 |
-| read_distribution     |             0:35 |                  0:01 |
-| junction_saturation   |             0:35 |                  0:01 |
-| dupradar              |             0:35 |                  0:01 |
-| featurecounts         |             0:33 |                 ~0:00 |
-| **All tools enabled** |         **10:37** |                       |
+<PerToolChart metric="wall" />
 
-> **Why don't the marginal costs add up to 10:37?**
-> Two reasons. First, the shared BAM decode baseline (34s) is paid once
-> regardless of how many tools are active. Second, and more significant,
-> **TIN** has per-transcript data structures (`coverage` arrays and
-> `unique_starts` hash sets for ~230K transcripts) that consume over 1 GB
-> of RAM. When combined with the data structures of all other tools, the
-> aggregate working set exceeds CPU cache capacity, causing **cache
-> thrashing** that slows the per-read processing of _every_ tool. TIN's
-> apparent marginal cost when run alone (5s) is low because TIN's data
-> structures alone still fit reasonably in cache. But in a full run with all
-> tools active, adding TIN pushes the combined working set over a
-> performance cliff.
+Every run pays for reading and decoding the BAM, about 30 seconds here,
+which is what the cheapest tools (split_bam, idxstats, flagstat and
+bam_stat) take. The rest of each bar is the tool's own work. RustQC cannot
+run with every tool turned off, so there is no separate baseline run.
+
+<PerToolChart metric="rss" />
+
+read_duplication, which keeps every distinct read sequence and position,
+and qualimap need the most memory. The simple counters need less than
+100 MB.
+
+:::note[Do the single-tool times add up to the full run?]
+Roughly. Take the ~29 seconds of BAM reading off each single-tool time and
+the remainders sum to about 2:29. Adding the reading cost back once gives
+2:58, 12 seconds short of the measured 3:10. No single tool slows the
+others down disproportionately when they run together.
+:::
+
+:::tip[Comparing releases]
+The [RustQC 1.0 release notes](../../changelog/v1-0/#performance) compare
+these numbers with 0.2.1, measured on the same machine and data.
+:::
 
 ## All tools enabled
 
-With every tool active, the total runtime is **10:37**
-using **4.5 GB peak RSS**.
+The default run, with every tool active as nf-core/rnaseq runs it (so
+without split_bam, which needs a BED file):
 
-## Cumulative removal: stripping tools by impact
+<FullRunChart />
 
-Starting from a full run with all 15 tools, tools were removed one at a time.
-TIN and read_duplication are removed first (the two highest-impact tools),
-then remaining tools in order of marginal cost. Both wall-clock time and
-peak memory (RSS) are shown.
+## Running the per-tool benchmarks
 
-| Step | Tool removed          | Tools remaining | Run time | Peak RSS |      Delta |
-| ---: | --------------------- | --------------: | -------: | -------: | ---------: |
-|    0 | _(none: all tools)_   |              15 |   10:37  |   4.5 GB |            |
-|    1 | tin                   |              14 |    6:37  |   4.5 GB | **-4:00**  |
-|    2 | read_duplication      |              13 |    2:22  |   2.7 GB | **-4:16**  |
-|    3 | infer_experiment      |              12 |    1:57  |   2.7 GB |     -0:25  |
-|    4 | bam_stat              |              11 |    1:59  |   2.2 GB |     +0:02  |
-|    5 | samtools_stats        |              10 |    2:01  |   1.8 GB |     +0:02  |
-|    6 | flagstat              |               9 |    2:03  |   2.4 GB |     +0:03  |
-|    7 | idxstats              |               8 |    1:39  |   2.2 GB |     -0:25  |
-|    8 | qualimap              |               7 |    1:13  |   2.0 GB |     -0:25  |
-|    9 | junction_annotation   |               6 |    1:02  |   1.8 GB |     -0:11  |
-|   10 | inner_distance        |               5 |    0:49  |   1.4 GB |     -0:13  |
-|   11 | preseq                |               4 |    0:40  |   1.0 GB |     -0:09  |
-|   12 | read_distribution     |               3 |    0:39  |   1.0 GB |      0:00  |
-|   13 | junction_saturation   |               2 |    0:36  |   0.7 GB |     -0:03  |
-|   14 | dupradar              |               1 |    0:37  |   0.7 GB |      0:00  |
-|   15 | featurecounts         |               0 |    0:35  |   0.6 GB |     -0:01  |
+`scripts/benchmark_per_tool.py` in the RustQC repository produces the
+numbers above. It needs only Python 3 and runs one untimed warm-up, then
+the default run and each tool on its own, three times each, timing every
+run with `/usr/bin/time`. It works with releases that have `--tools`
+(1.0.0 and later) and with older ones, which it drives with a generated
+config file. Older releases can also run with every tool off, which the
+script reports as a `none` baseline.
 
-### Key observations
+### Test data
 
-TIN's impact is driven by memory pressure, not computation. When TIN
-is the only tool enabled, it adds just 5 seconds of marginal compute time.
-But in a full run, removing TIN saves 4:00. As explained
-[above](#results), TIN's ~1 GB of per-transcript data structures push
-the combined working set past CPU L3 cache capacity, causing cache misses
-that slow every other tool's per-read processing. Removing TIN shrinks the
-working set enough for the remaining tools to run efficiently.
+| File | Source |
+| ---- | ------ |
+| BAM  | [`GM12878_REP1.markdup.sorted.bam`](https://nf-core-awsmegatests.s3-eu-west-1.amazonaws.com/rnaseq/results-3816d48abd9fab2eee41775b60b4eb8745e1fcaa/aligner_star_rsem/star_rsem/GM12878_REP1.markdup.sorted.bam) from the nf-core/rnaseq full-size tests, aligned to GRCh37 |
+| GTF  | [iGenomes Ensembl GRCh37 `genes.gtf`](https://ngi-igenomes.s3.eu-west-1.amazonaws.com/igenomes/Homo_sapiens/Ensembl/GRCh37/Annotation/Genes/genes.gtf), the annotation used for the alignment |
 
-read_duplication is the most expensive counting-phase tool. Removing it
-saves 4:16 (step 2), cutting the runtime from 6:37 to 2:22. This tool
-maintains per-read sequence hashing (SipHash over every base) for
-duplication detection, which is expensive in both CPU and memory.
+The GTF must be for the same assembly as the BAM: with a GRCh38
+annotation, only about 12% of this BAM's fragments land on genes, and the
+gene-based tools look far cheaper than they are.
 
-The "samtools" group (bam_stat, flagstat, idxstats, samtools_stats) is cheap.
-These tools add minimal overhead individually because they compute simple
-per-read counters with no complex data structures.
+Build a fresh index and check that it covers every record. The two
+numbers must match (201,605,452 for this BAM):
 
-Memory scales with enabled tools. Peak RSS drops from 4.5 GB (all tools)
-to 0.6 GB (no tools). The largest single memory consumers are TIN
-(~1 GB for per-transcript hash sets and sampled-position indices) and
-read_duplication (~1 GB for sequence hash tables).
+```sh
+samtools index -@8 GM12878_REP1.markdup.sorted.bam
+samtools idxstats GM12878_REP1.markdup.sorted.bam | awk '{t+=$3+$4} END{print t}'
+samtools view -c -@8 GM12878_REP1.markdup.sorted.bam
+```
+
+Keep the BAM on a fast local disk. RustQC reads the BAM one compressed
+block (about 20 KB) at a time, so on a USB drive or network filesystem
+the run measures the storage rather than RustQC.
+
+### Running
+
+```sh
+cargo build --release
+python3 scripts/benchmark_per_tool.py \
+  --rustqc target/release/rustqc \
+  --bam GM12878_REP1.markdup.sorted.bam \
+  --gtf genes.gtf \
+  --rrna-bed auto \
+  --workdir bench_results
+```
+
+`--rrna-bed auto` builds the split_bam BED from the GTF's rRNA genes. The
+defaults are `-t 8 -s reverse -p`; see `--help` for the other options,
+including `--tools` to time a subset. A full series takes about an hour on
+an Apple M1 Pro. Close other heavy applications and stay on mains power
+while it runs.
+
+The work folder ends up with:
+
+- `runs.tsv`: one row per run with wall time, user and system CPU time,
+  cores used, peak RSS, page faults, context switches and file system
+  operations; on macOS also peak memory footprint, instructions and cycles.
+- `summary.tsv` and `summary.md`: the median of each figure per configuration.
+- `logs/`: each run's full output, including the `/usr/bin/time` report.
+- `setup.txt`: the RustQC version, inputs and settings.
 
 ## Disabling tools
 
 Individual tools can be disabled in the YAML config file.
-See the [Configuration](../usage/configuration/) page for the full list of toggles.
+See the [Configuration](../../usage/configuration/) page for the full list of toggles.
 
 When a tool is disabled, its accumulators are never constructed, its per-read
 processing is skipped entirely, and no output files are written. There is
@@ -172,21 +212,17 @@ zero overhead for disabled tools - not just output suppression.
 
 ## Effect of CPU count
 
-RustQC speed is typically bound by CPU and disk I/O. It parallelises
-heavily across multiple CPUs to reduce wall-clock time.
+RustQC parallelises by assigning chromosomes to worker threads. Each worker
+opens its own BAM reader and processes its chromosomes independently, and
+helper threads decompress BAM blocks for the workers. `--threads` sets the
+number of workers, so a run uses more cores than its `-t` value at times:
+with `-t 8`, RustQC kept 4.8 cores busy on average and up to 14 at its peak.
 
-RustQC parallelises by assigning chromosomes to worker threads -- each worker
-opens its own BAM reader and processes its assigned chromosomes independently.
-
-The number of chromosomes sets the theoretical ceiling for counting threads,
-but in practice returns diminish well before that limit because chromosomes
-aren't split and have very different lengths - so the longest chromosome becomes
-the parallelisation bottleneck.
-
-Performance plateaus at roughly **4-8 threads** (~2x speedup). Additional threads beyond
-this point are used for BAM decompression and add little benefit while
-increasing memory usage (each worker maintains its own per-chromosome
-accumulators).
+A chromosome isn't split between workers, and chromosomes have very
+different lengths, so the longest one (human chr1, about 8% of the genome)
+sets a floor on the run time. Returns diminish well before the thread count
+reaches the number of chromosomes, and each worker keeps its own
+per-chromosome accumulators, so memory grows with the thread count.
 
 When multiple BAM files are provided, the thread budget is split across files,
 so the practical ceiling scales with the number of inputs.
@@ -194,18 +230,15 @@ so the practical ceiling scales with the number of inputs.
 A BAM index (`.bai`/`.csi`) is required for parallel mode. Without one, RustQC
 falls back to a single counting thread.
 
-:::tip
-In our benchmarks, running on AWS with the `c5ad.2xlarge` or `c8gd.2xlarge`
-works well. RustQC compiles to both x86 and ARM, so the cheaper
-Graviton instances are a good option.
-:::
+### CPU scaling
 
-### CPU scaling benchmarks
-
-Measured on AWS using the same GM12878 BAM (186M reads, 10 GB) with all
-tools enabled.
-Three replicates per thread count; the table shows the **median** run
-time (robust to cloud scheduling jitter).
+The default run (every tool except split_bam) on the GM12878 BAM, on a
+32 vCPU AWS `m5d.8xlarge` with RustQC 1.0.0.
+[Benchmark Details](../../rna/benchmark-details/#benchmark-setup)
+describes the machine and setup. Each thread count ran three times; the
+chart and table show the median. The error bars span the fastest and
+slowest run, but the runs were never more than 13 seconds apart, so most
+bars hide behind their dots.
 
 <img
   class="only-light"
@@ -220,32 +253,34 @@ time (robust to cloud scheduling jitter).
   style={{ width: "100%" }}
 />
 
-| Threads | Run time | Peak RSS | Speedup vs 1 thread |
-| ------: | -------: | -------: | ------------------: |
-|       1 |    39:56 |   8.9 GB |                1.0x |
-|       2 |    26:08 |  11.2 GB |                1.5x |
-|       3 |    20:42 |  11.2 GB |                1.9x |
-|       4 |    21:54 |  11.8 GB |                1.8x |
-|       5 |    20:16 |  11.9 GB |                2.0x |
-|       6 |    21:30 |  12.1 GB |                1.9x |
-|       7 |    19:29 |  12.5 GB |                2.1x |
-|       8 |    18:42 |  12.8 GB |                2.1x |
-|      10 |    18:42 |  13.2 GB |                2.1x |
-|      12 |    19:00 |  13.7 GB |                2.1x |
-|      14 |    18:18 |  14.2 GB |                2.2x |
-|      16 |    18:14 |  14.5 GB |                2.2x |
-|      20 |    18:26 |  15.9 GB |                2.2x |
-|      24 |    17:54 |  16.7 GB |                2.2x |
-|      28 |    18:32 |  16.9 GB |                2.2x |
-|      32 |    18:32 |  16.9 GB |                2.2x |
+<table>
+  <thead>
+    <tr>
+      <th style={{ textAlign: "right" }}>Threads</th>
+      <th style={{ textAlign: "right" }}>Run time</th>
+      <th style={{ textAlign: "right" }}>Peak RSS</th>
+      <th style={{ textAlign: "right" }}>Speedup vs 1 thread</th>
+    </tr>
+  </thead>
+  <tbody>
+    {bench.scaling.map((r) => (
+      <tr>
+        <td style={{ textAlign: "right" }}>{r.threads}</td>
+        <td style={{ textAlign: "right" }}>{mmss(r.wall_s)}</td>
+        <td style={{ textAlign: "right" }}>{r.rss_gb.toFixed(1)} GB</td>
+        <td style={{ textAlign: "right" }}>{(bench.scaling[0].wall_s / r.wall_s).toFixed(1)}x</td>
+      </tr>
+    ))}
+  </tbody>
+</table>
 
-Performance scales well up to ~8 threads, where runtime drops from
-~40 minutes (single-threaded) to ~19 minutes (2.1x speedup).
+The run time falls from 25m 38s on one thread to 5m 34s with `-t 8`, 4.6
+times faster. `-t 16` takes another minute off (4m 25s, 5.8 times faster
+than one thread), and more threads than that only add memory: 8.7 GB on one
+thread, 12.5 GB with `-t 8` and 14.6 GB with `-t 16`. The total CPU time
+barely changes up to `-t 8`, so those threads cost almost nothing extra.
 
-Beyond 8 threads, gains plateau because each chromosome is processed by exactly one
-worker -- despite greedy bin-packing to balance load, the largest
-chromosome (human chr1, ~8% of the genome) becomes the critical path and
-cannot be subdivided. Additional threads beyond this point serve only as
-BAM decompression helpers, yielding diminishing returns. Peak RSS grows
-linearly with thread count as each worker maintains its own per-chromosome
-accumulators.
+:::tip
+RustQC is built for both x86 and ARM, so Graviton instances, often the
+cheaper choice on AWS, work as well.
+:::

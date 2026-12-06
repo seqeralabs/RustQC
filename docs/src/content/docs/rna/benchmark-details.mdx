@@ -1,73 +1,126 @@
 ---
 title: Benchmark Details
-description: Overall performance comparison between the traditional workflow and RustQC's single-pass approach.
+description: RustQC 1.0 against the traditional RNA-seq QC tools, run one after another on the same AWS instance and the same 201.6M-alignment BAM.
 ---
 
-## Large dataset: GM12878 REP1 (~186M reads)
+import { Aside } from "@astrojs/starlight/components";
+import BenchmarkChart from "../../../components/BenchmarkChart.astro";
+import UpstreamTable from "../../../components/UpstreamTable.astro";
 
-A paired-end RNA-seq BAM aligned to GRCh38 (63,677 genes), benchmarked on AWS
-(2026-03-09) using the [nf-core/rnaseq](https://nf-co.re/rnaseq/) pipeline for
-the traditional tools and `rustqc rna` for RustQC.
+RustQC 1.0.0 ran every analysis in **5m 34s** on a large human RNA-seq BAM.
+The traditional tools it replaces, run one after another on the same machine
+and the same file, took **11h 16m**. That is 121 times as long, and 27 times
+as much CPU time.
 
-| Step                         | Traditional workflow |      RustQC |
-| ---------------------------- | -------------------: | ----------: |
-| samtools index               |               2m 51s |          -- |
-| samtools idxstats            |                  16s |          -- |
-| samtools flagstat            |                3m 5s |          -- |
-| samtools stats               |               9m 48s |          -- |
-| samtools sort (for Qualimap) |              12m 16s |          -- |
-| GTF → BED conversion         |                  38s |          -- |
-| featureCounts                |                3m 3s |          -- |
-| infer_experiment (RSeQC)     |              11m 49s |          -- |
-| inner_distance (RSeQC)       |               1m 45s |          -- |
-| bam_stat (RSeQC)             |              12m 11s |          -- |
-| junction_annotation (RSeQC)  |              10m 51s |          -- |
-| junction_saturation (RSeQC)  |              14m 34s |          -- |
-| read_distribution (RSeQC)    |              13m 12s |          -- |
-| read_duplication (RSeQC)     |               33m 1s |          -- |
-| TIN (RSeQC tin.py)           |           **9h 45m** |          -- |
-| Qualimap rnaseq              |              49m 58s |          -- |
-| dupRadar                     |           2h 14m 24s |          -- |
-| preseq lc_extrap             |               39m 9s |          -- |
-| **All outputs, single pass** |                   -- | **14m 54s** |
-| **Sequential total**         |         **~15h 34m** | **14m 54s** |
+<BenchmarkChart />
 
-RustQC ran with 174.2% average CPU utilisation (multi-threaded). In a real
-pipeline some traditional tools run in parallel, but TIN alone (9h 45m) sets a
-hard lower bound on wall-clock time. Peak memory: 11.4 GB for RustQC vs. up to
-10.2 GB for read_duplication alone.
+This is the whole-workflow benchmark, run on AWS for each release. A second,
+per-tool benchmark tracks what each RustQC tool costs from release to release;
+[Performance](../../usage/performance/#two-benchmarks) explains both.
 
-The speedup comes from three things: a single BAM pass instead of one per tool,
-compiled Rust instead of interpreted R/Python, and multi-threaded parallelism
-across chromosomes.
+## Large dataset: GM12878 REP1
+
+A paired-end RNA-seq BAM from the nf-core/rnaseq full-size tests: 201.6M
+alignments (94.7M fragments), aligned to GRCh37 and annotated with the
+Ensembl GRCh37 GTF (63,677 genes). Each traditional tool ran with the
+options nf-core/rnaseq gives it. RustQC ran once with its defaults:
+
+```sh
+rustqc rna GM12878_REP1.markdup.sorted.bam --gtf genes.gtf -t 8 -s reverse -p
+```
+
+<UpstreamTable />
+
+<sup>\*</sup> Not counted in the totals. RustQC needs a BAM index as well,
+and its default run doesn't include split_bam, which runs only when you give
+it a BED file. On its own, `--tools split_bam` takes 31 seconds, about the
+time it takes to read the BAM.
+
+The traditional tools ran in turn, each reading the whole BAM again. In
+nf-core/rnaseq they run as separate jobs and many run at once, so the
+pipeline finishes sooner than this total. It still can't finish QC before
+`tin.py` does, after 6h 47m.
+
+<Aside type="caution" title="The BAM was already in memory">
+All of these times leave out fetching the BAM. The benchmark machine has
+124 GB of RAM, so once the first step had read the 12 GB BAM, it stayed in
+the operating system's page cache, and every later step, RustQC's runs
+included, read it from memory. In a pipeline each tool usually runs as its
+own job, often on a separate instance, and has to pull the BAM from object
+storage such as S3 before it starts, or stream it while it runs. That cost
+comes on top of the times here, once for each traditional tool and once for
+RustQC. Tools that read the BAM several times lose the most when the BAM is
+not cached: dupRadar counts it four times and the bigWig step three times.
+</Aside>
+
+Most of the speedup comes from reading the BAM once instead of once per tool.
+Compiled Rust instead of R, Python and Java, and spreading chromosomes
+across threads, account for the rest. RustQC kept 4.8 cores busy on average
+and peaked at 12.5 GB of memory. The largest single traditional step,
+read_duplication, peaked at 11.3 GB.
+
+Run times for each tool, on the same machine, are also on the tool pages,
+next to the time RustQC takes for that tool alone. For the effect of
+`--threads`, see [CPU scaling](../../usage/performance/#cpu-scaling).
+
+## Benchmark setup
+
+| Parameter        | Value                                                                                                   |
+| ---------------- | ------------------------------------------------------------------------------------------------------- |
+| **Machine**      | AWS `m5d.8xlarge` on demand, eu-west-1: 32 vCPUs (Intel Xeon Platinum 8259CL, 2.5 GHz), 124 GB RAM      |
+| **Storage**      | Input and work files on the instance's local NVMe SSDs; the BAM stayed in the page cache between steps |
+| **OS**           | Ubuntu 26.04 container on Amazon Linux 2023 (kernel 6.1)                                                |
+| **RustQC**       | 1.0.0, built from source with the `linux-x86_64-v4` release build's settings (AVX-512)                  |
+| **Options**      | `-t 8 -s reverse -p`, every tool that runs by default                                                   |
+| **Upstream**     | Bioconda packages, each in its own environment; versions below                                          |
+| **Timing**       | GNU `time -v`; one run of each upstream tool, median of three runs for RustQC                           |
+| **Date**         | 4 and 5 December 2026                                                                                   |
+
+Nothing else ran on the machine, and the hypervisor took no CPU time from
+it (0% steal) at any point.
+
+### Upstream tool versions
+
+| Tool                    | Version |
+| ----------------------- | ------- |
+| dupRadar                | 1.38.0  |
+| featureCounts (Subread) | 2.1.1   |
+| RSeQC                   | 5.0.4   |
+| preseq                  | 3.2.0   |
+| samtools                | 1.25    |
+| Qualimap                | 2.3     |
+| bedtools                | 2.31.1  |
+| UCSC bedGraphToBigWig   | 502     |
+
+Commands follow nf-core/rnaseq: featureCounts with `-B -C -g gene_biotype -t exon -p -T 6 -s 2`,
+Qualimap after `samtools sort -n -@ 6`, preseq `lc_extrap` with
+`-seed 408 -seg_len 100000000 -pe`, the three bigWig tracks with
+`bedtools genomecov`, `bedClip` and `bedGraphToBigWig`, and dupRadar with
+the nf-core/rnaseq R script. RSeQC's geneBody_coverage ran on a BED of the
+transcripts RustQC uses, so both profile the same transcripts.
+
+### Running it yourself
+
+`scripts/benchmark_all.py` in the RustQC repository runs the whole
+benchmark on one Linux machine: it installs the tools, downloads the
+data, runs every step, records CPU and memory as it goes, and packs the
+results into one archive. It resumes where it stopped if interrupted, and
+the full run takes about 18 hours, most of it in `tin.py`.
+
+```sh
+python3 scripts/benchmark_all.py start --workdir /path/to/local/ssd/rustqc-benchmark
+```
+
+`start` runs it in the background and shows progress with an estimate of
+the time left; `watch` shows it again after you disconnect.
+
+`scripts/update_docs_benchmarks.py` turns its results into the data
+these pages use, and `scripts/compare_outputs.py` compares each RustQC output
+with the upstream tool's from the same run.
 
 ## Output correctness
 
 Per-tool comparison tables and known differences are on the individual tool pages:
 [dupRadar](../dupradar/), [featureCounts](../featurecounts/), [RSeQC](../rseqc/),
 [preseq](../preseq/), [Samtools](../samtools/), [Qualimap](../qualimap/),
-[bigWig](../bigwig/).
-
-## Upstream tool versions
-
-RustQC output was validated against these specific versions:
-
-| Tool | Version |
-| ---- | ------- |
-| dupRadar | 1.38.0 |
-| featureCounts (Subread) | 2.1.1 |
-| RSeQC | 5.0.4 |
-| preseq | 3.2.0 |
-| samtools | 1.25 |
-| Qualimap | 2.3 |
-| bedtools | 2.31.1 |
-
-Exact container tags and commands are in the
-[RustQC-benchmarks](https://github.com/seqeralabs/RustQC-benchmarks) Nextflow pipeline.
-
-## Benchmark conditions
-
-- AWS cloud (2026-03-09), run via nf-core/rnaseq pipeline
-- RustQC: all tools enabled, multi-threaded
-- Traditional tools: each in its own container; timings are wall-clock from the Nextflow execution trace
-- Reproducibility: the [RustQC-benchmarks](https://github.com/seqeralabs/RustQC-benchmarks) pipeline reproduces the full comparison
+[bigWig](../bigwig/), and summarised on [Output accuracy](../../usage/accuracy/).

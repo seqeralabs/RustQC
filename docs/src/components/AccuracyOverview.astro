@@ -1,0 +1,291 @@
+---
+// How closely each RustQC output matches its upstream tool. Keep in step with the
+// crosscheck table in RustQC-benchmarks' tests/README.md.
+type Status = "bytes" | "data" | "digits" | "differs";
+
+interface Output {
+  name: string;
+  status: Status;
+  note?: string;
+  /** Heading id under "Known differences" on the accuracy page. */
+  anchor?: string;
+}
+interface Group {
+  tool: string;
+  upstream: string;
+  /** Docs page slug, without the base path. */
+  page: string;
+  outputs: Output[];
+}
+
+const STATUS: Record<Status, { label: string; blurb: string }> = {
+  bytes: { label: "Byte-identical", blurb: "Same file, same md5" },
+  data: { label: "Identical data", blurb: "Every value the same; only a comment, an input name or the row order differs" },
+  digits: { label: "Last digits", blurb: "Values agree to about 1e-8; RustQC computes them its own way" },
+  differs: { label: "Known difference", blurb: "Differs by design; see Known differences below" },
+};
+
+const groups: Group[] = [
+  {
+    tool: "featureCounts",
+    upstream: "Subread 2.1.1",
+    page: "rna/featurecounts/",
+    outputs: [
+      { name: "Counts per gene", status: "data", note: "Only the # Program: line differs" },
+      { name: "Summary", status: "bytes" },
+      { name: "Biotype counts", status: "data", note: "Same counts as -g gene_biotype" },
+    ],
+  },
+  {
+    tool: "dupRadar",
+    upstream: "dupRadar 1.38.0",
+    page: "rna/dupradar/",
+    outputs: [
+      { name: "Duplication matrix", status: "bytes" },
+      { name: "Intercept and slope", status: "digits", note: "Within 1.3e-8 of R", anchor: "dupradar-fit" },
+      { name: "MultiQC files", status: "digits", note: "Fitted curve as above", anchor: "dupradar-fit" },
+    ],
+  },
+  {
+    tool: "samtools",
+    upstream: "samtools 1.25",
+    page: "rna/samtools/",
+    outputs: [
+      { name: "flagstat", status: "bytes" },
+      { name: "idxstats", status: "bytes" },
+      { name: "stats", status: "data", note: "Only # comment lines differ", anchor: "samtools-stats" },
+    ],
+  },
+  {
+    tool: "RSeQC",
+    upstream: "RSeQC 5.0.4",
+    page: "rna/rseqc/",
+    outputs: [
+      { name: "bam_stat", status: "bytes" },
+      { name: "infer_experiment", status: "differs", note: "Reads every read, not the first 200,000", anchor: "infer_experiment" },
+      { name: "read_duplication", status: "bytes" },
+      { name: "read_distribution", status: "bytes" },
+      { name: "junction_annotation", status: "bytes", note: "BED and XLS" },
+      { name: "junction_saturation", status: "differs", note: "Seeded subsamples", anchor: "junction_saturation" },
+      { name: "inner_distance", status: "digits", note: "Frequencies byte-identical; SD to 12 digits", anchor: "inner_distance" },
+      { name: "TIN", status: "bytes", note: "On x86-64 with FMA and on ARM", anchor: "tin" },
+      { name: "geneBody_coverage", status: "differs", note: "One transcript per gene; counts 1-2% higher on large BAMs", anchor: "genebody_coverage" },
+      { name: "read_GC", status: "data", note: "Rows sorted by GC%", anchor: "read_gc" },
+      { name: "split_bam", status: "bytes", note: "BAMs identical record for record" },
+    ],
+  },
+  {
+    tool: "preseq",
+    upstream: "preseq 3.2.0",
+    page: "rna/preseq/",
+    outputs: [{ name: "lc_extrap", status: "digits", note: "Within 2 molecules; identical on the test data", anchor: "preseq" }],
+  },
+  {
+    tool: "Qualimap",
+    upstream: "Qualimap 2.3",
+    page: "rna/qualimap/",
+    outputs: [
+      { name: "Coverage profiles", status: "bytes" },
+      { name: "rnaseq_qc_results.txt", status: "data", note: "Tied junction motifs in another order", anchor: "qualimap" },
+    ],
+  },
+  {
+    tool: "bigWig",
+    upstream: "bedtools 2.31.1 + UCSC",
+    page: "rna/bigwig/",
+    outputs: [
+      { name: "Coverage tracks", status: "data", note: "Same intervals and values", anchor: "bigwig" },
+    ],
+  },
+];
+
+const base = import.meta.env.BASE_URL;
+const all = groups.flatMap((g) => g.outputs);
+const counts = (Object.keys(STATUS) as Status[]).map((s) => ({
+  status: s,
+  n: all.filter((o) => o.status === s).length,
+}));
+---
+
+<div class="acc not-content">
+  <div class="acc-tiles">
+    {
+      counts.map(({ status, n }) => (
+        <div class={`acc-tile s-${status}`}>
+          <div class="acc-n">{n}</div>
+          <span class={`acc-pill s-${status}`}>{STATUS[status].label}</span>
+          <div class="acc-blurb">{STATUS[status].blurb}</div>
+        </div>
+      ))
+    }
+  </div>
+  <p class="acc-total">{all.length} outputs compared with the upstream tools nf-core/rnaseq uses</p>
+
+  <div class="acc-groups">
+    {
+      groups.map((g) => (
+        <section class="acc-group">
+          <header>
+            <a href={`${base}${g.page}`} class="acc-tool">
+              {g.tool}
+            </a>
+            <span class="acc-upstream">{g.upstream}</span>
+          </header>
+          <ul>
+            {g.outputs.map((o) => (
+              <li>
+                <span class="acc-name">{o.name}</span>
+                <span class={`acc-pill s-${o.status}`}>{STATUS[o.status].label}</span>
+                {o.anchor ? (
+                  <a class="acc-note" href={`#${o.anchor}`}>
+                    {o.note}
+                  </a>
+                ) : (
+                  o.note && <span class="acc-note">{o.note}</span>
+                )}
+              </li>
+            ))}
+          </ul>
+        </section>
+      ))
+    }
+  </div>
+</div>
+
+<style>
+  .acc {
+    margin-block: 1.5rem;
+  }
+  .acc-tiles {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 0.75rem;
+  }
+  .acc-tile {
+    border: 1px solid var(--sl-color-hairline);
+    border-top: 3px solid var(--tone);
+    border-radius: 0.5rem;
+    padding: 0.75rem 0.9rem;
+  }
+  .acc-n {
+    font-size: var(--sl-text-4xl);
+    font-weight: 600;
+    line-height: 1.1;
+    color: var(--sl-color-white);
+  }
+  .acc-tile .acc-pill {
+    margin: 0.25rem 0 0.4rem;
+  }
+  .acc-blurb {
+    font-size: var(--sl-text-xs);
+    color: var(--sl-color-gray-3);
+    line-height: 1.4;
+  }
+  .acc-total {
+    margin: 0.6rem 0 1.5rem;
+    font-size: var(--sl-text-sm);
+    color: var(--sl-color-gray-3);
+  }
+  .s-bytes {
+    --tone: var(--sl-color-green);
+    --tone-bg: var(--sl-color-green-low);
+  }
+  .s-data {
+    --tone: var(--sl-color-blue);
+    --tone-bg: var(--sl-color-blue-low);
+  }
+  .s-digits {
+    --tone: var(--sl-color-purple);
+    --tone-bg: var(--sl-color-purple-low);
+  }
+  .s-differs {
+    --tone: var(--sl-color-orange);
+    --tone-bg: var(--sl-color-orange-low);
+  }
+  .acc-pill {
+    display: inline-block;
+    padding: 0.1rem 0.55rem;
+    border-radius: 999px;
+    border: 1px solid var(--tone);
+    background: var(--tone-bg);
+    color: var(--sl-color-white);
+    font-size: var(--sl-text-xs);
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .acc-groups {
+    display: grid;
+    gap: 1rem;
+  }
+  .acc-group {
+    border: 1px solid var(--sl-color-hairline);
+    border-radius: 0.5rem;
+    overflow: hidden;
+  }
+  .acc-group header {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 1rem;
+    padding: 0.6rem 1rem;
+    background: var(--sl-color-gray-6);
+    border-bottom: 1px solid var(--sl-color-hairline);
+  }
+  .acc-tool {
+    font-weight: 600;
+    font-size: var(--sl-text-lg);
+    color: var(--sl-color-white);
+    text-decoration: none;
+  }
+  .acc-tool:hover {
+    color: var(--sl-color-text-accent);
+  }
+  .acc-upstream {
+    font-size: var(--sl-text-sm);
+    color: var(--sl-color-gray-3);
+  }
+  .acc-group ul {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+  .acc-group li {
+    display: grid;
+    grid-template-columns: 11rem 9.5rem 1fr;
+    align-items: baseline;
+    gap: 0.75rem;
+    padding: 0.55rem 1rem;
+    border-top: 1px solid var(--sl-color-hairline);
+    font-size: var(--sl-text-sm);
+  }
+  .acc-group li:first-child {
+    border-top: none;
+  }
+  .acc-name {
+    font-family: var(--__sl-font-mono);
+    font-size: var(--sl-text-xs);
+    color: var(--sl-color-white);
+  }
+  .acc-note {
+    color: var(--sl-color-gray-2);
+    line-height: 1.45;
+  }
+  a.acc-note {
+    text-decoration: underline dotted;
+    text-underline-offset: 0.2em;
+  }
+  a.acc-note:hover {
+    color: var(--sl-color-text-accent);
+  }
+  @media (max-width: 50rem) {
+    .acc-tiles {
+      grid-template-columns: repeat(2, 1fr);
+    }
+    .acc-group li {
+      grid-template-columns: 1fr auto;
+    }
+    .acc-note {
+      grid-column: 1 / -1;
+    }
+  }
+</style>

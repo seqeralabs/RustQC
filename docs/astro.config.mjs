@@ -56,6 +56,7 @@ export default defineConfig({
               label: "Configuration File",
               slug: "usage/configuration",
             },
+            { label: "Output Accuracy", slug: "usage/accuracy" },
             { label: "Performance & Tuning", slug: "usage/performance" },
             { label: "Rust Library", slug: "usage/library" },
           ],
@@ -71,6 +72,13 @@ export default defineConfig({
             { label: "bigWig", slug: "rna/bigwig" },
             { label: "Preseq", slug: "rna/preseq" },
             { label: "Samtools", slug: "rna/samtools" },
+          ],
+        },
+        {
+          label: "Changelog",
+          items: [
+            { label: "RustQC 1.0", slug: "changelog/v1-0" },
+            { label: "RustQC 0.1", slug: "changelog/v0-1" },
           ],
         },
         {
