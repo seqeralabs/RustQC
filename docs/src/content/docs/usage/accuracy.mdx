@@ -75,6 +75,12 @@ with a seed (`--junction-saturation-seed`, 42 by default), so its points are
 reproducible, but they are not the same draws as RSeQC's. The percentages, the
 100% point and the known and novel totals match exactly.
 
+### inner_distance
+
+The frequency file is byte-identical. In `inner_distance_mean.txt` the mean and
+median are identical, but the standard deviation, which RSeQC computes with
+NumPy, differs from the 13th significant digit on the large GM12878 BAM.
+
 ### TIN
 
 TIN is byte-identical to `tin.py` on x86-64 CPUs with FMA and on ARM. On older
@@ -86,7 +92,11 @@ last digit of about one TIN in a thousand for `tin.py` itself.
 RSeQC profiles every transcript in a BED file, usually a housekeeping-gene set.
 RustQC takes one transcript per gene from the GTF, the one with the most exonic
 bases, as its TIN analysis does. For the same set of transcripts the 100 bins
-match RSeQC exactly.
+match RSeQC exactly on the test data. On the large GM12878 BAM, RustQC's counts
+are 1.3-2.3% higher in every bin, with the same curve shape: RSeQC counts through
+pysam's pileup, which drops bases below base quality 13, counts overlapping mates
+once and caps depth at 8,000, and RustQC's geneBody_coverage does not apply those
+rules yet.
 
 ### read_GC
 
@@ -96,8 +106,11 @@ BAM.
 
 ### preseq
 
-Byte-identical on Linux. On macOS the system maths library can round a
-bootstrap step differently from glibc, as it does for preseq itself.
+Byte-identical on Linux for the test data. On the large GM12878 BAM on Linux
+x86-64, 24 of the 10,001 rows differ, by at most 2 molecules, all at depths of
+70M reads or fewer; the rest of the curve is identical. On macOS the system
+maths library can round a bootstrap step differently from glibc, as it does for
+preseq itself.
 
 ### Qualimap
 

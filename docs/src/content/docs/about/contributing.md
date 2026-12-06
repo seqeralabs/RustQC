@@ -19,7 +19,7 @@ cargo build
 cargo build --release
 ```
 
-See the [Installation](../getting-started/installation/) page for system
+See the [Installation](../../getting-started/installation/) page for system
 dependency requirements (only a Rust toolchain).
 
 ## Running tests

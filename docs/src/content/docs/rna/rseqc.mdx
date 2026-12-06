@@ -3,6 +3,7 @@ title: RSeQC
 description: Output files and benchmark comparisons for RustQC's RSeQC-compatible quality control tools.
 ---
 
+import ToolTiming from "../../../components/ToolTiming.astro";
 import { Aside, Card, CardGrid, FileTree } from "@astrojs/starlight/components";
 
 export const base = import.meta.env.BASE_URL;
@@ -29,14 +30,42 @@ Use `--flat-output` to write all files directly to the output directory instead
 of the nested `rseqc/<tool>/` subdirectories.
 
 <Aside type="tip" title="About benchmarks">
-Each tool section below includes benchmark comparisons against the original RSeQC tools,
-validated on two datasets from an AWS cloud run (nf-core AWS megatests, 2026-03-09):
+Each tool section below compares RustQC with RSeQC 5.0.4 on two datasets. The
+large-dataset results are from the December 2026 [benchmark run](../benchmark-details/)
+on AWS with RustQC 1.0.0:
 
 - **Small dataset**: `test.bam` - ~52K reads, chr6 subset
-- **Large dataset**: `GM12878_REP1.markdup.sorted.bam` - ~186M reads (GM12878 ENCODE RNA-Seq)
+- **Large dataset**: `GM12878_REP1.markdup.sorted.bam` - 201.6M alignments (GM12878 ENCODE RNA-Seq)
 
 Both upstream RSeQC (v5.0.4) and RustQC ran on the same BAM files. RustQC uses GTF directly; RSeQC uses BED12 derived from the same Ensembl GTF.
 </Aside>
+
+## Run time
+
+Each RSeQC tool as nf-core/rnaseq runs it, against RustQC with only that
+tool selected. The RSeQC tools that take a BED file read one that
+`gtf2bed` writes from the GTF, which took a further 18 seconds.
+
+<ToolTiming
+  rows={[
+    ["bam_stat", "bam_stat"],
+    ["infer_experiment", "infer_experiment"],
+    ["read_duplication", "read_duplication"],
+    ["read_distribution", "read_distribution"],
+    ["junction_annotation", "junction_annotation"],
+    ["junction_saturation", "junction_saturation"],
+    ["inner_distance", "inner_distance"],
+    ["tin", "tin"],
+    ["split_bam", "split_bam"],
+    ["genebody_coverage", "gene_body_coverage"],
+    ["read_gc", "read_gc"],
+  ]}
+/>
+
+`infer_experiment.py` reads only the first 200,000 usable reads by default,
+so it finishes in seconds. RustQC uses every read unless you set a sample
+size (see [infer_experiment](#infer_experiment)), so on its own it reads
+the whole BAM.
 
 ## bam_stat
 
@@ -149,7 +178,7 @@ at the end of the run suggesting the correct value:
 </details>
 
 The difference in this benchmark is caused by a read-sampling mismatch: the upstream
-`infer_experiment.py` defaults to sampling only 200,000 reads. On this 186M-read BAM,
+`infer_experiment.py` defaults to sampling only 200,000 reads. On this 201.6M-alignment BAM,
 this early-file subsample draws predominantly from the first few chromosomes, which
 underrepresents loci where transcripts on both strands overlap, causing the
 "failed-to-determine" fraction to appear lower than it truly is. RustQC processes
@@ -511,7 +540,9 @@ approximately normal for a well-prepared library.
 
 All frequency values are identical on both datasets.
 
-Large dataset summary: mean = 29.378, median = 27.5, std dev = 32.799
+Large dataset summary: mean = 29.378, median = 27.5, std dev = 32.799. The mean
+and median in `inner_distance_mean.txt` are identical; the standard deviation
+differs from RSeQC's from the 13th significant digit.
 
 The R plotting script (`inner_distance_plot.r`) matches upstream format exactly.
 
@@ -592,16 +623,15 @@ than global degradation.
 ### Configuration
 
 TIN parameters (`sample_size`, `min_coverage`) can be set in the YAML config file.
-See the [Configuration](../usage/configuration/#tin) page for details.
+See the [Configuration](../../usage/configuration/#tin) page for details.
 Like `tin.py`, TIN does not filter reads by mapping quality.
 
 ### Performance
 
-The upstream `tin.py` tool processes each transcript independently and scales
-poorly with BAM size. On large production datasets (e.g., ~186M reads), `tin.py`
-can take **over 9 hours** and may fail to complete within typical pipeline time limits.
-RustQC computes TIN scores as part of its single-pass BAM scan, completing all
-analyses combined in under 15 minutes.
+`tin.py` took 6h 47m on the GM12878 BAM, by far the longest step of the
+traditional workflow. RustQC computes TIN in 53 seconds on its own
+(`--tools tin`), and in the same pass as every other tool in the default run.
+See [Run time](#run-time) for both.
 
 ### Compatibility
 
@@ -639,17 +669,19 @@ of `exp`/`log` rounding differences between platforms' maths libraries.
 </details>
 
 <details>
-<summary>Large dataset - Both tools completed (measured before the pileup-parity fix)</summary>
+<summary>Large dataset - Identical</summary>
 
-The upstream `tin.py` took **9h 45m** to complete on the large dataset.
-RustQC completes TIN analysis as part of its single-pass BAM processing
-in under 15 minutes total (inclusive of all other analyses).
+All 215,170 per-transcript TIN values from RustQC 1.0.0 are identical to
+`tin.py`'s (RSeQC 5.0.4) on the GM12878 BAM. So are the median and standard
+deviation in the summary file; the mean differs in the 16th significant digit. The rows differ in order only among transcripts that
+start at the same position: the older `gtf2bed` used for this run orders
+those at random.
 
 | Metric      |  RSeQC |  RustQC |
 | ----------- | -----: | ------: |
-| TIN mean    | 70.193 |  70.208 |
-| TIN median  | 77.980 |  78.007 |
-| TIN std dev | 23.588 |  23.597 |
+| TIN mean    | 70.193 |  70.193 |
+| TIN median  | 77.980 |  77.980 |
+| TIN std dev | 23.588 |  23.588 |
 
 </details>
 
@@ -735,7 +767,7 @@ matching `split_bam.py`.
 ### Configuration
 
 split_bam can also be enabled from the config file. See the
-[Configuration](../usage/configuration/#split_bam) page.
+[Configuration](../../usage/configuration/#split_bam) page.
 
 ### Compatibility
 
@@ -781,9 +813,10 @@ secondary and duplicate flags.
 RSeQC profiles every entry of a BED12 reference — usually a housekeeping-gene
 set. RustQC has no separate BED input here and instead profiles one
 representative transcript per gene from the GTF (the one with the most exonic
-bases), the same choice its TIN analysis makes. Coverage values therefore match
-RSeQC exactly for a given transcript set, but the transcript set itself depends
-on the annotation you pass.
+bases), the same choice its TIN analysis makes. The transcript set therefore
+depends on the annotation you pass. Given the same transcripts, RustQC matches
+RSeQC exactly on the test data, but not quite on a large paired-end BAM (see
+below).
 </Aside>
 
 <Aside type="tip" title="Not the same as Qualimap gene body coverage">
@@ -794,7 +827,13 @@ interchangeable.
 </Aside>
 
 On the GM12878 benchmark BAM, with RSeQC given a BED of the same transcripts
-that RustQC profiles:
+that RustQC profiles, the two profiles have the same shape: scaled to 0-1 as
+the plots are, the curves are at most 0.005 apart. RustQC's raw counts are
+1.3-2.3% higher in every bin, though. RSeQC counts coverage through pysam's
+pileup, which leaves out bases with a base quality below 13, counts the
+overlapping part of two mates once and stops at 8,000 reads per position.
+RustQC's geneBody_coverage does not apply those rules yet (its TIN does), which
+is the likely cause.
 
 <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem; margin: 1rem 0;">
   <div style="text-align: center; font-weight: bold;">RSeQC</div>

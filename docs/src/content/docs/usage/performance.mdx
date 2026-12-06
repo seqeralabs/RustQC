@@ -5,6 +5,8 @@ description: Per-tool cost breakdown and guidance on tuning RustQC for speed by 
 
 import FullRunChart from "../../../components/FullRunChart.astro";
 import PerToolChart from "../../../components/PerToolChart.astro";
+import { bench } from "../../../scripts/full-benchmark";
+import { mmss } from "../../../scripts/format";
 
 export const base = import.meta.env.BASE_URL;
 
@@ -16,6 +18,31 @@ cost for reading and decoding the BAM that all tools amortise together.
 This page documents how much each individual tool contributes to the total
 runtime, how disabling tools affects performance, and how to tune thread
 counts for your hardware.
+
+## Two benchmarks
+
+The RustQC docs draw on two benchmarks, each with its own script in the
+repository. Both use the same GM12878 BAM and Ensembl GRCh37 GTF, but they
+answer different questions.
+
+| | Whole-workflow benchmark | Per-tool benchmark |
+| --- | --- | --- |
+| **Question** | How does RustQC compare with the tools it replaces? | What does each RustQC tool cost, and did this release get faster? |
+| **Runs** | Every upstream tool as nf-core/rnaseq runs it, then RustQC: every tool, each tool alone, and the default run at 1 to 32 threads | RustQC only: each tool alone and the default run, for this release and the previous one |
+| **Machine** | A 32 vCPU AWS `m5d.8xlarge` (Linux, x86-64) | An Apple M1 Pro laptop (macOS) |
+| **Script** | `scripts/benchmark_all.py` | `scripts/benchmark_per_tool.py` |
+| **Takes** | About 18 hours, most of it in RSeQC's `tin.py` | About an hour |
+| **Used for** | The homepage and README chart, [Benchmark Details](../../rna/benchmark-details/), the run-time tables on each tool page, [CPU scaling](#cpu-scaling) below, and the output comparisons with the upstream tools | [Per-tool cost](#per-tool-cost) and [All tools enabled](#all-tools-enabled) below, the release-to-release comparison in the [changelog](../../changelog/v1-0/#performance), and the RustQC plots on the tool pages |
+
+The per-tool benchmark times the new release and the previous one on the
+same laptop, so the two compare directly. The whole-workflow
+benchmark runs on a cloud machine like the ones pipelines use, and it is the
+only one that runs the upstream tools.
+
+Their numbers differ because the machines do. The default run takes 3:10 on
+the laptop and 5:34 on AWS with `-t 8`, and peaks at about 7 GB of memory on
+macOS against 12.5 GB on Linux. Compare numbers within one benchmark, not
+across the two.
 
 ## SIMD-optimized binaries
 
@@ -31,7 +58,7 @@ Pre-built binaries are available with SIMD optimizations that enable the compile
 **macOS:**
 - **Apple M1**: Optimized scheduling for Apple Silicon M-series chips.
 
-Run `rustqc --version` to see which features your CPU supports and whether a faster build is available. See the [Installation](/getting-started/installation/) page for download instructions.
+Run `rustqc --version` to see which features your CPU supports and whether a faster build is available. See the [Installation](../../getting-started/installation/) page for download instructions.
 
 ## Recommendations
 
@@ -43,12 +70,13 @@ Run `rustqc --version` to see which features your CPU supports and whether a fas
   read_duplication and samtools_stats. Each adds 17-26 seconds to the
   ~30 seconds it takes to read the BAM (see [Per-tool cost](#per-tool-cost)).
   If you only need a few outputs, `--tools` runs just those.
-- **Memory:** a full run peaks at about 7 GB. read_duplication (5.7 GB on
-  its own) and qualimap (3.8 GB) need the most; `--skip-read-duplication`
-  is the biggest saving if memory is tight.
-- **Thread count:** `-t 4` to `-t 8` is the productive range for a
-  single human BAM. Beyond ~8 threads, runtime plateaus at roughly 2x
-  speedup with increasing memory usage (see [CPU scaling benchmarks](#cpu-scaling-benchmarks) below).
+- **Memory:** a full run with `-t 8` peaks at about 7 GB on macOS and
+  12.5 GB on Linux. read_duplication (5.7 GB on its own) and qualimap
+  (3.8 GB) need the most; `--skip-read-duplication` is the biggest saving
+  if memory is tight.
+- **Thread count:** `-t 8` gets most of the speedup for a single human
+  BAM, 4.6 times faster than one thread. `-t 16` is a little faster
+  again, and beyond that only memory use grows (see [CPU scaling](#cpu-scaling) below).
 - **Multiple BAMs:** the useful thread count scales with the number of
   input files (e.g. 4 human BAMs can productively use ~32 threads).
 - **Ensure a BAM index exists** (`.bai`/`.csi`). Without one, only a
@@ -176,7 +204,7 @@ The work folder ends up with:
 ## Disabling tools
 
 Individual tools can be disabled in the YAML config file.
-See the [Configuration](../usage/configuration/) page for the full list of toggles.
+See the [Configuration](../../usage/configuration/) page for the full list of toggles.
 
 When a tool is disabled, its accumulators are never constructed, its per-read
 processing is skipped entirely, and no output files are written. There is
@@ -184,21 +212,17 @@ zero overhead for disabled tools - not just output suppression.
 
 ## Effect of CPU count
 
-RustQC speed is typically bound by CPU and disk I/O. It parallelises
-heavily across multiple CPUs to reduce wall-clock time.
+RustQC parallelises by assigning chromosomes to worker threads. Each worker
+opens its own BAM reader and processes its chromosomes independently, and
+helper threads decompress BAM blocks for the workers. `--threads` sets the
+number of workers, so a run uses more cores than its `-t` value at times:
+with `-t 8`, RustQC kept 4.8 cores busy on average and up to 14 at its peak.
 
-RustQC parallelises by assigning chromosomes to worker threads -- each worker
-opens its own BAM reader and processes its assigned chromosomes independently.
-
-The number of chromosomes sets the theoretical ceiling for counting threads,
-but in practice returns diminish well before that limit because chromosomes
-aren't split and have very different lengths - so the longest chromosome becomes
-the parallelisation bottleneck.
-
-Performance plateaus at roughly **4-8 threads** (~2x speedup). Additional threads beyond
-this point are used for BAM decompression and add little benefit while
-increasing memory usage (each worker maintains its own per-chromosome
-accumulators).
+A chromosome isn't split between workers, and chromosomes have very
+different lengths, so the longest one (human chr1, about 8% of the genome)
+sets a floor on the run time. Returns diminish well before the thread count
+reaches the number of chromosomes, and each worker keeps its own
+per-chromosome accumulators, so memory grows with the thread count.
 
 When multiple BAM files are provided, the thread budget is split across files,
 so the practical ceiling scales with the number of inputs.
@@ -206,18 +230,15 @@ so the practical ceiling scales with the number of inputs.
 A BAM index (`.bai`/`.csi`) is required for parallel mode. Without one, RustQC
 falls back to a single counting thread.
 
-:::tip
-In our benchmarks, running on AWS with the `c5ad.2xlarge` or `c8gd.2xlarge`
-works well. RustQC compiles to both x86 and ARM, so the cheaper
-Graviton instances are a good option.
-:::
+### CPU scaling
 
-### CPU scaling benchmarks
-
-Measured on AWS using the same GM12878 BAM (186M reads, 10 GB) with all
-tools enabled.
-Three replicates per thread count; the table shows the **median** run
-time (robust to cloud scheduling jitter).
+The default run (every tool except split_bam) on the GM12878 BAM, on a
+32 vCPU AWS `m5d.8xlarge` with RustQC 1.0.0.
+[Benchmark Details](../../rna/benchmark-details/#benchmark-setup)
+describes the machine and setup. Each thread count ran three times; the
+chart and table show the median. The error bars span the fastest and
+slowest run, but the runs were never more than 13 seconds apart, so most
+bars hide behind their dots.
 
 <img
   class="only-light"
@@ -232,32 +253,34 @@ time (robust to cloud scheduling jitter).
   style={{ width: "100%" }}
 />
 
-| Threads | Run time | Peak RSS | Speedup vs 1 thread |
-| ------: | -------: | -------: | ------------------: |
-|       1 |    39:56 |   8.9 GB |                1.0x |
-|       2 |    26:08 |  11.2 GB |                1.5x |
-|       3 |    20:42 |  11.2 GB |                1.9x |
-|       4 |    21:54 |  11.8 GB |                1.8x |
-|       5 |    20:16 |  11.9 GB |                2.0x |
-|       6 |    21:30 |  12.1 GB |                1.9x |
-|       7 |    19:29 |  12.5 GB |                2.1x |
-|       8 |    18:42 |  12.8 GB |                2.1x |
-|      10 |    18:42 |  13.2 GB |                2.1x |
-|      12 |    19:00 |  13.7 GB |                2.1x |
-|      14 |    18:18 |  14.2 GB |                2.2x |
-|      16 |    18:14 |  14.5 GB |                2.2x |
-|      20 |    18:26 |  15.9 GB |                2.2x |
-|      24 |    17:54 |  16.7 GB |                2.2x |
-|      28 |    18:32 |  16.9 GB |                2.2x |
-|      32 |    18:32 |  16.9 GB |                2.2x |
+<table>
+  <thead>
+    <tr>
+      <th style={{ textAlign: "right" }}>Threads</th>
+      <th style={{ textAlign: "right" }}>Run time</th>
+      <th style={{ textAlign: "right" }}>Peak RSS</th>
+      <th style={{ textAlign: "right" }}>Speedup vs 1 thread</th>
+    </tr>
+  </thead>
+  <tbody>
+    {bench.scaling.map((r) => (
+      <tr>
+        <td style={{ textAlign: "right" }}>{r.threads}</td>
+        <td style={{ textAlign: "right" }}>{mmss(r.wall_s)}</td>
+        <td style={{ textAlign: "right" }}>{r.rss_gb.toFixed(1)} GB</td>
+        <td style={{ textAlign: "right" }}>{(bench.scaling[0].wall_s / r.wall_s).toFixed(1)}x</td>
+      </tr>
+    ))}
+  </tbody>
+</table>
 
-Performance scales well up to ~8 threads, where runtime drops from
-~40 minutes (single-threaded) to ~19 minutes (2.1x speedup).
+The run time falls from 25m 38s on one thread to 5m 34s with `-t 8`, 4.6
+times faster. `-t 16` takes another minute off (4m 25s, 5.8 times faster
+than one thread), and more threads than that only add memory: 8.7 GB on one
+thread, 12.5 GB with `-t 8` and 14.6 GB with `-t 16`. The total CPU time
+barely changes up to `-t 8`, so those threads cost almost nothing extra.
 
-Beyond 8 threads, gains plateau because each chromosome is processed by exactly one
-worker -- despite greedy bin-packing to balance load, the largest
-chromosome (human chr1, ~8% of the genome) becomes the critical path and
-cannot be subdivided. Additional threads beyond this point serve only as
-BAM decompression helpers, yielding diminishing returns. Peak RSS grows
-linearly with thread count as each worker maintains its own per-chromosome
-accumulators.
+:::tip
+RustQC is built for both x86 and ARM, so Graviton instances, often the
+cheaper choice on AWS, work as well.
+:::

@@ -1,0 +1,453 @@
+{
+  "date": "2026-12-05",
+  "machine": {
+    "instance": "m5d.8xlarge",
+    "region": "eu-west-1",
+    "cpu": "Intel Xeon Platinum 8259CL @ 2.50GHz",
+    "vcpus": 32,
+    "ram_gb": 124
+  },
+  "rustqc": {
+    "version": "1.0.0",
+    "build": "linux-x86_64-v4",
+    "threads": 8
+  },
+  "versions": {
+    "Qualimap": "2.3",
+    "RSeQC": "5.0.4",
+    "UCSC bedGraphToBigWig": "502",
+    "bedtools": "2.31.1",
+    "dupRadar": "1.38.0",
+    "featureCounts (Subread)": "2.1.1",
+    "preseq": "3.2.0",
+    "samtools": "1.25"
+  },
+  "upstream": {
+    "samtools_index": {
+      "wall_s": 35.5,
+      "cpu_s": 92.8,
+      "rss_gb": 0.0396,
+      "threads": 2
+    },
+    "gtf2bed": {
+      "wall_s": 18.2,
+      "cpu_s": 18.2,
+      "rss_gb": 1.6408,
+      "threads": 1
+    },
+    "samtools_idxstats": {
+      "wall_s": 0.1,
+      "cpu_s": 0.0,
+      "rss_gb": 0.0146,
+      "threads": 1
+    },
+    "samtools_flagstat": {
+      "wall_s": 70.7,
+      "cpu_s": 93.6,
+      "rss_gb": 0.0148,
+      "threads": 1
+    },
+    "samtools_stats": {
+      "wall_s": 195.0,
+      "cpu_s": 274.6,
+      "rss_gb": 0.0147,
+      "threads": 1
+    },
+    "featurecounts": {
+      "wall_s": 59.2,
+      "cpu_s": 269.3,
+      "rss_gb": 0.2521,
+      "threads": 6
+    },
+    "bam_stat": {
+      "wall_s": 386.2,
+      "cpu_s": 396.7,
+      "rss_gb": 0.0887,
+      "threads": 1
+    },
+    "infer_experiment": {
+      "wall_s": 3.9,
+      "cpu_s": 14.3,
+      "rss_gb": 0.0897,
+      "threads": 1
+    },
+    "inner_distance": {
+      "wall_s": 62.2,
+      "cpu_s": 76.0,
+      "rss_gb": 0.9239,
+      "threads": 1
+    },
+    "junction_annotation": {
+      "wall_s": 347.2,
+      "cpu_s": 360.9,
+      "rss_gb": 0.1318,
+      "threads": 1
+    },
+    "junction_saturation": {
+      "wall_s": 465.5,
+      "cpu_s": 479.3,
+      "rss_gb": 0.9951,
+      "threads": 1
+    },
+    "read_distribution": {
+      "wall_s": 447.1,
+      "cpu_s": 457.6,
+      "rss_gb": 1.1473,
+      "threads": 1
+    },
+    "read_duplication": {
+      "wall_s": 1275.2,
+      "cpu_s": 1289.0,
+      "rss_gb": 11.2664,
+      "threads": 1
+    },
+    "read_gc": {
+      "wall_s": 939.7,
+      "cpu_s": 953.5,
+      "rss_gb": 3.9695,
+      "threads": 1
+    },
+    "split_bam": {
+      "wall_s": 1631.0,
+      "cpu_s": 1641.3,
+      "rss_gb": 0.0901,
+      "threads": 1
+    },
+    "preseq": {
+      "wall_s": 967.6,
+      "cpu_s": 967.6,
+      "rss_gb": 2.1237,
+      "threads": 1
+    },
+    "bigwig": {
+      "wall_s": 1480.9,
+      "cpu_s": 1769.3,
+      "rss_gb": 3.493,
+      "threads": 1
+    },
+    "samtools_sort_n": {
+      "wall_s": 424.5,
+      "cpu_s": 2421.8,
+      "rss_gb": 5.5947,
+      "threads": 6
+    },
+    "qualimap": {
+      "wall_s": 2083.4,
+      "cpu_s": 2121.2,
+      "rss_gb": 6.1429,
+      "threads": 1
+    },
+    "dupradar": {
+      "wall_s": 1530.9,
+      "cpu_s": 1531.1,
+      "rss_gb": 0.5089,
+      "threads": 1
+    },
+    "tin": {
+      "wall_s": 24394.0,
+      "cpu_s": 24401.9,
+      "rss_gb": 0.0907,
+      "threads": 1
+    },
+    "genebody_coverage": {
+      "wall_s": 5403.0,
+      "cpu_s": 5416.8,
+      "rss_gb": 0.3256,
+      "threads": 1
+    }
+  },
+  "scaling": [
+    {
+      "threads": 1,
+      "wall_s": 1538.4,
+      "wall_min_s": 1536.0,
+      "wall_max_s": 1546.3,
+      "cpu_s": 1538.5,
+      "rss_gb": 8.7
+    },
+    {
+      "threads": 2,
+      "wall_s": 813.8,
+      "wall_min_s": 813.5,
+      "wall_max_s": 818.5,
+      "cpu_s": 1534.7,
+      "rss_gb": 10.68
+    },
+    {
+      "threads": 4,
+      "wall_s": 526.1,
+      "wall_min_s": 525.2,
+      "wall_max_s": 527.4,
+      "cpu_s": 1550.2,
+      "rss_gb": 11.55
+    },
+    {
+      "threads": 8,
+      "wall_s": 334.1,
+      "wall_min_s": 333.4,
+      "wall_max_s": 334.8,
+      "cpu_s": 1589.5,
+      "rss_gb": 12.46
+    },
+    {
+      "threads": 12,
+      "wall_s": 300.1,
+      "wall_min_s": 299.9,
+      "wall_max_s": 301.2,
+      "cpu_s": 1644.3,
+      "rss_gb": 13.61
+    },
+    {
+      "threads": 16,
+      "wall_s": 264.8,
+      "wall_min_s": 264.1,
+      "wall_max_s": 265.0,
+      "cpu_s": 1771.8,
+      "rss_gb": 14.56
+    },
+    {
+      "threads": 24,
+      "wall_s": 283.2,
+      "wall_min_s": 270.4,
+      "wall_max_s": 283.4,
+      "cpu_s": 2060.0,
+      "rss_gb": 16.92
+    },
+    {
+      "threads": 32,
+      "wall_s": 280.4,
+      "wall_min_s": 273.3,
+      "wall_max_s": 282.8,
+      "cpu_s": 2085.6,
+      "rss_gb": 17.42
+    }
+  ],
+  "per_tool": {
+    "1.0.0": {
+      "all_tools": {
+        "wall_s": 333.54,
+        "cpu_s": 1589.22,
+        "cores": 4.75,
+        "rss_gb": 12.45
+      },
+      "bigwig": {
+        "wall_s": 80.88,
+        "cpu_s": 327.88,
+        "cores": 4.04,
+        "rss_gb": 0.834
+      },
+      "qualimap": {
+        "wall_s": 76.92,
+        "cpu_s": 496.2,
+        "cores": 6.45,
+        "rss_gb": 4.048
+      },
+      "samtools_stats": {
+        "wall_s": 72.88,
+        "cpu_s": 460.21,
+        "cores": 6.3,
+        "rss_gb": 0.187
+      },
+      "infer_experiment": {
+        "wall_s": 69.3,
+        "cpu_s": 440.59,
+        "cores": 6.33,
+        "rss_gb": 0.438
+      },
+      "read_duplication": {
+        "wall_s": 66.57,
+        "cpu_s": 382.83,
+        "cores": 5.75,
+        "rss_gb": 5.236
+      },
+      "tin": {
+        "wall_s": 52.93,
+        "cpu_s": 345.22,
+        "cores": 6.53,
+        "rss_gb": 2.2
+      },
+      "dupradar": {
+        "wall_s": 52.01,
+        "cpu_s": 365.3,
+        "cores": 7.03,
+        "rss_gb": 0.973
+      },
+      "featurecounts": {
+        "wall_s": 51.78,
+        "cpu_s": 366.45,
+        "cores": 7.04,
+        "rss_gb": 0.994
+      },
+      "inner_distance": {
+        "wall_s": 41.04,
+        "cpu_s": 288.89,
+        "cores": 7.07,
+        "rss_gb": 1.402
+      },
+      "preseq": {
+        "wall_s": 40.74,
+        "cpu_s": 285.47,
+        "cores": 7.01,
+        "rss_gb": 1.391
+      },
+      "junction_saturation": {
+        "wall_s": 36.16,
+        "cpu_s": 245.08,
+        "cores": 6.8,
+        "rss_gb": 0.671
+      },
+      "junction_annotation": {
+        "wall_s": 35.34,
+        "cpu_s": 245.31,
+        "cores": 6.94,
+        "rss_gb": 0.506
+      },
+      "read_distribution": {
+        "wall_s": 35.32,
+        "cpu_s": 251.19,
+        "cores": 7.12,
+        "rss_gb": 0.504
+      },
+      "read_gc": {
+        "wall_s": 35.06,
+        "cpu_s": 282.17,
+        "cores": 8.04,
+        "rss_gb": 0.107
+      },
+      "gene_body_coverage": {
+        "wall_s": 34.93,
+        "cpu_s": 247.94,
+        "cores": 7.08,
+        "rss_gb": 0.573
+      },
+      "flagstat": {
+        "wall_s": 31.99,
+        "cpu_s": 247.79,
+        "cores": 7.76,
+        "rss_gb": 0.106
+      },
+      "idxstats": {
+        "wall_s": 31.92,
+        "cpu_s": 247.73,
+        "cores": 7.75,
+        "rss_gb": 0.106
+      },
+      "bam_stat": {
+        "wall_s": 31.8,
+        "cpu_s": 246.28,
+        "cores": 7.7,
+        "rss_gb": 0.105
+      },
+      "split_bam": {
+        "wall_s": 31.15,
+        "cpu_s": 241.69,
+        "cores": 7.8,
+        "rss_gb": 0.105
+      }
+    },
+    "0.2.1": {
+      "all_tools": {
+        "wall_s": 384.83,
+        "cpu_s": 2031.09,
+        "cores": 5.28,
+        "rss_gb": 10.628
+      },
+      "tin": {
+        "wall_s": 156.72,
+        "cpu_s": 954.55,
+        "cores": 6.09,
+        "rss_gb": 2.701
+      },
+      "flagstat": {
+        "wall_s": 109.39,
+        "cpu_s": 717.51,
+        "cores": 6.56,
+        "rss_gb": 1.046
+      },
+      "samtools_stats": {
+        "wall_s": 108.65,
+        "cpu_s": 715.24,
+        "cores": 6.58,
+        "rss_gb": 1.046
+      },
+      "idxstats": {
+        "wall_s": 108.58,
+        "cpu_s": 715.84,
+        "cores": 6.59,
+        "rss_gb": 1.046
+      },
+      "bam_stat": {
+        "wall_s": 108.08,
+        "cpu_s": 714.46,
+        "cores": 6.62,
+        "rss_gb": 1.048
+      },
+      "qualimap": {
+        "wall_s": 84.98,
+        "cpu_s": 598.75,
+        "cores": 7.05,
+        "rss_gb": 3.078
+      },
+      "read_duplication": {
+        "wall_s": 83.68,
+        "cpu_s": 524.47,
+        "cores": 6.27,
+        "rss_gb": 6.009
+      },
+      "infer_experiment": {
+        "wall_s": 79.92,
+        "cpu_s": 569.25,
+        "cores": 7.1,
+        "rss_gb": 1.078
+      },
+      "junction_annotation": {
+        "wall_s": 63.02,
+        "cpu_s": 395.64,
+        "cores": 6.28,
+        "rss_gb": 1.065
+      },
+      "preseq": {
+        "wall_s": 57.76,
+        "cpu_s": 420.21,
+        "cores": 7.25,
+        "rss_gb": 2.012
+      },
+      "inner_distance": {
+        "wall_s": 57.22,
+        "cpu_s": 398.84,
+        "cores": 6.98,
+        "rss_gb": 1.798
+      },
+      "junction_saturation": {
+        "wall_s": 50.2,
+        "cpu_s": 380.19,
+        "cores": 7.57,
+        "rss_gb": 1.209
+      },
+      "read_distribution": {
+        "wall_s": 48.89,
+        "cpu_s": 386.57,
+        "cores": 7.78,
+        "rss_gb": 1.083
+      },
+      "dupradar": {
+        "wall_s": 48.57,
+        "cpu_s": 372.59,
+        "cores": 7.62,
+        "rss_gb": 1.037
+      },
+      "featurecounts": {
+        "wall_s": 48.51,
+        "cpu_s": 375.0,
+        "cores": 7.7,
+        "rss_gb": 1.058
+      },
+      "none": {
+        "wall_s": 47.93,
+        "cpu_s": 370.01,
+        "cores": 7.74,
+        "rss_gb": 1.038
+      }
+    }
+  }
+}

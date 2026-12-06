@@ -99,6 +99,10 @@ setup and how to run the benchmark yourself.
 
 <FullRunChart compare />
 
+On a 32 vCPU AWS instance, the same default run takes 5m 34s with `-t 8`.
+The tools it replaces, run one after another on that machine, take
+11h 16m: see [Benchmark Details](../../rna/benchmark-details/).
+
 ### Each tool on its own
 
 Each tool was timed on its own: with `--tools` in 1.0, and in 0.2.1 with a

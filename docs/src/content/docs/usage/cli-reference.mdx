@@ -62,15 +62,15 @@ rustqc rna sample.bam --tools samtools_stats,flagstat,idxstats
 rustqc rna sample.bam --gtf genes.gtf --tools featurecounts --tools tin
 ```
 
-The names are the section names of the [configuration file](../usage/configuration/).
+The names are the section names of the [configuration file](../../usage/configuration/).
 An unknown name is an error that lists the valid names.
 
 | Name                  | Output                                          | Needs `--gtf` |
 | --------------------- | ----------------------------------------------- | ------------- |
-| `dupradar`            | [dupRadar](../rna/dupradar/)                    | yes           |
-| `featurecounts`       | [featureCounts](../rna/featurecounts/) and biotype counts | yes |
-| `qualimap`            | [Qualimap rnaseq](../rna/qualimap/)             | yes           |
-| `bam_stat`            | [RSeQC bam_stat](../rna/rseqc/)                 | no            |
+| `dupradar`            | [dupRadar](../../rna/dupradar/)                    | yes           |
+| `featurecounts`       | [featureCounts](../../rna/featurecounts/) and biotype counts | yes |
+| `qualimap`            | [Qualimap rnaseq](../../rna/qualimap/)             | yes           |
+| `bam_stat`            | [RSeQC bam_stat](../../rna/rseqc/)                 | no            |
 | `infer_experiment`    | RSeQC infer_experiment                          | yes           |
 | `read_duplication`    | RSeQC read_duplication                          | no            |
 | `read_distribution`   | RSeQC read_distribution                         | yes           |
@@ -81,11 +81,11 @@ An unknown name is an error that lists the valid names.
 | `gene_body_coverage`  | RSeQC geneBody_coverage                         | yes           |
 | `read_gc`             | RSeQC read_GC                                   | no            |
 | `split_bam`           | RSeQC split_bam (needs `--split-bam-bed`)       | no            |
-| `preseq`              | [preseq lc_extrap](../rna/preseq/)              | no            |
-| `flagstat`            | [samtools flagstat](../rna/samtools/)           | no            |
+| `preseq`              | [preseq lc_extrap](../../rna/preseq/)              | no            |
+| `flagstat`            | [samtools flagstat](../../rna/samtools/)           | no            |
 | `idxstats`            | samtools idxstats                               | no            |
 | `samtools_stats`      | samtools stats                                  | no            |
-| `bigwig`              | [bigWig coverage tracks](../rna/bigwig/)        | no            |
+| `bigwig`              | [bigWig coverage tracks](../../rna/bigwig/)        | no            |
 
 Deselected tools cost nothing per read. When neither `dupradar` nor
 `featurecounts` is selected, RustQC also skips the gene-overlap lookup, gene
@@ -137,11 +137,11 @@ Library strandedness for strand-aware read counting:
 For **bigWig coverage tracks**, stranded libraries also get
 `{sample}.forward.bigWig` and `{sample}.reverse.bigWig`, with the
 nf-core/rnaseq strand filters. Unstranded libraries get only `{sample}.bigWig`.
-See [bigWig](../rna/bigwig/) for details.
+See [bigWig](../../rna/bigwig/) for details.
 
 <Aside type="tip">
   RustQC automatically checks this value against the
-  [infer_experiment](../rna/rseqc/#infer_experiment) results. If there is a
+  [infer_experiment](../../rna/rseqc/#infer_experiment) results. If there is a
   mismatch, a warning is printed at the end of the run suggesting the
   correct value.
 </Aside>
@@ -213,7 +213,7 @@ Also settable as `featurecounts.count_multi_mapping` in the config file.
 Assign reads that overlap several genes (or biotypes) to all of them, like
 `featureCounts -O`, instead of reporting them as `Unassigned_Ambiguity`.
 Also settable as `featurecounts.count_multi_overlapping` in the config file.
-See [Multi-mapping and multi-overlapping reads](../rna/featurecounts/#multi-mapping-and-multi-overlapping-reads).
+See [Multi-mapping and multi-overlapping reads](../../rna/featurecounts/#multi-mapping-and-multi-overlapping-reads).
 
 #### `--biotype-attribute <NAME>`
 
@@ -256,7 +256,7 @@ them into subdirectories. By default, RustQC creates `dupradar/`,
 subdirectories under the output directory. With `--flat-output`, all files are
 written to the top-level output directory.
 
-This can also be set in the [configuration file](../usage/configuration/) under
+This can also be set in the [configuration file](../../usage/configuration/) under
 the `rna:` section as `flat_output: true`.
 
 **Default:** `false` (nested subdirectories)
@@ -270,7 +270,7 @@ given, the summary is written to stdout. Use `"-"` explicitly for stdout.
 
 Path to a YAML configuration file for advanced settings such as chromosome name
 mapping, per-output-file toggles, and enabling/disabling individual tools. See
-the [Configuration](../usage/configuration/) page for the full reference.
+the [Configuration](../../usage/configuration/) page for the full reference.
 
 #### `-q, --quiet`
 
@@ -285,7 +285,7 @@ Show additional detail during processing.
 These flags control parameters for specific RSeQC-equivalent analyses. Each
 tool runs by default as part of `rustqc rna`. Use [`--tools`](#--tools-tools)
 to run only some of them, or disable tools via the
-[configuration file](../usage/configuration/).
+[configuration file](../../usage/configuration/).
 
 | Option                    | Default | Description                                         |
 | ------------------------- | ------- | --------------------------------------------------- |
@@ -318,7 +318,7 @@ to run only some of them, or disable tools via the
 The intermediate sampling points come from RustQC's own seeded RNG: they are
 reproducible for a given seed, but do not match RSeQC's random draws. The x-axis
 values and the 100% point match RSeQC. See
-[junction_saturation](/rna/rseqc/#junction_saturation).
+[junction_saturation](../../rna/rseqc/#junction_saturation).
 
 #### inner_distance
 
@@ -331,7 +331,7 @@ values and the 100% point match RSeQC. See
 
 #### split_bam
 
-split_bam only runs when a BED file is given. See [split_bam](../rna/rseqc/#split_bam).
+split_bam only runs when a BED file is given. See [split_bam](../../rna/rseqc/#split_bam).
 
 | Option                   | Default | Description                                                        |
 | ------------------------ | ------- | ------------------------------------------------------------------ |
@@ -354,7 +354,7 @@ Preseq runs by default and can be skipped entirely with `--skip-preseq`.
 
 ### bigWig options
 
-These flags set the [bigWig coverage tracks](../rna/bigwig/). Each one maps to
+These flags set the [bigWig coverage tracks](../../rna/bigwig/). Each one maps to
 a `bedtools genomecov` option. The defaults give the nf-core/rnaseq files.
 
 | Option                         | Default   | bedtools        | Description                                                         |

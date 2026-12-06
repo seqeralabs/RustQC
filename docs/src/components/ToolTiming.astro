@@ -1,0 +1,92 @@
+---
+// Upstream tools against RustQC from src/data/full-benchmark.json: each pair is
+// upstream step(s) and the RustQC tool that replaces them, run with `--tools`.
+import { bench, dur, gb, LABELS, rustqc, rustqcTool, upstream } from "../scripts/full-benchmark";
+
+interface Props {
+  rows: [string | string[], string][];
+}
+const { rows } = Astro.props;
+
+const threads = (n: number) => (n > 1 ? ` (${n} threads)` : "");
+const groups = rows.map(([steps, tool]) => {
+  const names = Array.isArray(steps) ? steps : [steps];
+  const lines = names.map((n) => ({ ...upstream[n], label: LABELS[n] + threads(upstream[n].threads), total: false }));
+  if (lines.length > 1) {
+    lines.push({
+      label: "Total",
+      wall_s: lines.reduce((t, l) => t + l.wall_s, 0),
+      cpu_s: lines.reduce((t, l) => t + l.cpu_s, 0),
+      rss_gb: Math.max(...lines.map((l) => l.rss_gb)),
+      threads: 0,
+      total: true,
+    });
+  }
+  return { lines, tool, run: rustqcTool(tool) };
+});
+---
+
+<table class="tool-timing">
+  <thead>
+    <tr>
+      <th>Run</th>
+      <th>Wall time</th>
+      <th>CPU time</th>
+      <th>Peak RSS</th>
+    </tr>
+  </thead>
+  {
+    groups.map((g) => (
+      <tbody>
+        {g.lines.map((l) => (
+          <tr class={l.total ? "total" : undefined}>
+            <td>{l.label}</td>
+            <td>{dur(l.wall_s)}</td>
+            <td>{dur(l.cpu_s)}</td>
+            <td>{gb(l.rss_gb)}</td>
+          </tr>
+        ))}
+        <tr class="rustqc">
+          <td>
+            RustQC <code>--tools {g.tool}</code>
+          </td>
+          <td>{dur(g.run.wall_s)}</td>
+          <td>{dur(g.run.cpu_s)}</td>
+          <td>{gb(g.run.rss_gb)}</td>
+        </tr>
+      </tbody>
+    ))
+  }
+  <tbody>
+    <tr class="rustqc">
+      <td>RustQC, every tool (default run)</td>
+      <td>{dur(rustqc.wall_s)}</td>
+      <td>{dur(rustqc.cpu_s)}</td>
+      <td>{gb(rustqc.rss_gb)}</td>
+    </tr>
+  </tbody>
+</table>
+<p class="tool-timing-note">
+  GM12878 REP1 BAM (201.6M alignments) on an AWS {bench.machine.instance}, RustQC {bench.rustqc.version} with
+  <code>-t {bench.rustqc.threads}</code>. About 30 seconds of each RustQC time is reading the BAM, which the
+  default run does once for every tool. See <a href={`${import.meta.env.BASE_URL}rna/benchmark-details/`}>Benchmark details</a>.
+</p>
+
+<style>
+  .tool-timing td:not(:first-child),
+  .tool-timing th:not(:first-child) {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+  }
+  .tool-timing tbody + tbody {
+    border-top: 2px solid var(--sl-color-gray-5);
+  }
+  .tool-timing tr.rustqc td,
+  .tool-timing tr.total td {
+    font-weight: 600;
+  }
+  .tool-timing-note {
+    font-size: var(--sl-text-sm);
+    color: var(--sl-color-gray-3);
+  }
+</style>

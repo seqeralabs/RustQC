@@ -4,6 +4,7 @@ description: Output files and benchmark comparisons for RustQC's Qualimap rnaseq
 ---
 
 import { Aside, Card, CardGrid, FileTree } from "@astrojs/starlight/components";
+import ToolTiming from "../../../components/ToolTiming.astro";
 
 export const base = import.meta.env.BASE_URL;
 
@@ -318,17 +319,11 @@ eliminating the separate name-sort and Qualimap run required by the original Jav
 
 ### Performance
 
-<details>
-<summary>Large dataset (~186M reads, GM12878)</summary>
+Qualimap needs a name-sorted BAM, so nf-core/rnaseq sorts the BAM again first. RustQC reads the coordinate-sorted BAM directly.
 
-| Tool                        | Runtime        | Peak RSS | Notes                                                          |
-| --------------------------- | -------------- | -------- | -------------------------------------------------------------- |
-| `samtools sort -n`          | 12m 16s        | 5.2 GB   | Name-sort required by Qualimap Java (not needed by RustQC)     |
-| Qualimap rnaseq (Java)      | 49m 58s        | 4.9 GB   | Separate BAM pass, single-threaded, requires name-sorted input |
-| **Total upstream pipeline** | **~1h 2m 14s** |          | Name-sort + Qualimap combined                                  |
-| RustQC (all tools)          | 14m 54s        | 11.4 GB  | Single pass, all analyses combined, coordinate-sorted input    |
+<ToolTiming rows={[[["samtools_sort_n", "qualimap"], "qualimap"]]} />
 
-</details>
+### Number format and read selection
 
 Counts, ratios and percentages are printed with at most two decimals and
 trailing zeros dropped, so a whole percentage is `60%` and a ratio of exactly
@@ -350,26 +345,13 @@ input. RustQC cannot reproduce that order, so it lists tied motifs
 alphabetically. The motifs and their percentages are the same.
 </Aside>
 
-<details>
-<summary>Small dataset (~52K reads, chr6)</summary>
-
-| Tool                   | Runtime | Peak RSS | Notes                                         |
-| ---------------------- | ------- | -------- | --------------------------------------------- |
-| Qualimap rnaseq (Java) | 5.0s    | 704.6 MB | Separate BAM pass, requires name-sorted input |
-| RustQC (all tools)     | 25.9s   | 182.1 MB | Single pass, all analyses combined            |
-
-</details>
-
-> **Note:** RustQC runtime shown is for all tools combined in a single pass. See [Benchmark Details](../benchmark-details/) for a full breakdown.
-
-On the small dataset, RustQC uses 182 MB of memory vs Qualimap's 705 MB.
-
 ### Output comparison
 
-RustQC produces output effectively identical to Qualimap Java.
-Both tools were run on the same BAM file with matching parameters
-(`--stranded reverse` / `strand-specific-reverse`, same GENCODE GTF). Results below
-are from the AWS benchmark run (2026-03-09).
+RustQC produces the same output as Qualimap 2.3. Both tools ran on the same BAM
+with matching parameters (`--stranded reverse` / `strand-specific-reverse`, the
+same Ensembl GTF). The large-dataset results are from the GM12878 BAM, from the [benchmark run](../benchmark-details/) on AWS in December 2026 with RustQC 1.0.0: its
+`rnaseq_qc_results.txt` differs from Qualimap's only in the input file name, and
+the three coverage profile files are byte-identical.
 
 <Aside type="tip" title="Deterministic output">
 Qualimap uses `HashMap` internally. When several transcripts of a gene have
@@ -418,7 +400,7 @@ paths).
 </details>
 
 <details>
-<summary>Large dataset (~186M reads, GM12878)</summary>
+<summary>Large dataset (GM12878 REP1, 201.6M alignments)</summary>
 
 ##### Reads alignment
 
@@ -486,7 +468,7 @@ Note that RustQC base64-encodes all assets within the HTML file, so it can be sh
 
 ## Configuration
 
-Gene body coverage can be enabled or disabled in the config. See the [Configuration](../usage/configuration/#qualimap) page for details.
+Gene body coverage can be enabled or disabled in the config. See the [Configuration](../../usage/configuration/#qualimap) page for details.
 
 ## References
 

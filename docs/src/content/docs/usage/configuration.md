@@ -296,7 +296,7 @@ rna:
 `tools` lists the tools to run. Every other tool is off, and the `enabled`
 toggles are ignored. The names are the section names used in this file, for
 example `samtools_stats`, `read_gc` or `featurecounts`; see
-[`--tools`](../usage/cli-reference/#--tools-tools) for the full list and the
+[`--tools`](../../usage/cli-reference/#--tools-tools) for the full list and the
 tools that need a GTF.
 
 ```yaml
@@ -470,7 +470,7 @@ rna:
 
 `count_multi_mapping` and `count_multi_overlapping` are also enabled by the
 `--count-multi-mapping` / `--count-multi-overlapping` CLI flags. See
-[Multi-mapping and multi-overlapping reads](../rna/featurecounts/#multi-mapping-and-multi-overlapping-reads).
+[Multi-mapping and multi-overlapping reads](../../rna/featurecounts/#multi-mapping-and-multi-overlapping-reads).
 
 ### `biotype_attribute`
 
@@ -619,7 +619,7 @@ runs unless `bed` is set. `--split-bam-bed` overrides `bed` and enables the tool
 even if `enabled: false`; `--split-bam-write-bams` sets `write_bams`. BED
 chromosome names are matched case-insensitively against the alignment file's
 reference names; `chromosome_prefix` / `chromosome_mapping` do not apply. See
-[split_bam](../rna/rseqc/#split_bam).
+[split_bam](../../rna/rseqc/#split_bam).
 
 ### gene_body_coverage
 
@@ -697,7 +697,7 @@ defaults give the files that nf-core/rnaseq publishes:
 | `fragment_size` | unset | `-fs` | Extend each read to this length from its 5' end. CLI: `--bigwig-fragment-size` |
 
 No GTF annotation is used for the coverage, but `--gtf` is still required by
-`rustqc rna`. See [bigWig Coverage Tracks](../rna/bigwig/) for the exact
+`rustqc rna`. See [bigWig Coverage Tracks](../../rna/bigwig/) for the exact
 bedtools command for each file, the read filters, and how to reproduce the
 nf-core/rnaseq files.
 

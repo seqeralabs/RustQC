@@ -178,9 +178,9 @@ export const base = import.meta.env.BASE_URL;
   </div>
   <div>
     <Card title="Dramatically Faster" icon="rocket">
-      Processes ~186M reads in 14m 54s on AWS vs ~15h 34m of sequential tool
-      runtimes - including TIN, which takes 9h 45m alone in the traditional
-      workflow.
+      Runs every analysis on a 201.6M-alignment BAM in 5m 34s on AWS. The
+      tools it replaces, run one after another, take 11h 16m; RSeQC's TIN
+      alone takes 6h 47m.
 
       <LinkButton href={`${base}usage/performance/`} variant="secondary" icon="right-arrow">Performance</LinkButton>
     </Card>

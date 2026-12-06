@@ -119,6 +119,8 @@ scripts/
   benchmark_per_tool.py — per-tool speed/memory benchmark (docs: usage/performance)
   benchmark_all.py      — whole benchmark on one Linux node: RustQC, scaling and upstream tools, resumable
   update_docs_plots.py  — copies a release's plots from the benchmark run into docs/public
+  update_docs_benchmarks.py — benchmark_all.py results to docs/src/data/full-benchmark.json and the CPU scaling SVGs
+  compare_outputs.py    — benchmark_all.py results: each RustQC output against the upstream tool's
   gene_body_bed.py      — BED of RustQC's geneBody transcripts, for the upstream docs plot
 ```
 
@@ -262,12 +264,27 @@ To prepare a release:
 1. Update `version` in `Cargo.toml`.
 2. Run `cargo update --package rustqc` to sync `Cargo.lock`.
 3. Add a new section to `CHANGELOG.md` following the existing format.
-4. Rerun `scripts/benchmark_per_tool.py --keep-warmup-output` with the release build
+4. Per-tool benchmark (on the Apple M1 Pro laptop, about an hour): rerun
+   `scripts/benchmark_per_tool.py --keep-warmup-output` with the release build
    and update `docs/src/data/per-tool-benchmarks.json` from its results. Then run
    `scripts/update_docs_plots.py WORKDIR/out_warmup`, so every RustQC plot in the docs
    comes from the release, and look over the tool pages.
-5. Commit and push to `main`.
-6. Trigger the Release workflow via GitHub Actions.
+5. Whole-workflow benchmark (on AWS, about 18 hours), from the release commit:
+   - Start a Seqera Studio (VS Code image) on an AWS Cloud compute environment with
+     an `m5d.8xlarge` (32 vCPUs, local NVMe SSDs), clone RustQC at the release commit.
+   - `python3 scripts/benchmark_all.py start --workdir /tmp/rustqc-benchmark --compare v<previous>`;
+     the work folder must be on the local SSD. `watch` reattaches to the progress view,
+     and `start` again resumes after an interruption.
+   - Download `WORKDIR/rustqc-benchmark-results.tar.gz` when it finishes, then stop the Studio.
+   - `python3 scripts/update_docs_benchmarks.py RESULTS` updates `docs/src/data/full-benchmark.json`
+     and redraws `docs/public/benchmarks/cpu_scaling_{light,dark}.svg`.
+   - `python3 scripts/compare_outputs.py RESULTS` compares every output with the upstream
+     tools; make `docs/src/content/docs/usage/accuracy.mdx`, `AccuracyOverview.astro` and
+     the tool pages' comparison sections agree with it.
+   - Update the numbers written in prose and the README images (see the notes on the
+     whole-workflow benchmark below).
+6. Commit and push to `main`.
+7. Trigger the Release workflow via GitHub Actions.
 
 ## Key Dependencies
 
@@ -314,9 +331,15 @@ is not running (only dupRadar needs duplicate-marked input).
 - Float output formatting must match R's behavior (15 significant digits, "NA" for NaN, trailing-zero trimming).
 - The pipeline processes BAM files which can be very large — performance matters.
 - System dependencies needed for building: none beyond the Rust toolchain. noodles handles BAM/SAM/CRAM I/O, `src/rna/rng.rs` ports the C++ RNG that preseq's bootstrap needs, and plot text uses plotters' `ab_glyph` backend with DejaVu Sans bundled in `assets/fonts/` (registered in `src/rna/fonts.rs`), all in pure Rust.
-- Benchmark results are produced by the [RustQC-benchmarks](https://github.com/seqeralabs/RustQC-benchmarks)
-  Nextflow pipeline. When benchmarks are re-run, verify that all results referenced in the docs
-  and the top-level `README.md` are updated to reflect the new numbers.
+- The whole-workflow benchmark (upstream tools one after another, RustQC thread scaling) comes
+  from `scripts/benchmark_all.py` on one AWS instance; `scripts/update_docs_benchmarks.py`
+  writes its results to `docs/src/data/full-benchmark.json`, which the homepage chart,
+  Benchmark Details, the CPU scaling table and the tool pages' run-time tables read, and
+  draws the CPU scaling chart (`docs/public/benchmarks/cpu_scaling_{light,dark}.svg`). The
+  headline numbers are also written out in prose (homepage card, introduction, Benchmark
+  Details, performance page, README caption) and in the README images
+  `docs/public/benchmarks/benchmark_{light,dark}.png` (screenshots of `BenchmarkChart`);
+  update those by hand when the benchmark is rerun.
 - The per-tool charts in `docs/src/content/docs/usage/performance.mdx` and the changelog
   pages read `docs/src/data/per-tool-benchmarks.json`, from `scripts/benchmark_per_tool.py`
   run locally; the performance page documents the inputs and how to run it. The GM12878 BAM is GRCh37, so use the GRCh37 Ensembl GTF (not

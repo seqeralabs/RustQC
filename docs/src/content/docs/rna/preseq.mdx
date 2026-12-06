@@ -4,6 +4,7 @@ description: Output files and benchmark comparisons for RustQC's preseq-compatib
 ---
 
 import { Aside, FileTree } from "@astrojs/starlight/components";
+import ToolTiming from "../../../components/ToolTiming.astro";
 
 export const base = import.meta.env.BASE_URL;
 
@@ -125,34 +126,13 @@ indicate a well-behaved estimate.
 ## Benchmarks
 
 This section compares RustQC's Preseq `lc_extrap` output against Preseq v3.2.0,
-the version used by [nf-core/rnaseq](https://nf-co.re/rnaseq). Benchmarks were
-run on AWS cloud infrastructure on 2026-03-09.
+the version used by [nf-core/rnaseq](https://nf-co.re/rnaseq).
 
 ### Performance
 
-> **Note:** RustQC runtime shown is for all tools combined in a single pass. See [Benchmark Details](../benchmark-details/) for a full breakdown.
+Most of the time goes into reading the BAM and counting duplicates. The extrapolation itself takes less than a second.
 
-The extrapolation computation itself is fast (under 1 second) -- it is purely a function of the histogram data.
-
-<details>
-<summary>Small dataset (~52K reads, chr6)</summary>
-
-| Tool                            |   Runtime |      RSS |
-| ------------------------------- | --------: | -------: |
-| preseq lc_extrap (standalone)   |      1.0s |  24.9 MB |
-| RustQC (all tools, single pass) | **25.9s** | 182.1 MB |
-
-</details>
-
-<details>
-<summary>Large dataset (GM12878 REP1, ~186M reads)</summary>
-
-| Tool                            |     Runtime |     RSS |    CPU |
-| ------------------------------- | ----------: | ------: | -----: |
-| preseq lc_extrap (standalone)   |      39m 9s |  2.0 GB | 102.2% |
-| RustQC (all tools, single pass) | **14m 54s** | 11.4 GB | 174.2% |
-
-</details>
+<ToolTiming rows={[["preseq", "preseq"]]} />
 
 ### Output comparison
 
@@ -182,16 +162,14 @@ Sample output (first few rows):
 />
 
 <details>
-<summary>Large dataset (GM12878 REP1, ~186M reads, 10 GB BAM)</summary>
+<summary>Large dataset (GM12878 REP1, 201.6M alignments, 12 GB BAM)</summary>
 
-On Linux, RustQC produces byte-identical output to Preseq v3.2.0 - every
-value in every column matches exactly. This is achieved by reproducing
-libstdc++'s `std::mt19937` and `std::binomial_distribution` in Rust, which gives
-identical random number sequences for the same seed.
-
-Observed differences between the two tools on AWS Linux are at most plus or minus 2
-in the floating-point representation (24 of 10,001 rows differ) — sub-ULP rounding
-noise with no practical significance.
+From the December 2026 [benchmark run](../benchmark-details/) on AWS (Linux,
+x86-64), RustQC 1.0.0 against Preseq v3.2.0. RustQC reproduces libstdc++'s
+`std::mt19937` and `std::binomial_distribution` in Rust, so it draws the same
+random numbers for the same seed. 39,973 of the 40,004 values are identical.
+The other 31, in 24 of the 10,001 rows and all at depths of 70M reads or
+fewer, differ by at most 2 molecules (0.0002%).
 
 |   Total reads | Preseq v3.2.0 |       RustQC | Difference |
 | ------------: | ------------: | -----------: | ---------: |
@@ -214,27 +192,22 @@ noise with no practical significance.
 <summary>Fragment counting</summary>
 
 The fragment histogram (frequency-of-frequencies table) is the input to the
-extrapolation algorithm. RustQC's parallel hash-based counting matches Preseq's
-priority-queue-based mate merging within 0.001% for the singleton count (the
-most sensitive histogram bin).
-
-| Metric             |         Preseq v3.2.0 |                RustQC |
-| ------------------ | --------------------: | --------------------: |
-| Total fragments    |            93,003,768 |            93,003,768 |
-| Distinct fragments |                ~52.4M |                ~52.4M |
-| Singleton count    | Matches within 0.001% | Matches within 0.001% |
+extrapolation. Preseq v3.2.0 counted 87,019,427 fragments on the large
+dataset, 20.59M of them distinct, after merging mates with `-pe -seg_len 100000000`.
+RustQC does not print these totals, but every point of its curve beyond 70M
+reads is identical to Preseq's, which a different histogram would not give.
 
 </details>
 
 ### Confidence intervals
 
 Bootstrap confidence intervals overlap between Preseq and RustQC at every
-extrapolation point. Differences in CI bounds are at most plus or minus 2 in the
-floating-point representation, indistinguishable from rounding noise.
+extrapolation point. Where the bounds differ, they differ by at most 2
+molecules.
 
 ## Configuration
 
-Preseq parameters can be set via CLI flags or the YAML config file. See the [CLI reference](../usage/cli-reference/#preseq-options) and [Configuration](../usage/configuration/#preseq) pages for the full list of options.
+Preseq parameters can be set via CLI flags or the YAML config file. See the [CLI reference](../../usage/cli-reference/#preseq-options) and [Configuration](../../usage/configuration/#preseq) pages for the full list of options.
 
 ## Compatibility with Preseq
 
@@ -281,7 +254,7 @@ needed to build RustQC.
 
 | Platform | Match level        | Notes                                                                             |
 | -------- | ------------------ | --------------------------------------------------------------------------------- |
-| Linux    | **Byte-identical** | Same algorithm, same glibc math functions                                         |
+| Linux    | **Near-identical** | Same algorithm, same glibc math functions; byte-identical on the test data, at most 2 molecules apart in 24 of 10,001 rows on GM12878 |
 | macOS    | Same algorithm     | Apple's `log()`/`exp()`/`lgamma()` may round differently from glibc in rare cases |
 
 In testing, Linux arm64, Linux x86_64 and macOS produced the same bootstrap draws
