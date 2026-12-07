@@ -5,7 +5,7 @@
 //! merges all exons from all isoforms into a single non-redundant exon set
 //! per gene. Coverage for bias/profile is tracked on this merged model.
 
-use std::collections::HashMap;
+use rustc_hash::FxHashMap;
 
 use super::index::{MergedGeneModel, TranscriptInfo};
 
@@ -24,7 +24,7 @@ pub struct TranscriptCoverage {
     /// Per-base coverage arrays, keyed by flat transcript index in `QualimapIndex.transcripts`.
     /// Only transcripts that have been touched (at least one read assigned to their gene)
     /// get an entry here. The `Vec<i32>` has length = `transcript.length`.
-    coverage: HashMap<u32, Vec<i32>>,
+    coverage: FxHashMap<u32, Vec<i32>>,
 }
 
 impl TranscriptCoverage {
@@ -175,7 +175,7 @@ impl TranscriptCoverage {
 pub struct MergedGeneCoverage {
     /// Per-base coverage arrays, keyed by gene index.
     /// The `Vec<i32>` has length = `MergedGeneModel.exonic_length`.
-    coverage: HashMap<u32, Vec<i32>>,
+    coverage: FxHashMap<u32, Vec<i32>>,
 }
 
 #[allow(dead_code)] // tested API; not yet consumed in output pipeline

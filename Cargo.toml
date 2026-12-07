@@ -51,6 +51,9 @@ coitrees = "0.4"
 # Parallelism
 rayon = "1.12"
 
+# Fast non-cryptographic hasher for the per-read hash maps
+rustc-hash = "2.1"
+
 # Random number generation
 rand = "0.10"
 rand_chacha = "0.10"

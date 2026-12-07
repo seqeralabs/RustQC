@@ -25,7 +25,8 @@ fn format_sig15(v: f64) -> String {
         s
     }
 }
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxHashMap, FxHashSet};
+use std::collections::HashMap;
 use std::io::Write;
 
 // ============================================================================
@@ -59,7 +60,7 @@ pub struct PairRecord {
 #[derive(Debug, Default)]
 pub struct ExonBitset {
     /// Sorted, non-overlapping intervals per chromosome (0-based half-open)
-    pub intervals: HashMap<String, Vec<(u64, u64)>>,
+    pub intervals: FxHashMap<String, Vec<(u64, u64)>>,
 }
 
 impl ExonBitset {
@@ -156,7 +157,7 @@ impl ExonBitset {
 #[derive(Default)]
 pub struct TranscriptTree {
     /// Per-chromosome COITree with transcript name index as metadata.
-    trees: HashMap<String, COITree<u32, u32>>,
+    trees: FxHashMap<String, COITree<u32, u32>>,
     /// All transcript names, indexed by the metadata stored in the tree.
     names: Vec<String>,
     /// Temporary builder: per-chromosome interval list (only used during construction).
@@ -230,8 +231,8 @@ impl TranscriptTree {
 
     /// Find transcript names that overlap a point. Uses O(log T + hits) interval
     /// tree query instead of the previous O(T) linear scan.
-    pub fn find_overlapping(&self, chrom: &str, point: u64) -> HashSet<String> {
-        let mut result = HashSet::new();
+    pub fn find_overlapping(&self, chrom: &str, point: u64) -> FxHashSet<String> {
+        let mut result = FxHashSet::default();
         if let Some(tree) = self.trees.get(chrom) {
             let p = point as i32;
             tree.query(p, p, |node| {

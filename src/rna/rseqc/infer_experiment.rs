@@ -9,7 +9,7 @@ use crate::Strandedness;
 use anyhow::{Context, Result};
 use indexmap::IndexMap;
 use log::debug;
-use std::collections::HashMap;
+use rustc_hash::FxHashMap;
 use std::fs;
 use std::io::Write;
 use std::path::Path;
@@ -33,7 +33,7 @@ struct TranscriptInterval {
 #[derive(Debug, Default)]
 pub struct GeneModel {
     /// Map from chromosome name to sorted list of transcript intervals.
-    intervals: HashMap<String, Vec<TranscriptInterval>>,
+    intervals: FxHashMap<String, Vec<TranscriptInterval>>,
 }
 
 impl GeneModel {
@@ -357,7 +357,7 @@ mod tests {
                 strand,
             }],
             effective_length: end - start + 1,
-            attributes: HashMap::new(),
+            attributes: std::collections::HashMap::new(),
             transcripts: Vec::new(),
         }
     }

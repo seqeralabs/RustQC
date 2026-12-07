@@ -3,10 +3,11 @@
 //! Common functions used by multiple RSeQC tools, including CIGAR-based intron
 //! extraction and GTF-based junction building.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use indexmap::IndexMap;
 use log::debug;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::gtf::Gene;
 
@@ -64,9 +65,9 @@ pub fn fetch_introns(start_pos: u64, cigar: &[crate::rna::bam::record::Cigar]) -
 #[derive(Debug, Default)]
 pub struct ReferenceJunctions {
     /// Known intron start positions per chromosome (uppercased).
-    pub intron_starts: HashMap<String, HashSet<u64>>,
+    pub intron_starts: FxHashMap<String, FxHashSet<u64>>,
     /// Known intron end positions per chromosome (uppercased).
-    pub intron_ends: HashMap<String, HashSet<u64>>,
+    pub intron_ends: FxHashMap<String, FxHashSet<u64>>,
 }
 
 /// Classify a junction as annotated, partial novel, or complete novel
