@@ -1260,15 +1260,30 @@ where
 /// Number of y labels plotters is asked for where [`tick_decimals`] is used.
 const Y_LABELS: usize = 10;
 
-/// Decimals needed to tell apart ticks over `0..range` with about `n` labels.
+/// Decimals needed for the y labels plotters draws over `0..range` with at most
+/// `n` labels.
 ///
 /// R prints all labels of an axis with the same number of decimals; plotters
-/// formats each one on its own ("0.01" next to "0.012").
+/// formats each one on its own ("0.01" next to "0.012"). plotters picks the
+/// smallest step of 5, 2 or 1 times a power of ten that gives at most `n`
+/// labels; this returns the decimals that step needs.
 fn tick_decimals(range: f64, n: usize) -> usize {
-    if range.is_nan() || range <= 0.0 {
+    if range.is_nan() || range <= 0.0 || n < 2 {
         return 0;
     }
-    (-(range / n as f64).log10()).ceil().max(0.0) as usize
+    let decimals = |step: f64| (-(step.log10() + 1e-9).floor()).max(0.0) as usize;
+    let top = range.log10().ceil() as i32;
+    let mut best = 10f64.powi(top);
+    for k in (top - 15..top).rev() {
+        for m in [5.0, 2.0, 1.0] {
+            let step = m * 10f64.powi(k);
+            if 1 + (range / step + 1e-9).floor() as usize > n {
+                return decimals(best);
+            }
+            best = step;
+        }
+    }
+    decimals(best)
 }
 
 /// Format an axis tick value without trailing zeros: 3.0 → "3", 2.5 → "2.5".
@@ -1444,6 +1459,9 @@ where
         .caption(sample_name, ("sans-serif", ps(14.0)))
         .build_cartesian_2d((x_lo - x_pad)..(x_hi + x_pad), 0.0..(y_max * 1.04))?;
 
+    // Like R, give every y label the same number of decimals.
+    let y_decimals = tick_decimals(y_max * 1.04, Y_LABELS);
+
     chart
         .configure_mesh()
         .disable_mesh()
@@ -1453,7 +1471,8 @@ where
         .label_style(("sans-serif", ps(11.0)))
         .set_all_tick_mark_size(ps(4.0))
         .x_label_formatter(&|v| format_tick(*v))
-        .y_label_formatter(&|v| format_tick(*v))
+        .y_labels(Y_LABELS)
+        .y_label_formatter(&|v| format!("{v:.y_decimals$}"))
         .draw()?;
 
     chart.draw_series(density.iter().enumerate().map(|(i, &d)| {
@@ -1543,10 +1562,11 @@ mod tests {
 
     #[test]
     fn test_tick_decimals() {
-        assert_eq!(tick_decimals(0.013, 10), 3); // 0.000, 0.002, ... 0.012
-        assert_eq!(tick_decimals(0.03, 10), 3);
-        assert_eq!(tick_decimals(0.5, 10), 2);
-        assert_eq!(tick_decimals(250.0, 10), 0);
+        assert_eq!(tick_decimals(0.013, 10), 3); // step 0.002: 0.000 .. 0.012
+        assert_eq!(tick_decimals(0.0368, 10), 3); // step 0.005: 0.000 .. 0.035
+        assert_eq!(tick_decimals(0.52, 10), 1); // step 0.1: 0.0 .. 0.5
+        assert_eq!(tick_decimals(0.5, 10), 1);
+        assert_eq!(tick_decimals(250.0, 10), 0); // step 50
         assert_eq!(tick_decimals(0.0, 10), 0);
     }
 
