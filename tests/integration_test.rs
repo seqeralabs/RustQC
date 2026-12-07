@@ -760,6 +760,57 @@ fn test_multi_input_qualimap_keeps_both_reports() {
     fs::remove_dir_all(root).unwrap();
 }
 
+/// With a single BAM, the Qualimap report must stay directly under `qualimap/`
+/// (or the output directory in flat mode). nf-core/rnaseq depends on this.
+#[test]
+fn test_single_input_qualimap_keeps_flat_layout() {
+    let root = unique_test_dir("single-input-qualimap");
+    let gtf = root.join("genes.gtf");
+    write_test_gtf(&gtf, &["chrQ"]);
+    let alpha = root.join("alpha.bam");
+    let read = "first\t0\tchrQ\t1\t60\t4M\t*\t0\t0\tACGT\tIIII";
+    write_bam_fixture(&alpha, &[("chrQ", 1000)], &[read]);
+
+    for (label, flat) in [("nested", false), ("flat", true)] {
+        let outdir = root.join(label);
+        let mut command = Command::new(rustqc_binary());
+        command
+            .args(["rna", "--tools", "qualimap", "--gtf"])
+            .arg(&gtf)
+            .args(["--outdir"])
+            .arg(&outdir)
+            .arg(&alpha);
+        if flat {
+            command.arg("--flat-output");
+        }
+        let output = command.output().expect("Failed to execute rustqc");
+        assert!(
+            output.status.success(),
+            "Qualimap failed for {label}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let qualimap_root = if flat {
+            outdir.clone()
+        } else {
+            outdir.join("qualimap")
+        };
+        assert!(
+            qualimap_root.join("rnaseq_qc_results.txt").is_file(),
+            "Missing Qualimap report for {label}"
+        );
+        for dir in [&outdir, &qualimap_root] {
+            for entry in fs::read_dir(dir).unwrap() {
+                let name = entry.unwrap().file_name().to_string_lossy().into_owned();
+                assert!(
+                    !name.ends_with(".qualimap"),
+                    "Unexpected {name} directory for {label}"
+                );
+            }
+        }
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
 /// Passing the same BAM file twice should fail with a duplicate-stem error.
 #[test]
 fn test_duplicate_bam_stems_rejected() {
