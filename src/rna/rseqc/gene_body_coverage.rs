@@ -15,7 +15,6 @@
 //! same [`Pileup`] as TIN: one pileup per transcript, over the region from its
 //! first to its last percentile position.
 
-use std::collections::HashMap;
 use std::io::Write;
 use std::path::Path;
 
@@ -24,7 +23,7 @@ use anyhow::{Context, Result};
 use indexmap::IndexMap;
 use log::debug;
 
-use super::pileup::{Pileup, PileupRegions};
+use super::pileup::{Coverage, Pileup, RegionTables};
 use crate::gtf::Gene;
 
 /// Number of percentile bins along the gene body.
@@ -44,10 +43,6 @@ pub const MIN_MRNA_LENGTH: usize = 100;
 struct GbcTranscript {
     /// Whether the transcript is on the reverse strand (profile is flipped).
     is_reverse: bool,
-    /// Start of the transcript's pileup region (0-based): upstream piles up
-    /// from one base before the first percentile position, not from the
-    /// transcript start.
-    region_start: u64,
     /// Number of coverage slots (unique percentile positions, ≤ [`NUM_BINS`]).
     num_slots: usize,
 }
@@ -57,11 +52,9 @@ struct GbcTranscript {
 pub struct GeneBodyIndex {
     /// Per-transcript metadata, in construction order.
     transcripts: Vec<GbcTranscript>,
-    /// Uppercased chromosome → sorted `(position_1based, transcript, slot)` entries.
-    chrom_positions: HashMap<String, Vec<(u64, u32, u32)>>,
-    /// Uppercased chromosome → pileup regions `(start, end, transcript)`,
-    /// sorted by start.
-    chrom_spans: HashMap<String, Vec<(u64, u64, u32)>>,
+    /// One pileup region per transcript, and its sampled positions. Empty
+    /// once handed to the TIN index (see [`Self::take_pileup_regions`]).
+    regions: RegionTables,
 }
 
 impl GeneBodyIndex {
@@ -83,8 +76,7 @@ impl GeneBodyIndex {
     /// (typically a housekeeping-gene set).
     pub fn from_genes(genes: &IndexMap<String, Gene>) -> Self {
         let mut transcripts = Vec::new();
-        let mut chrom_positions: HashMap<String, Vec<(u64, u32, u32)>> = HashMap::new();
-        let mut chrom_spans: HashMap<String, Vec<(u64, u64, u32)>> = HashMap::new();
+        let mut regions = RegionTables::default();
 
         for gene in genes.values() {
             // Representative transcript: most exonic bases. Genes without
@@ -122,34 +114,21 @@ impl GeneBodyIndex {
                 continue;
             }
 
-            // geneBody_coverage.py: pileup(chrom, positions[0] - 1, positions[-1])
-            let tx_idx = transcripts.len() as u32;
-            let region_start = positions[0] - 1;
-            let region_end = positions[positions.len() - 1];
-            let chrom_upper = gene.chrom.to_uppercase();
-            chrom_spans.entry(chrom_upper.clone()).or_default().push((
-                region_start,
-                region_end,
-                tx_idx,
-            ));
-            let entries = chrom_positions.entry(chrom_upper).or_default();
-            for (slot, &pos) in positions.iter().enumerate() {
-                entries.push((pos, tx_idx, slot as u32));
-            }
-
+            // geneBody_coverage.py: pileup(chrom, positions[0] - 1, positions[-1]),
+            // so the region starts at the first percentile position, not at
+            // the transcript start.
+            regions.add(
+                &gene.chrom.to_uppercase(),
+                positions[0] - 1,
+                positions[positions.len() - 1],
+                &positions,
+            );
             transcripts.push(GbcTranscript {
                 is_reverse: gene.strand == '-',
-                region_start,
                 num_slots: positions.len(),
             });
         }
-
-        for entries in chrom_positions.values_mut() {
-            entries.sort_unstable();
-        }
-        for spans in chrom_spans.values_mut() {
-            spans.sort_unstable();
-        }
+        regions.build();
 
         debug!(
             "Built gene body coverage index: {} transcripts, {} sampled positions",
@@ -159,23 +138,16 @@ impl GeneBodyIndex {
 
         GeneBodyIndex {
             transcripts,
-            chrom_positions,
-            chrom_spans,
+            regions,
         }
     }
-}
 
-impl PileupRegions for GeneBodyIndex {
-    fn positions(&self, chrom_upper: &str) -> Option<&[(u64, u32, u32)]> {
-        self.chrom_positions.get(chrom_upper).map(Vec::as_slice)
-    }
-
-    fn spans(&self, chrom_upper: &str) -> Option<&[(u64, u64, u32)]> {
-        self.chrom_spans.get(chrom_upper).map(Vec::as_slice)
-    }
-
-    fn region_start(&self, region: u32) -> u64 {
-        self.transcripts[region as usize].region_start
+    /// Hand the pileup regions over to the TIN index, so both tools share
+    /// one pileup pass (see [`TinAccum::process_read_with_gene_body`]).
+    ///
+    /// [`TinAccum::process_read_with_gene_body`]: super::tin::TinAccum::process_read_with_gene_body
+    pub(crate) fn take_pileup_regions(&mut self) -> RegionTables {
+        std::mem::take(&mut self.regions)
     }
 }
 
@@ -251,7 +223,7 @@ impl GeneBodyCoverageAccum {
                 .iter()
                 .map(|tx| vec![0; tx.num_slots])
                 .collect(),
-            pileup: Pileup::new(index.transcripts.len()),
+            pileup: Pileup::default(),
         }
     }
 
@@ -268,8 +240,14 @@ impl GeneBodyCoverageAccum {
     /// * `chrom_upper` - Uppercased chromosome name for this record
     /// * `index` - The sampled-position index
     pub fn process_read(&mut self, record: &bam::Record, chrom_upper: &str, index: &GeneBodyIndex) {
+        let coverage = Coverage::new(&mut self.counts);
         self.pileup
-            .process_read(record, chrom_upper, index, &mut self.counts, |_| {});
+            .process_read(record, chrom_upper, &index.regions, coverage, |_| {});
+    }
+
+    /// The per-transcript counts, for a pileup pass shared with TIN.
+    pub(crate) fn counts_mut(&mut self) -> &mut [Vec<u32>] {
+        &mut self.counts
     }
 
     /// Merge another worker's counts into this accumulator.
@@ -618,9 +596,13 @@ mod tests {
 
     /// Profile every BED12 entry over a BAM, as `geneBody_coverage.py -r BED`
     /// does, and compare the curve with RSeQC's `geneBodyCoverage.txt`.
-    fn assert_matches_rseqc(bed_path: &str, bam_path: &str, expected_path: &str) {
+    ///
+    /// With `shared`, the curve is counted through TIN's pileup pass (as when
+    /// both tools run), and TIN's results must equal those of a TIN-only pass.
+    fn assert_matches_rseqc(bed_path: &str, bam_path: &str, expected_path: &str, shared: bool) {
         use crate::gtf::{Exon, Transcript};
         use crate::rna::bam::Read as BamRead;
+        use crate::rna::rseqc::tin::{TinAccum, TinIndex};
 
         let mut genes = IndexMap::new();
         let bed = std::fs::read_to_string(bed_path).unwrap();
@@ -672,21 +654,50 @@ mod tests {
             };
             genes.insert(f[3].to_string(), gene);
         }
-        let index = GeneBodyIndex::from_genes(&genes);
+        let mut index = GeneBodyIndex::from_genes(&genes);
+        let tin_alone_index = TinIndex::from_genes(&genes, 100);
+        let mut tin_index = TinIndex::from_genes(&genes, 100);
+        if shared {
+            tin_index.share_pileup_with(&mut index);
+            assert!(tin_index.shares_pileup());
+        }
 
         let mut reader = bam::Reader::from_path(bam_path).unwrap();
         let names: Vec<String> = (0..reader.header().target_count())
             .map(|tid| String::from_utf8_lossy(reader.header().tid2name(tid)).to_uppercase())
             .collect();
         let mut accum = GeneBodyCoverageAccum::new(&index);
+        let mut tin = TinAccum::new(&tin_index, 0, 0, Some(0));
+        let mut tin_alone = TinAccum::new(&tin_alone_index, 0, 0, Some(0));
         let mut record = bam::Record::new();
         while let Some(result) = reader.read(&mut record) {
             result.unwrap();
             if record.tid() >= 0 {
-                accum.process_read(&record, &names[record.tid() as usize], &index);
+                let chrom = &names[record.tid() as usize];
+                if shared {
+                    tin.process_read_with_gene_body(&record, chrom, &tin_index, &mut accum);
+                    tin_alone.process_read(&record, chrom, &tin_alone_index);
+                } else {
+                    accum.process_read(&record, chrom, &index);
+                }
             }
         }
         let got = accum.into_result(&index).coverage;
+        if shared {
+            assert_eq!(tin.coverage, tin_alone.coverage);
+            let tin = tin.into_result(&tin_index).transcripts;
+            let alone = tin_alone.into_result(&tin_alone_index).transcripts;
+            assert_eq!(tin.len(), alone.len());
+            for (a, b) in tin.iter().zip(&alone) {
+                assert_eq!(
+                    (a.tin.to_bits(), a.passed_threshold),
+                    (b.tin.to_bits(), b.passed_threshold),
+                    "TIN of {} differs when sharing the pileup pass",
+                    a.gene_id
+                );
+            }
+            assert!(alone.iter().any(|t| t.tin > 0.0), "fixture exercises TIN");
+        }
 
         let expected = std::fs::read_to_string(expected_path).unwrap();
         let want: Vec<u64> = expected
@@ -718,6 +729,7 @@ mod tests {
             "tests/data/test_genes.bed",
             "tests/data/test.bam",
             "tests/expected/rseqc/geneBodyCoverage.txt",
+            false,
         );
     }
 
@@ -731,6 +743,25 @@ mod tests {
             "tests/data/gene_body_pileup/gene_body_pileup.bed",
             "tests/data/gene_body_pileup/gene_body_pileup.bam",
             "tests/expected/rseqc/gene_body_pileup/gene_body_pileup.geneBodyCoverage.txt",
+            false,
+        );
+    }
+
+    /// Both fixtures again with geneBody_coverage counted in TIN's pileup
+    /// pass: the curve must not change, and neither may TIN.
+    #[test]
+    fn test_matches_rseqc_when_sharing_tin_pileup() {
+        assert_matches_rseqc(
+            "tests/data/test_genes.bed",
+            "tests/data/test.bam",
+            "tests/expected/rseqc/geneBodyCoverage.txt",
+            true,
+        );
+        assert_matches_rseqc(
+            "tests/data/gene_body_pileup/gene_body_pileup.bed",
+            "tests/data/gene_body_pileup/gene_body_pileup.bam",
+            "tests/expected/rseqc/gene_body_pileup/gene_body_pileup.geneBodyCoverage.txt",
+            true,
         );
     }
 }
