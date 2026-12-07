@@ -2136,6 +2136,51 @@ fn test_gene_body_coverage_matches_rseqc() {
     let _ = fs::remove_dir_all(&root);
 }
 
+/// geneBody_coverage and TIN on `tests/data/gene_body_pileup/` must equal the
+/// RSeQC 5.0.4 outputs byte for byte, whatever the thread count. The fixture
+/// exercises pysam's pileup rules (overlapping mates, bases below Q13, reads
+/// without qualities, orphans, flagged reads, the 8000-read depth cap), which
+/// both tools apply. Regenerate it with `tests/create_gene_body_pileup_test_data.sh`.
+#[test]
+fn test_gene_body_coverage_and_tin_match_rseqc_pileup() {
+    let data = Path::new("tests/data/gene_body_pileup");
+    let expected = Path::new("tests/expected/rseqc/gene_body_pileup");
+    for threads in [1, 4] {
+        let root = unique_test_dir(&format!("genebody-pileup-{threads}"));
+        let output = Command::new(rustqc_binary())
+            .arg("rna")
+            .arg(data.join("gene_body_pileup.bam"))
+            .arg("--gtf")
+            .arg(data.join("gene_body_pileup.gtf"))
+            .args(["--tools", "gene_body_coverage,tin"])
+            .args(["--threads", &threads.to_string()])
+            .arg("--outdir")
+            .arg(&root)
+            .output()
+            .expect("Failed to execute rustqc");
+        assert!(
+            output.status.success(),
+            "rustqc failed:\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+
+        for (dir, file) in [
+            (
+                "gene_body_coverage",
+                "gene_body_pileup.geneBodyCoverage.txt",
+            ),
+            ("tin", "gene_body_pileup.tin.xls"),
+            ("tin", "gene_body_pileup.summary.txt"),
+        ] {
+            let got = fs::read_to_string(root.join("rseqc").join(dir).join(file))
+                .unwrap_or_else(|e| panic!("{file} not written: {e}"));
+            let want = fs::read_to_string(expected.join(file)).unwrap();
+            assert_eq!(got, want, "{file} differs from RSeQC (--threads {threads})");
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+}
+
 #[test]
 fn test_read_gc_table_matches_rseqc() {
     let root = unique_test_dir("readgc");

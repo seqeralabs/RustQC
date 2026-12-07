@@ -15,6 +15,7 @@ pub mod infer_experiment;
 pub mod inner_distance;
 pub mod junction_annotation;
 pub mod junction_saturation;
+mod pileup;
 pub mod read_distribution;
 pub mod read_duplication;
 pub mod read_gc;
