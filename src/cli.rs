@@ -92,7 +92,7 @@ pub struct RnaArgs {
     )]
     pub sample_name: Option<String>,
 
-    /// Write outputs to a flat directory (no subdirs)
+    /// Skip tool subdirectories (multi-input Qualimap reports still use sample directories)
     #[arg(
         long,
         default_value_t = false,
