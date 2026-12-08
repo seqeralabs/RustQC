@@ -70,7 +70,8 @@ featureCounts [#193](https://github.com/seqeralabs/RustQC/pull/193) and
 [#206](https://github.com/seqeralabs/RustQC/pull/206),
 samtools [#198](https://github.com/seqeralabs/RustQC/pull/198),
 Qualimap [#204](https://github.com/seqeralabs/RustQC/pull/204),
-junction_saturation [#201](https://github.com/seqeralabs/RustQC/pull/201) and
+junction_saturation [#201](https://github.com/seqeralabs/RustQC/pull/201),
+geneBody_coverage [#238](https://github.com/seqeralabs/RustQC/pull/238) and
 dupRadar [#203](https://github.com/seqeralabs/RustQC/pull/203).
 
 ## Run only the tools you need
@@ -169,7 +170,12 @@ RustQC no longer needs any C or C++ libraries.
   fails with an error that says why
   ([#217](https://github.com/seqeralabs/RustQC/pull/217)).
 - Plot axes no longer repeat tick labels or show every tick as 0
-  ([#212](https://github.com/seqeralabs/RustQC/pull/212)).
+  ([#212](https://github.com/seqeralabs/RustQC/pull/212)). Pie chart labels
+  no longer overlap, and the boxes on the dupRadar density plot sit inside the
+  plot ([#234](https://github.com/seqeralabs/RustQC/pull/234)).
+- With several input files, each Qualimap report goes in its own
+  `<sample>.qualimap/` folder instead of overwriting the others
+  ([#228](https://github.com/seqeralabs/RustQC/pull/228)).
 
 ## Upgrading
 
