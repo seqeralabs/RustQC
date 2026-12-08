@@ -56,10 +56,13 @@ use crate::rna::bam_flags::*;
 /// exactly two records and skips any other size: a single record
 /// (`numSingleReadOnly`) or more than two (e.g. a pair plus a supplementary or
 /// secondary record that passed the NH check).
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 struct PendingFragment {
-    /// The records of this name that passed the read filters.
-    mates: Vec<MateData>,
+    /// The first record of this name that passed the read filters.
+    first: MateData,
+    /// Any later records of this name, kept only while the group has to wait
+    /// (usually a pair completes as soon as its second record arrives).
+    rest: Vec<MateData>,
     /// Whether more records of this name may still follow after two have been
     /// seen, so the fragment has to wait for the end of the input.
     hold: bool,
@@ -399,15 +402,28 @@ impl QualimapAccum {
         extra_records_possible: bool,
         index: &QualimapIndex,
     ) {
-        let group = self.fragments.entry(qname.into()).or_default();
-        group.mates.push(data);
+        // Look up by the borrowed name, so that only the first record of a
+        // name allocates a key.
+        let Some(group) = self.fragments.get_mut(qname) else {
+            self.fragments.insert(
+                qname.into(),
+                PendingFragment {
+                    first: data,
+                    rest: Vec::new(),
+                    hold: extra_records_possible,
+                },
+            );
+            return;
+        };
         group.hold |= extra_records_possible;
-        if group.mates.len() == 2 && !group.hold {
+        if group.rest.is_empty() && !group.hold {
             let group = self
                 .fragments
                 .remove(qname)
-                .expect("fragment group was just inserted");
-            self.process_fragment(&group.mates[0], &group.mates[1], index);
+                .expect("fragment group was just found");
+            self.process_fragment(&group.first, &data, index);
+        } else {
+            group.rest.push(data);
         }
     }
 
@@ -636,8 +652,8 @@ impl QualimapAccum {
     pub fn flush_unpaired(&mut self, index: &QualimapIndex) {
         let groups: Vec<PendingFragment> = self.fragments.drain().map(|(_, g)| g).collect();
         for group in groups {
-            if let [r1, r2] = group.mates.as_slice() {
-                self.process_fragment(r1, r2, index);
+            if let [r2] = group.rest.as_slice() {
+                self.process_fragment(&group.first, r2, index);
             }
         }
     }
@@ -652,9 +668,17 @@ impl QualimapAccum {
         self.junction_motifs.merge(&other.junction_motifs);
         self.chrom_names.extend(other.chrom_names);
         for (qname, group) in other.fragments {
-            let mine = self.fragments.entry(qname).or_default();
-            mine.mates.extend(group.mates);
-            mine.hold |= group.hold;
+            match self.fragments.entry(qname) {
+                std::collections::hash_map::Entry::Occupied(mut e) => {
+                    let mine = e.get_mut();
+                    mine.rest.push(group.first);
+                    mine.rest.extend(group.rest);
+                    mine.hold |= group.hold;
+                }
+                std::collections::hash_map::Entry::Vacant(e) => {
+                    e.insert(group);
+                }
+            }
         }
     }
 
