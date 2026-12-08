@@ -1,10 +1,11 @@
 //! BAM/SAM/CRAM readers with a rust-htslib-compatible API.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::BufRead;
 use std::num::NonZero;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 
 use super::align_header::Header;
 use super::align_record::Record;
@@ -63,7 +64,58 @@ pub trait Read {
     fn read(&mut self, record: &mut Record) -> Option<Result<()>>;
 }
 
+/// FASTA indexes built in memory for references that have no `.fai`, keyed by path.
+///
+/// Building one means reading the whole FASTA, so it is done once per process
+/// rather than once per worker. Only the index (a few bytes per contig) is kept.
+static BUILT_FASTA_INDEXES: OnceLock<Mutex<HashMap<PathBuf, noodles_fasta::fai::Index>>> =
+    OnceLock::new();
+
+fn built_fasta_index(path: &Path) -> Result<noodles_fasta::fai::Index> {
+    let key = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut indexes = BUILT_FASTA_INDEXES
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if let Some(index) = indexes.get(&key) {
+        return Ok(index.clone());
+    }
+    let index = noodles_fasta::fs::index(path)
+        .with_context(|| format!("failed to index reference FASTA {}", path.display()))?;
+    indexes.insert(key, index.clone());
+    Ok(index)
+}
+
+/// Open a reference repository that loads sequences lazily.
+///
+/// A contig is read from disk only when a CRAM slice (or the MD/NM tag
+/// generator) first asks for it. [`IndexedReader::fetch`] clears the cache
+/// before moving to the next reference, so each worker holds only the contig it
+/// is working on, rather than a copy of the whole genome.
+///
+/// Uses the `.fai` next to the FASTA (and the `.gzi` for bgzipped references).
+/// An uncompressed FASTA without a `.fai` is indexed in memory. A bgzipped FASTA
+/// without its indexes cannot be read at random, so it is read whole.
 fn load_fasta_repository(path: &Path) -> Result<noodles_fasta::Repository> {
+    use noodles_fasta::repository::adapters::IndexedReader;
+
+    if let Ok(reader) = noodles_fasta::io::indexed_reader::Builder::default().build_from_path(path)
+    {
+        return Ok(noodles_fasta::Repository::new(IndexedReader::new(reader)));
+    }
+
+    let compressed = matches!(
+        path.extension().and_then(|ext| ext.to_str()),
+        Some("gz" | "bgz")
+    );
+    if !compressed {
+        let reader = noodles_fasta::io::indexed_reader::Builder::default()
+            .set_index(built_fasta_index(path)?)
+            .build_from_path(path)
+            .with_context(|| format!("failed to open reference FASTA {}", path.display()))?;
+        return Ok(noodles_fasta::Repository::new(IndexedReader::new(reader)));
+    }
+
     let mut reader = noodles_fasta::io::reader::Builder
         .build_from_path(path)
         .with_context(|| format!("failed to open reference FASTA {}", path.display()))?;
@@ -463,6 +515,8 @@ pub struct IndexedReader {
     backend: IndexedBackend,
     source_path: PathBuf,
     cram_reference: Option<PathBuf>,
+    /// Lazily loaded reference sequences, cleared on every `fetch`.
+    cram_repository: Option<noodles_fasta::Repository>,
     decompression_threads: usize,
     cram_tags: CramTagState,
 }
@@ -511,6 +565,7 @@ impl IndexedReader {
             backend,
             source_path: path,
             cram_reference: None,
+            cram_repository: None,
             decompression_threads: 0,
             cram_tags: CramTagState::default(),
         })
@@ -543,6 +598,7 @@ impl IndexedReader {
         if let IndexedBackend::Cram { cursor, header } = &mut self.backend {
             let repository = load_fasta_repository(&path)?;
             self.cram_tags.set_repository(repository.clone());
+            self.cram_repository = Some(repository.clone());
             let mut reader = noodles_cram::io::indexed_reader::Builder::default()
                 .set_reference_sequence_repository(repository)
                 .set_index(cram_container_query_index(&cram_path)?)
@@ -586,6 +642,11 @@ impl IndexedReader {
 
     /// Seek to a reference ID or the unmapped read bucket.
     pub fn fetch<T: Into<FetchTarget>>(&mut self, target: T) -> Result<()> {
+        // Each fetch moves to a new reference, so drop the sequences loaded for
+        // the previous one: a worker then holds one contig at a time.
+        if let Some(repository) = &self.cram_repository {
+            repository.clear();
+        }
         match target.into() {
             FetchTarget::Tid(tid) => self.fetch_tid(tid),
             FetchTarget::Unmapped => self.fetch_unmapped(),
@@ -922,6 +983,98 @@ mod tests {
         let _ = std::fs::remove_file(&fasta_path);
 
         assert_eq!(got, expected.to_vec());
+    }
+
+    // ------------------------------------------------------------------------
+    // Reference repository: one lazily loaded repository per FASTA, shared by
+    // every reader, so the genome is never held once per thread.
+    // ------------------------------------------------------------------------
+
+    const TWO_CONTIG_FASTA: &[u8] = b">chrA\nACGTACGTAC\nGTAC\n>chrB\nTTTTGGGG\n";
+
+    fn sequence(repository: &fasta::Repository, name: &[u8]) -> Vec<u8> {
+        repository
+            .get(name)
+            .unwrap()
+            .unwrap()
+            .as_ref()
+            .as_ref()
+            .to_vec()
+    }
+
+    #[test]
+    fn reference_repository_loads_contigs_on_demand() {
+        let fasta_path = temp_path("lazy.fa");
+        std::fs::write(&fasta_path, TWO_CONTIG_FASTA).unwrap();
+
+        let repository = super::load_fasta_repository(&fasta_path).unwrap();
+        // Nothing is read until a contig is asked for.
+        assert!(repository.is_empty());
+        assert_eq!(sequence(&repository, b"chrB"), b"TTTTGGGG");
+        assert_eq!(repository.len(), 1);
+        assert_eq!(sequence(&repository, b"chrA"), b"ACGTACGTACGTAC");
+        assert_eq!(repository.len(), 2);
+
+        // A second repository for the same FASTA reuses the index built for
+        // the first, and still reads the sequences correctly.
+        let again = super::load_fasta_repository(&fasta_path).unwrap();
+        assert!(again.is_empty());
+        assert_eq!(sequence(&again, b"chrA"), b"ACGTACGTACGTAC");
+
+        let _ = std::fs::remove_file(&fasta_path);
+    }
+
+    /// A worker fetches its references one after another; it should only ever
+    /// hold the reference sequence of the current fetch.
+    #[test]
+    fn cram_fetch_holds_one_reference_sequence_at_a_time() {
+        let dir = std::path::Path::new("tests/data/unmapped_sweep");
+        let mut reader = IndexedReader::from_path(dir.join("single_ref_slices.cram")).unwrap();
+        reader.set_reference(dir.join("sweep.fa")).unwrap();
+        let mut record = Record::new();
+        for tid in 0..2u32 {
+            reader.fetch(tid).unwrap();
+            let mut n = 0;
+            while let Some(result) = reader.read(&mut record) {
+                result.unwrap();
+                n += 1;
+            }
+            assert!(n > 0, "tid {tid} returned no records");
+            let held = reader.cram_repository.as_ref().unwrap().len();
+            assert_eq!(
+                held, 1,
+                "after reading tid {tid}, {held} sequences are held"
+            );
+        }
+    }
+
+    #[test]
+    fn reference_repository_uses_existing_fai() {
+        let fasta_path = temp_path("indexed.fa");
+        std::fs::write(&fasta_path, TWO_CONTIG_FASTA).unwrap();
+        let mut fai_path = fasta_path.clone().into_os_string();
+        fai_path.push(".fai");
+        let index = fasta::fs::index(&fasta_path).unwrap();
+        fasta::fai::fs::write(&fai_path, &index).unwrap();
+
+        let repository = super::load_fasta_repository(&fasta_path).unwrap();
+        assert_eq!(sequence(&repository, b"chrA"), b"ACGTACGTACGTAC");
+        assert_eq!(sequence(&repository, b"chrB"), b"TTTTGGGG");
+
+        let _ = std::fs::remove_file(&fasta_path);
+        let _ = std::fs::remove_file(&fai_path);
+    }
+
+    #[test]
+    fn reference_repository_missing_contig_is_an_error() {
+        let fasta_path = temp_path("missing.fa");
+        std::fs::write(&fasta_path, TWO_CONTIG_FASTA).unwrap();
+
+        let repository = super::load_fasta_repository(&fasta_path).unwrap();
+        // An error rather than `None`, which noodles-cram would panic on.
+        assert!(matches!(repository.get(b"chrZ"), Some(Err(_))));
+
+        let _ = std::fs::remove_file(&fasta_path);
     }
 
     // ------------------------------------------------------------------------

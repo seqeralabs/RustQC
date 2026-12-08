@@ -25,6 +25,7 @@ use indexmap::IndexMap;
 use indicatif::ProgressBar;
 use log::{debug, warn};
 use rayon::prelude::*;
+use rustc_hash::FxHashMap;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -345,7 +346,7 @@ type ChromIndex = COITree<IvMeta, u32>;
 fn build_index(
     genes: &IndexMap<String, Gene>,
     interner: &GeneIdInterner,
-) -> HashMap<String, ChromIndex> {
+) -> FxHashMap<String, ChromIndex> {
     let mut chrom_intervals: HashMap<String, Vec<Interval<IvMeta>>> = HashMap::new();
 
     for gene in genes.values() {
@@ -517,7 +518,7 @@ struct ChromResult {
     /// Per-gene counts (flat vec indexed by GeneIdx)
     gene_counts: Vec<GeneCounts>,
     /// Unmatched mates left over from this chromosome batch
-    unmatched_mates: HashMap<MateBufferKey, MateInfo>,
+    unmatched_mates: FxHashMap<MateBufferKey, MateInfo>,
     /// Records whose mate key can occur in more than one chromosome batch.
     cross_chromosome_mates: Vec<(i32, MateBufferKey, MateInfo)>,
     /// Total reads seen (all reads, including skipped)
@@ -581,7 +582,7 @@ impl ChromResult {
     fn new(num_genes: usize, num_biotypes: usize) -> Self {
         ChromResult {
             gene_counts: vec![GeneCounts::default(); num_genes],
-            unmatched_mates: HashMap::new(),
+            unmatched_mates: FxHashMap::default(),
             cross_chromosome_mates: Vec::new(),
             total_reads: 0,
             total_mapped: 0,
@@ -909,7 +910,7 @@ fn classify_read_fc_biotype(
 fn process_counting_record(
     record: &bam::Record,
     result: &mut ChromResult,
-    index: &HashMap<String, ChromIndex>,
+    index: &FxHashMap<String, ChromIndex>,
     chrom: &str,
     stranded: Strandedness,
     paired: bool,
@@ -1065,7 +1066,7 @@ fn process_chromosome_batch(
     bam_path: &str,
     tids: &[u32],
     tid_to_name: &[String],
-    index: &HashMap<String, ChromIndex>,
+    index: &FxHashMap<String, ChromIndex>,
     num_genes: usize,
     stranded: Strandedness,
     paired: bool,
@@ -1439,7 +1440,7 @@ pub fn count_reads(
     let index = if count_genes {
         build_index(genes, &interner)
     } else {
-        HashMap::new()
+        FxHashMap::default()
     };
 
     // Get chromosome names from header using a temporary reader.
@@ -2429,7 +2430,7 @@ mod tests {
 
     struct SamScene {
         header: bam::Header,
-        index: HashMap<String, ChromIndex>,
+        index: FxHashMap<String, ChromIndex>,
     }
 
     fn sam_scene() -> SamScene {
@@ -2451,7 +2452,7 @@ mod tests {
                 },
             )
         };
-        let mut index = HashMap::new();
+        let mut index = FxHashMap::default();
         index.insert(
             "chr1".to_string(),
             COITree::new(&[iv(1001, 2000, 0), iv(3001, 4000, 1)]),

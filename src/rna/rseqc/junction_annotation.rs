@@ -399,16 +399,16 @@ fn write_summary_to<W: std::io::Write>(results: &JunctionResults, f: &mut W) -> 
 mod tests {
     use super::*;
     use crate::rna::rseqc::common::ReferenceJunctions;
-    use std::collections::{HashMap, HashSet};
+    use rustc_hash::{FxHashMap, FxHashSet};
 
     use crate::rna::rseqc::common::classify_junction;
 
     #[test]
     fn test_classify_junction_annotated() {
-        let mut starts = HashMap::new();
-        let mut ends = HashMap::new();
-        starts.insert("CHR1".to_string(), HashSet::from([100, 500]));
-        ends.insert("CHR1".to_string(), HashSet::from([400, 900]));
+        let mut starts = FxHashMap::default();
+        let mut ends = FxHashMap::default();
+        starts.insert("CHR1".to_string(), FxHashSet::from_iter([100, 500]));
+        ends.insert("CHR1".to_string(), FxHashSet::from_iter([400, 900]));
         let reference = ReferenceJunctions {
             intron_starts: starts,
             intron_ends: ends,
@@ -422,10 +422,10 @@ mod tests {
 
     #[test]
     fn test_classify_junction_partial_novel() {
-        let mut starts = HashMap::new();
-        let mut ends = HashMap::new();
-        starts.insert("CHR1".to_string(), HashSet::from([100]));
-        ends.insert("CHR1".to_string(), HashSet::from([400]));
+        let mut starts = FxHashMap::default();
+        let mut ends = FxHashMap::default();
+        starts.insert("CHR1".to_string(), FxHashSet::from_iter([100]));
+        ends.insert("CHR1".to_string(), FxHashSet::from_iter([400]));
         let reference = ReferenceJunctions {
             intron_starts: starts,
             intron_ends: ends,
@@ -445,10 +445,10 @@ mod tests {
 
     #[test]
     fn test_classify_junction_complete_novel() {
-        let mut starts = HashMap::new();
-        let mut ends = HashMap::new();
-        starts.insert("CHR1".to_string(), HashSet::from([100]));
-        ends.insert("CHR1".to_string(), HashSet::from([400]));
+        let mut starts = FxHashMap::default();
+        let mut ends = FxHashMap::default();
+        starts.insert("CHR1".to_string(), FxHashSet::from_iter([100]));
+        ends.insert("CHR1".to_string(), FxHashSet::from_iter([400]));
         let reference = ReferenceJunctions {
             intron_starts: starts,
             intron_ends: ends,
@@ -463,8 +463,8 @@ mod tests {
     #[test]
     fn test_classify_junction_unknown_chrom() {
         let reference = ReferenceJunctions {
-            intron_starts: HashMap::new(),
-            intron_ends: HashMap::new(),
+            intron_starts: FxHashMap::default(),
+            intron_ends: FxHashMap::default(),
         };
 
         assert_eq!(

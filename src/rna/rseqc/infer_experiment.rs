@@ -9,7 +9,7 @@ use crate::Strandedness;
 use anyhow::{Context, Result};
 use indexmap::IndexMap;
 use log::debug;
-use std::collections::HashMap;
+use rustc_hash::FxHashMap;
 use std::fs;
 use std::io::Write;
 use std::path::Path;
@@ -27,13 +27,38 @@ struct TranscriptInterval {
     end: u64,
     /// Strand: `b'+'` or `b'-'`
     strand: u8,
+    /// Largest `end` of this and every earlier interval in the sorted list.
+    /// Lets `find_strands` stop scanning back once nothing earlier can overlap.
+    max_end: u64,
+}
+
+impl TranscriptInterval {
+    fn new(start: u64, end: u64, strand: u8) -> Self {
+        Self {
+            start,
+            end,
+            strand,
+            max_end: 0,
+        }
+    }
+}
+
+/// Sort one chromosome's intervals by start and fill in `max_end`.
+/// The sort is stable, so intervals with equal starts keep their GTF order.
+fn index_intervals(intervals: &mut [TranscriptInterval]) {
+    intervals.sort_by_key(|iv| iv.start);
+    let mut max_end = 0;
+    for iv in intervals.iter_mut() {
+        max_end = max_end.max(iv.end);
+        iv.max_end = max_end;
+    }
 }
 
 /// Per-chromosome collection of transcript intervals, sorted by start position.
 #[derive(Debug, Default)]
 pub struct GeneModel {
     /// Map from chromosome name to sorted list of transcript intervals.
-    intervals: HashMap<String, Vec<TranscriptInterval>>,
+    intervals: FxHashMap<String, Vec<TranscriptInterval>>,
 }
 
 impl GeneModel {
@@ -67,7 +92,7 @@ impl GeneModel {
                     .intervals
                     .entry(gene.chrom.clone())
                     .or_default()
-                    .push(TranscriptInterval { start, end, strand });
+                    .push(TranscriptInterval::new(start, end, strand));
                 count += 1;
             } else {
                 for tx in &gene.transcripts {
@@ -83,15 +108,14 @@ impl GeneModel {
                         .intervals
                         .entry(tx.chrom.clone())
                         .or_default()
-                        .push(TranscriptInterval { start, end, strand });
+                        .push(TranscriptInterval::new(start, end, strand));
                     count += 1;
                 }
             }
         }
 
-        // Sort intervals by start position for binary search
         for intervals in model.intervals.values_mut() {
-            intervals.sort_by_key(|iv| iv.start);
+            index_intervals(intervals);
         }
 
         debug!("Loaded {} transcript intervals from GTF annotation", count);
@@ -100,25 +124,38 @@ impl GeneModel {
 
     /// Find all strands of transcripts overlapping the query interval [qstart, qend).
     ///
-    /// Returns a set of strand bytes found among overlapping transcripts.
+    /// Returns each strand found among overlapping transcripts once, in the
+    /// order of the first (lowest-start) transcript with that strand.
     pub fn find_strands(&self, chrom: &str, qstart: u64, qend: u64) -> Vec<u8> {
-        let mut strands = Vec::new();
-        if let Some(intervals) = self.intervals.get(chrom) {
-            // Binary search to find the first interval that could overlap
-            // An interval overlaps if interval.start < qend && interval.end > qstart
-            let idx = intervals.partition_point(|iv| iv.start < qend);
-            // Check all intervals from 0..idx that could overlap
-            // (their start < qend, but we also need end > qstart)
-            // We scan backwards from idx since intervals are sorted by start
-            // Actually, we need to scan from the beginning because intervals with
-            // small start could still overlap if their end > qstart
-            for iv in intervals.iter().take(idx) {
-                if iv.end > qstart && !strands.contains(&iv.strand) {
-                    strands.push(iv.strand);
+        let Some(intervals) = self.intervals.get(chrom) else {
+            return Vec::new();
+        };
+        // An interval overlaps if start < qend && end > qstart. Intervals from
+        // idx on start too late. Scan back from idx and stop once `max_end`
+        // shows that no earlier interval reaches past qstart, instead of
+        // checking every earlier interval on the chromosome.
+        let idx = intervals.partition_point(|iv| iv.start < qend);
+        let mut first_plus = None;
+        let mut first_minus = None;
+        for (i, iv) in intervals[..idx].iter().enumerate().rev() {
+            if iv.max_end <= qstart {
+                break;
+            }
+            if iv.end > qstart {
+                if iv.strand == b'+' {
+                    first_plus = Some(i);
+                } else {
+                    first_minus = Some(i);
                 }
             }
         }
-        strands
+        match (first_plus, first_minus) {
+            (Some(p), Some(m)) if p < m => vec![b'+', b'-'],
+            (Some(_), Some(_)) => vec![b'-', b'+'],
+            (Some(_), None) => vec![b'+'],
+            (None, Some(_)) => vec![b'-'],
+            (None, None) => Vec::new(),
+        }
     }
 }
 
@@ -357,7 +394,7 @@ mod tests {
                 strand,
             }],
             effective_length: end - start + 1,
-            attributes: HashMap::new(),
+            attributes: std::collections::HashMap::new(),
             transcripts: Vec::new(),
         }
     }
@@ -445,14 +482,9 @@ mod tests {
     #[test]
     fn test_find_strands_single_overlap() {
         let mut model = GeneModel::default();
-        model.intervals.insert(
-            "chr1".to_string(),
-            vec![TranscriptInterval {
-                start: 100,
-                end: 500,
-                strand: b'+',
-            }],
-        );
+        let mut ivs = vec![TranscriptInterval::new(100, 500, b'+')];
+        index_intervals(&mut ivs);
+        model.intervals.insert("chr1".to_string(), ivs);
         let strands = model.find_strands("chr1", 200, 300);
         assert_eq!(strands, vec![b'+']);
     }
@@ -460,25 +492,61 @@ mod tests {
     #[test]
     fn test_find_strands_both_strands() {
         let mut model = GeneModel::default();
-        model.intervals.insert(
-            "chr1".to_string(),
-            vec![
-                TranscriptInterval {
-                    start: 100,
-                    end: 500,
-                    strand: b'+',
-                },
-                TranscriptInterval {
-                    start: 200,
-                    end: 600,
-                    strand: b'-',
-                },
-            ],
-        );
+        let mut ivs = vec![
+            TranscriptInterval::new(100, 500, b'+'),
+            TranscriptInterval::new(200, 600, b'-'),
+        ];
+        index_intervals(&mut ivs);
+        model.intervals.insert("chr1".to_string(), ivs);
         let strands = model.find_strands("chr1", 250, 350);
         assert_eq!(strands.len(), 2);
         assert!(strands.contains(&b'+'));
         assert!(strands.contains(&b'-'));
+    }
+
+    /// The early-stopping scan must give the same strands, in the same order,
+    /// as checking every interval that starts before the query end.
+    #[test]
+    fn test_find_strands_matches_full_scan() {
+        // Small LCG so the test is deterministic without a dev-dependency.
+        let mut seed: u64 = 0x2545_f491_4f6c_dd1d;
+        let mut next = |n: u64| {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) % n
+        };
+        let mut ivs = Vec::new();
+        for _ in 0..2000 {
+            let start = next(1_000_000);
+            // Mostly short transcripts, some very long ones spanning many others.
+            let len = if next(50) == 0 {
+                50_000 + next(300_000)
+            } else {
+                1 + next(5_000)
+            };
+            let strand = if next(2) == 0 { b'+' } else { b'-' };
+            ivs.push(TranscriptInterval::new(start, start + len, strand));
+        }
+        index_intervals(&mut ivs);
+        let mut model = GeneModel::default();
+        model.intervals.insert("chr1".to_string(), ivs.clone());
+
+        for _ in 0..20_000 {
+            let qstart = next(1_400_000);
+            let qend = qstart + 1 + next(300);
+            let mut expected = Vec::new();
+            for iv in ivs.iter().take_while(|iv| iv.start < qend) {
+                if iv.end > qstart && !expected.contains(&iv.strand) {
+                    expected.push(iv.strand);
+                }
+            }
+            assert_eq!(
+                model.find_strands("chr1", qstart, qend),
+                expected,
+                "query {qstart}-{qend}"
+            );
+        }
     }
 
     // === Strandedness inference tests ===

@@ -10,6 +10,7 @@
 
 use crate::rna::dupradar::dupmatrix::{format_float, DupMatrix};
 use crate::rna::dupradar::fitting::FitResult;
+use crate::rna::fonts::TextBackend;
 use anyhow::Result;
 use plotters::prelude::*;
 use plotters_svg::SVGBackend;
@@ -264,7 +265,7 @@ fn quantile(sorted: &[f64], p: f64) -> f64 {
 ///
 /// # Returns
 /// A `Vec<f64>` of breakpoints (length = number of bins + 1).
-fn r_pretty_breaks(lo: f64, hi: f64, n: usize) -> Vec<f64> {
+pub(crate) fn r_pretty_breaks(lo: f64, hi: f64, n: usize) -> Vec<f64> {
     let dx = hi - lo;
     if dx == 0.0 {
         // Edge case: all values equal — mimic R's behaviour of creating
@@ -667,9 +668,12 @@ where
     }
 
     // ── legend ─────────────────────────────────────────────────────────
+    // The boxes are drawn on `plot_area`, which starts below the title, so
+    // take the chart's plotting area position relative to it.
     let pa = chart.plotting_area();
     let pa_dim = pa.dim_in_pixel();
-    let pa_pos = pa.get_base_pixel();
+    let (pa_abs, origin) = (pa.get_base_pixel(), plot_area.get_base_pixel());
+    let pa_pos = (pa_abs.0 - origin.0, pa_abs.1 - origin.1);
     let pa_x = (pa_pos.0, pa_pos.0 + pa_dim.0 as i32);
     let pa_y = (pa_pos.1, pa_pos.1 + pa_dim.1 as i32);
 
@@ -724,7 +728,7 @@ where
         let lw = (pxs * 110.0) as i32;
         let lh = (pxs * (8.0 + n_rows as f64 * 14.0 + 4.0)) as i32;
         let lx = pa_x.1 - lw - (pxs * 8.0) as i32;
-        let ly = pa_y.1 - lh - (pxs * 30.0) as i32;
+        let ly = pa_y.1 - lh - (pxs * 8.0) as i32;
 
         // Background fill
         plot_area.draw(&Rectangle::new(
@@ -819,7 +823,8 @@ pub fn density_scatter_plot(
 
     // PNG (high-res)
     let png_path = output_path.with_extension("png");
-    let root = BitMapBackend::new(&png_path, (s(480), s(480))).into_drawing_area();
+    let root =
+        TextBackend::new(BitMapBackend::new(&png_path, (s(480), s(480)))).into_drawing_area();
     render_density_scatter(
         root,
         dm,
@@ -1096,7 +1101,8 @@ pub fn duprate_boxplot(
     let title = "Percent Duplication by Expression";
 
     // PNG
-    let root = BitMapBackend::new(output_path, (s(480), s(480))).into_drawing_area();
+    let root =
+        TextBackend::new(BitMapBackend::new(output_path, (s(480), s(480)))).into_drawing_area();
     render_boxplot(root, dm, title, sample_name, SCALE as f64)?;
     // SVG
     let svg = output_path.with_extension("svg");
@@ -1270,7 +1276,8 @@ pub fn expression_histogram(
     let title = "Distribution of RPK values per gene";
 
     // PNG
-    let root = BitMapBackend::new(output_path, (s(480), s(480))).into_drawing_area();
+    let root =
+        TextBackend::new(BitMapBackend::new(output_path, (s(480), s(480)))).into_drawing_area();
     render_histogram(root, dm, title, sample_name, SCALE as f64)?;
     // SVG
     let svg = output_path.with_extension("svg");
