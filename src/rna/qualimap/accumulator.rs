@@ -11,7 +11,7 @@
 //!   is one fragment (numReads=2), other groups are skipped
 //! - Junction motif extraction from read sequence at N-operation boundaries
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use crate::rna::bam;
 use crate::rna::bam::record::Cigar;
@@ -82,8 +82,8 @@ struct JunctionMotif {
 struct MateData {
     /// M-only aligned blocks (0-based half-open).
     m_blocks: Vec<(i32, i32)>,
-    /// Genes whose exons enclose ALL M-blocks of this mate.
-    enclosing_genes: HashSet<u32>,
+    /// Genes whose exons enclose ALL M-blocks of this mate, each listed once.
+    enclosing_genes: Vec<u32>,
     /// Cached per-block tree query results for this mate.
     cached_hits: Vec<CachedBlockHits>,
     /// Whether this mate is on the reverse strand (flag 0x10).
@@ -463,15 +463,17 @@ impl QualimapAccum {
 
         // A record without M-blocks adds no interval, so it does not
         // constrain the genes of the fragment.
-        let assigned_genes: HashSet<u32> = match (r1.m_blocks.is_empty(), r2.m_blocks.is_empty()) {
+        // Only "none", "one" or "more than one" matters, so count at most two.
+        let assigned_genes = match (r1.m_blocks.is_empty(), r2.m_blocks.is_empty()) {
             (false, false) => r1
                 .enclosing_genes
-                .intersection(&r2.enclosing_genes)
-                .copied()
-                .collect(),
-            (false, true) => r1.enclosing_genes.clone(),
-            (true, false) => r2.enclosing_genes.clone(),
-            (true, true) => HashSet::new(),
+                .iter()
+                .filter(|g| r2.enclosing_genes.contains(g))
+                .take(2)
+                .count(),
+            (false, true) => r1.enclosing_genes.len(),
+            (true, false) => r2.enclosing_genes.len(),
+            (true, true) => 0,
         };
 
         // --- Coverage: per-block, strand-independent (Qualimap model) ---
@@ -487,7 +489,7 @@ impl QualimapAccum {
             self.counters.overlapping_exon += 1;
         }
 
-        match assigned_genes.len() {
+        match assigned_genes {
             0 => {
                 // No gene encloses all blocks — classify as intronic or intergenic
                 let intronic = self.overlaps_intron(r1, index) || self.overlaps_intron(r2, index);
@@ -666,7 +668,8 @@ impl QualimapAccum {
     ///
     /// This should be called after all reads have been processed and
     /// `flush_unpaired()` has been called.
-    pub fn into_result(self) -> super::QualimapResult {
+    pub fn into_result(mut self) -> super::QualimapResult {
+        self.coverage.finalize();
         // Convert junction motif byte arrays to readable strings
         let mut junction_motifs_str = HashMap::new();
         for ((donor, acceptor), count) in &self.junction_motifs.counts {
@@ -920,9 +923,9 @@ fn find_enclosing_genes_cached(
     stranded: Strandedness,
     is_reverse: bool,
     is_first_of_pair: bool,
-) -> HashSet<u32> {
+) -> Vec<u32> {
     if cached_hits.is_empty() {
-        return HashSet::new();
+        return Vec::new();
     }
 
     // Compute the effective strand of this read after protocol correction.
@@ -950,7 +953,8 @@ fn find_enclosing_genes_cached(
     };
 
     // First M-block: seed candidates from strand-compatible enclosing genes
-    let mut candidate_genes: HashSet<u32> = cached_hits[0]
+    // `cache_block_hits` lists each gene once per block, so these are unique.
+    let mut candidate_genes: Vec<u32> = cached_hits[0]
         .enclosing_genes
         .iter()
         .filter(|(_, strand)| strand_ok(*strand))
@@ -988,7 +992,7 @@ fn find_enclosing_genes(
     stranded: Strandedness,
     is_reverse: bool,
     is_first_of_pair: bool,
-) -> HashSet<u32> {
+) -> Vec<u32> {
     let cached_hits = cache_block_hits(m_blocks, chrom, index);
     find_enclosing_genes_cached(&cached_hits, stranded, is_reverse, is_first_of_pair)
 }

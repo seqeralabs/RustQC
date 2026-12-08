@@ -19,11 +19,19 @@ use super::index::{MergedGeneModel, TranscriptInfo};
 /// Coverage is added for ALL transcripts of a gene when a read is assigned.
 /// The depth array uses `i32` to allow efficient increment without overflow
 /// concerns for typical RNA-Seq depths.
+///
+/// While reads are added, each covered range is recorded as a +1/-1 pair in
+/// a difference array, so a read costs two writes per block and transcript
+/// instead of one per base. [`finalize`](Self::finalize) turns the
+/// difference arrays into depths; the getters only see finalized depths.
 #[derive(Debug, Clone, Default)]
 pub struct TranscriptCoverage {
+    /// Difference arrays of the coverage added since the last `finalize`,
+    /// keyed like `coverage`, of length `exonic_length + 1`.
+    deltas: HashMap<u32, Vec<i32>>,
     /// Per-base coverage arrays, keyed by flat transcript index in `QualimapIndex.transcripts`.
     /// Only transcripts that have been touched (at least one read assigned to their gene)
-    /// get an entry here. The `Vec<i32>` has length = `transcript.length`.
+    /// get an entry here. The `Vec<i32>` has length = `transcript.exonic_length`.
     coverage: HashMap<u32, Vec<i32>>,
 }
 
@@ -57,13 +65,13 @@ impl TranscriptCoverage {
                 continue;
             }
 
-            // Get or create the depth array for this transcript.
-            // Length = exonic_length (sum of exon lengths), matching Picard's
+            // Get or create the difference array for this transcript.
+            // Length = exonic_length (sum of exon lengths) + 1, matching Picard's
             // Gene.Transcript which stores coverage in exonic coordinates.
-            let depth = self
-                .coverage
+            let delta = self
+                .deltas
                 .entry(flat_idx)
-                .or_insert_with(|| vec![0i32; tx_len]);
+                .or_insert_with(|| vec![0i32; tx_len + 1]);
 
             // Map each M-block to exonic coordinates.
             // For each genomic position in an M-block that falls within an exon,
@@ -76,6 +84,7 @@ impl TranscriptCoverage {
             // of each alignment block. We replicate this by using `block_end - 1`
             // as the effective end (converting from 0-based half-open to exclusive
             // of the last base).
+            let ascending = tx_info.strand != '-';
             for &(block_start, block_end) in m_blocks {
                 // Replicate Picard off-by-one: skip last base of each M-block.
                 // In 0-based half-open, block_end is already exclusive, so
@@ -85,6 +94,12 @@ impl TranscriptCoverage {
                 // exonic_offset tracks cumulative exonic bases from prior exons.
                 let mut exonic_offset = 0usize;
                 for &(exon_start, exon_end) in &tx_info.exons {
+                    // Exons are sorted by ascending start except on the minus
+                    // strand (descending, as Qualimap orders them), so past
+                    // the block no later exon can overlap it either.
+                    if ascending && exon_start >= effective_end {
+                        break;
+                    }
                     let exon_len = (exon_end - exon_start) as usize;
 
                     // Compute overlap between M-block [block_start, effective_end)
@@ -100,9 +115,8 @@ impl TranscriptCoverage {
                         let rel_end =
                             (exonic_offset + (overlap_end - exon_start) as usize).min(tx_len);
                         if rel_start < tx_len && rel_start < rel_end {
-                            for d in &mut depth[rel_start..rel_end] {
-                                *d += 1;
-                            }
+                            delta[rel_start] += 1;
+                            delta[rel_end] -= 1;
                         }
                     }
 
@@ -117,22 +131,30 @@ impl TranscriptCoverage {
     /// For transcripts present in both, adds depth arrays element-wise.
     /// For transcripts only in `other`, moves them into `self`.
     pub fn merge(&mut self, other: TranscriptCoverage) {
-        for (tx_idx, other_depth) in other.coverage {
-            let entry = self.coverage.entry(tx_idx);
-            match entry {
-                std::collections::hash_map::Entry::Occupied(mut e) => {
-                    let self_depth = e.get_mut();
-                    for (i, &val) in other_depth.iter().enumerate() {
-                        if i < self_depth.len() {
-                            self_depth[i] += val;
-                        }
-                    }
+        add_arrays(&mut self.deltas, other.deltas);
+        add_arrays(&mut self.coverage, other.coverage);
+    }
+
+    /// Fold the coverage added so far into the per-base depth arrays.
+    ///
+    /// Call once all reads have been added (and accumulators merged), before
+    /// reading depths with [`get`](Self::get) or
+    /// [`mean_coverage`](Self::mean_coverage).
+    pub fn finalize(&mut self) {
+        let depths: HashMap<u32, Vec<i32>> = self
+            .deltas
+            .drain()
+            .map(|(tx_idx, mut delta)| {
+                delta.pop();
+                let mut depth = 0i32;
+                for d in &mut delta {
+                    depth += *d;
+                    *d = depth;
                 }
-                std::collections::hash_map::Entry::Vacant(e) => {
-                    e.insert(other_depth);
-                }
-            }
-        }
+                (tx_idx, delta)
+            })
+            .collect();
+        add_arrays(&mut self.coverage, depths);
     }
 
     /// Get the depth array for a transcript (by flat index).
@@ -156,6 +178,23 @@ impl TranscriptCoverage {
                 sum as f64 / depth.len() as f64
             }
             _ => 0.0,
+        }
+    }
+}
+
+/// Add each array of `other` element-wise into the array of the same key in
+/// `into`, or move it there if `into` has none.
+fn add_arrays(into: &mut HashMap<u32, Vec<i32>>, other: HashMap<u32, Vec<i32>>) {
+    for (key, other_arr) in other {
+        match into.entry(key) {
+            std::collections::hash_map::Entry::Occupied(mut e) => {
+                for (a, b) in e.get_mut().iter_mut().zip(other_arr) {
+                    *a += b;
+                }
+            }
+            std::collections::hash_map::Entry::Vacant(e) => {
+                e.insert(other_arr);
+            }
         }
     }
 }
@@ -318,6 +357,7 @@ mod tests {
         // M-block: 120..150 (0-based half-open)
         // Picard off-by-one: effective_end = 149, so coverage at 120..149
         cov.add_coverage(&[(120, 150)], &[tx], 0);
+        cov.finalize();
 
         let depth = cov.get(0).unwrap();
         assert_eq!(depth.len(), 100);
@@ -334,12 +374,36 @@ mod tests {
         let tx = make_tx_info(100, 200);
         // M-block extends beyond transcript: 180..220
         cov.add_coverage(&[(180, 220)], &[tx], 0);
+        cov.finalize();
 
         let depth = cov.get(0).unwrap();
         // Only 80..100 (relative) should be covered
         assert_eq!(depth[79], 0);
         assert_eq!(depth[80], 1);
         assert_eq!(depth[99], 1);
+    }
+
+    #[test]
+    fn test_add_coverage_minus_strand_exon_order() {
+        // Minus-strand exons are stored in descending order, so exonic
+        // position 0 is the rightmost exon's first base.
+        let mut tx = make_tx_info(100, 400);
+        tx.strand = '-';
+        tx.exons = vec![(300, 400), (100, 200)];
+        tx.exonic_length = 200;
+        let mut cov = TranscriptCoverage::new();
+        cov.add_coverage(&[(150, 160), (350, 360)], &[tx], 0);
+        cov.finalize();
+        let depth = cov.get(0).unwrap();
+        // Block 350..359 (off-by-one) → offsets 50..59; 150..159 → 150..159.
+        assert_eq!(depth[49], 0);
+        assert_eq!(depth[50], 1);
+        assert_eq!(depth[58], 1);
+        assert_eq!(depth[59], 0);
+        assert_eq!(depth[150], 1);
+        assert_eq!(depth[158], 1);
+        assert_eq!(depth[159], 0);
+        assert_eq!(depth.iter().sum::<i32>(), 18);
     }
 
     #[test]
@@ -352,6 +416,7 @@ mod tests {
         cov2.add_coverage(&[(130, 160)], &[tx], 0);
 
         cov1.merge(cov2);
+        cov1.finalize();
         let depth = cov1.get(0).unwrap();
         // 120..130 relative 20..30: depth 1
         assert_eq!(depth[25], 1);
@@ -367,6 +432,7 @@ mod tests {
         let tx = make_tx_info(0, 10);
         // Cover all 10 bases with depth 1 (Picard off-by-one: only 9 bases)
         cov.add_coverage(&[(0, 10)], &[tx], 0);
+        cov.finalize();
         let mean = cov.mean_coverage(0);
         // 9 bases out of 10 covered → mean = 0.9
         assert!((mean - 0.9).abs() < 1e-10);
