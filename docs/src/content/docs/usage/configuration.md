@@ -199,7 +199,7 @@ rna:
 
   # Output settings
   sample_name: "MySample" # Override BAM-derived sample name for output filenames
-  flat_output: false # Set to true to skip subdirectories
+  flat_output: false # Set to true to skip subdirectories (Qualimap still uses <sample>.qualimap/ with several inputs)
 
   # dupRadar output toggles
   dupradar:

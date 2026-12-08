@@ -706,6 +706,111 @@ fn test_multiple_bam_files() {
     let _ = fs::remove_dir_all(outdir);
 }
 
+#[test]
+fn test_multi_input_qualimap_keeps_both_reports() {
+    let root = unique_test_dir("multi-input-qualimap");
+    let gtf = root.join("genes.gtf");
+    write_test_gtf(&gtf, &["chrQ"]);
+    let alpha = root.join("alpha.bam");
+    let beta = root.join("beta.bam");
+    let first = "first\t0\tchrQ\t1\t60\t4M\t*\t0\t0\tACGT\tIIII";
+    let second = "second\t0\tchrQ\t10\t60\t4M\t*\t0\t0\tACGT\tIIII";
+    write_bam_fixture(&alpha, &[("chrQ", 1000)], &[first]);
+    write_bam_fixture(&beta, &[("chrQ", 1000)], &[first, second]);
+
+    for (label, flat, threads, inputs) in [
+        ("nested", false, "1", [&alpha, &beta]),
+        ("nested-reversed", false, "4", [&beta, &alpha]),
+        ("flat", true, "1", [&alpha, &beta]),
+        ("flat-reversed", true, "4", [&beta, &alpha]),
+    ] {
+        let outdir = root.join(label);
+        let mut command = Command::new(rustqc_binary());
+        command
+            .args(["rna", "--tools", "qualimap", "--threads", threads])
+            .args(["--gtf"])
+            .arg(&gtf)
+            .args(["--outdir"])
+            .arg(&outdir)
+            .args(inputs);
+        if flat {
+            command.arg("--flat-output");
+        }
+        let output = command.output().expect("Failed to execute rustqc");
+        assert!(
+            output.status.success(),
+            "Qualimap failed for {label}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let qualimap_root = if flat {
+            outdir
+        } else {
+            outdir.join("qualimap")
+        };
+        for (sample, aligned) in [("alpha", 1), ("beta", 2)] {
+            let report_dir = qualimap_root.join(format!("{sample}.qualimap"));
+            let report = fs::read_to_string(report_dir.join("rnaseq_qc_results.txt"))
+                .unwrap_or_else(|error| {
+                    panic!("Missing Qualimap report for {label}/{sample}: {error}");
+                });
+            assert!(report.contains(&format!("    reads aligned  = {aligned}\n")));
+            assert!(report_dir.join("qualimapReport.html").is_file());
+        }
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// With a single BAM, the Qualimap report must stay directly under `qualimap/`
+/// (or the output directory in flat mode). nf-core/rnaseq depends on this.
+#[test]
+fn test_single_input_qualimap_keeps_flat_layout() {
+    let root = unique_test_dir("single-input-qualimap");
+    let gtf = root.join("genes.gtf");
+    write_test_gtf(&gtf, &["chrQ"]);
+    let alpha = root.join("alpha.bam");
+    let read = "first\t0\tchrQ\t1\t60\t4M\t*\t0\t0\tACGT\tIIII";
+    write_bam_fixture(&alpha, &[("chrQ", 1000)], &[read]);
+
+    for (label, flat) in [("nested", false), ("flat", true)] {
+        let outdir = root.join(label);
+        let mut command = Command::new(rustqc_binary());
+        command
+            .args(["rna", "--tools", "qualimap", "--gtf"])
+            .arg(&gtf)
+            .args(["--outdir"])
+            .arg(&outdir)
+            .arg(&alpha);
+        if flat {
+            command.arg("--flat-output");
+        }
+        let output = command.output().expect("Failed to execute rustqc");
+        assert!(
+            output.status.success(),
+            "Qualimap failed for {label}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let qualimap_root = if flat {
+            outdir.clone()
+        } else {
+            outdir.join("qualimap")
+        };
+        assert!(
+            qualimap_root.join("rnaseq_qc_results.txt").is_file(),
+            "Missing Qualimap report for {label}"
+        );
+        for dir in [&outdir, &qualimap_root] {
+            for entry in fs::read_dir(dir).unwrap() {
+                let name = entry.unwrap().file_name().to_string_lossy().into_owned();
+                assert!(
+                    !name.ends_with(".qualimap"),
+                    "Unexpected {name} directory for {label}"
+                );
+            }
+        }
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
 /// Passing the same BAM file twice should fail with a duplicate-stem error.
 #[test]
 fn test_duplicate_bam_stems_rejected() {
