@@ -613,7 +613,8 @@ RustQC reproduces what that pileup counts at each sampled position:
 
 - Reads flagged unmapped, secondary, QC-fail or duplicate are not counted, and
   neither are orphans (paired reads without the proper-pair flag).
-- Bases with a base quality below 13 are not counted.
+- Bases with a base quality below 13 are not counted. Reads stored without
+  base qualities (`*`) are counted, as htslib reads their qualities as 255.
 - Overlapping mates are counted once. RustQC replays htslib's overlap quality
   adjustment (`tweak_overlap_quality`, htslib 1.24 as bundled with pysam 0.24),
   including its quirks after deletions and reference skips.
@@ -621,8 +622,10 @@ RustQC reproduces what that pileup counts at each sampled position:
   minimum read check but has no counted base gets `100 / l` when some read spans
   a sampled position, and `0` otherwise, as in `tin.py`.
 
-The one pileup setting not reproduced is the `max_depth` cap of 8,000 reads per
-position, which only matters for extremely deep transcripts.
+- Where more than 8,000 reads start at one position (pysam's `max_depth`), the
+  reads beyond the cap are dropped, as htslib does.
+
+geneBody_coverage counts coverage with the same code.
 
 <details>
 <summary>Small dataset - Identical</summary>
@@ -774,8 +777,14 @@ Each transcript's exonic bases are reduced to 100 percentile positions using
 the same interpolation as RSeQC's `mystat.percentile_list`, coverage is counted
 at those positions, and reverse-strand transcripts are flipped so bin 1 is
 always the 5' end. Transcripts shorter than 100 bp are skipped, matching
-RSeQC's `--minimum_length` default. Reads are filtered on unmapped, QC-fail,
-secondary and duplicate flags.
+RSeQC's `--minimum_length` default.
+
+`geneBody_coverage.py` counts coverage with pysam's `pileup()`, like `tin.py`,
+and RustQC applies the same pileup rules as for [TIN](#compatibility): reads
+flagged unmapped, secondary, QC-fail or duplicate and orphans are not counted,
+bases below base quality 13 are not counted, overlapping mates are counted
+once, and the depth is capped at 8,000 reads. Each transcript's pileup runs
+from its first to its last percentile position, as in `geneBody_coverage.py`.
 
 <Aside type="note" title="Reference transcripts">
 RSeQC profiles every entry of a BED12 reference — usually a housekeeping-gene
