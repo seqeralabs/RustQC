@@ -103,6 +103,7 @@ src/
       inner_distance.rs     — inner_distance.py reimplementation
       junction_annotation.rs — junction_annotation.py reimplementation
       junction_saturation.rs — junction_saturation.py reimplementation
+      pileup.rs             — pysam pileup() coverage rules shared by TIN and geneBody_coverage
       plots.rs              — RSeQC plot generation (duplication, junctions, etc.)
       read_distribution.rs  — read_distribution.py reimplementation
       gene_body_coverage.rs — geneBody_coverage.py reimplementation (5'->3' profile)

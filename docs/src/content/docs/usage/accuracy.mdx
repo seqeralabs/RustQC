@@ -92,11 +92,7 @@ last digit of about one TIN in a thousand for `tin.py` itself.
 RSeQC profiles every transcript in a BED file, usually a housekeeping-gene set.
 RustQC takes one transcript per gene from the GTF, the one with the most exonic
 bases, as its TIN analysis does. For the same set of transcripts the 100 bins
-match RSeQC exactly on the test data. On the large GM12878 BAM, RustQC's counts
-are 1.3-2.3% higher in every bin, with the same curve shape: RSeQC counts through
-pysam's pileup, which drops bases below base quality 13, counts overlapping mates
-once and caps depth at 8,000, and RustQC's geneBody_coverage does not apply those
-rules yet.
+match RSeQC exactly, on the test data and on the large GM12878 BAM.
 
 ### read_GC
 
