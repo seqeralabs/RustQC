@@ -687,6 +687,7 @@ fn run_rna(args: cli::RnaArgs, ui: &Ui) -> Result<()> {
         chrom_prefix: chrom_prefix.as_deref(),
         outdir,
         flat_output,
+        multiple_inputs: n_bams > 1,
         reference: args.reference.as_deref(),
         skip_dup_check: args.skip_dup_check,
         config: &config,
@@ -913,8 +914,10 @@ struct SharedParams<'a> {
     chrom_prefix: Option<&'a str>,
     /// Output directory for results.
     outdir: &'a Path,
-    /// When true, write all files directly to outdir (no subdirectories).
+    /// When true, skip tool subdirectories under outdir.
     flat_output: bool,
+    /// Whether this invocation processes more than one input.
+    multiple_inputs: bool,
     /// Optional override for the sample name used in output filenames.
     sample_name_override: Option<&'a str>,
     /// Optional reference FASTA for CRAM files.
@@ -1627,6 +1630,12 @@ fn process_single_bam(
             outdir.to_path_buf()
         } else {
             outdir.join("qualimap")
+        };
+        // Qualimap uses fixed filenames within the report directory.
+        let qm_dir = if params.multiple_inputs {
+            qm_dir.join(format!("{sample_name}.qualimap"))
+        } else {
+            qm_dir
         };
 
         rna::qualimap::output::write_qualimap_results(

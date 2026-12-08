@@ -199,7 +199,7 @@ rna:
 
   # Output settings
   sample_name: "MySample" # Override BAM-derived sample name for output filenames
-  flat_output: false # Set to true to skip subdirectories
+  flat_output: false # Set to true to skip subdirectories (Qualimap still uses <sample>.qualimap/ with several inputs)
 
   # dupRadar output toggles
   dupradar:
@@ -226,7 +226,7 @@ rna:
     enabled: true
   infer_experiment:
     enabled: true
-    sample_size: 200000
+    # sample_size: 200000 # unset: all reads
   read_duplication:
     enabled: true
   read_distribution:
@@ -514,7 +514,7 @@ No additional parameters. This tool does not require annotation.
 rna:
   infer_experiment:
     enabled: true
-    sample_size: 200000 # Number of reads to sample (default: 200000)
+    sample_size: 200000 # Number of reads to sample (default: unset, all reads)
 ```
 
 Requires annotation (`--gtf`). The `sample_size` can also be set via

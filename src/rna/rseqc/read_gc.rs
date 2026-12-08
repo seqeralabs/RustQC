@@ -215,7 +215,6 @@ pub fn write_gc_r_script(
             .join(","),
     )?;
     writeln!(out, "hist(gc,probability=T,breaks=100,xlab=\"GC content (%)\",ylab=\"Density of Reads\",border=\"blue\",main=\"\")")?;
-    writeln!(out, "lines(density(gc),col='red')")?;
     writeln!(out, "dev.off()")?;
 
     debug!("Wrote read GC R script to {}", output_path.display());
