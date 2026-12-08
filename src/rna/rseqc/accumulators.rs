@@ -287,23 +287,21 @@ pub struct BamStatAccum {
     pub gcf: [u64; 200],
     /// GC content step-function for last fragments, 200 bins.
     pub gcl: [u64; 200],
-    /// Per-cycle base composition for first fragments (primary, mapped, !qcfail, !dup).
-    /// [A, C, G, T, N, Other] per cycle.
-    pub fbc: Vec<[u64; 6]>,
-    /// Per-cycle base composition for last fragments.
-    pub lbc: Vec<[u64; 6]>,
-    /// Per-cycle base composition (read-oriented) for first fragments.
-    /// Reverse strand reads contribute in reversed cycle order.
-    pub fbc_ro: Vec<[u64; 6]>,
-    /// Per-cycle base composition (read-oriented) for last fragments.
-    pub lbc_ro: Vec<[u64; 6]>,
-    /// Per-cycle base composition (reverse-complemented for reverse-strand reads,
-    /// combined first+last fragments). Used for GCT output. [A, C, G, T] only.
-    pub gcc_rc: Vec<[u64; 4]>,
-    /// Total base counters for first fragments: [A, C, G, T, N].
-    pub ftc: [u64; 5],
-    /// Total base counters for last fragments: [A, C, G, T, N].
-    pub ltc: [u64; 5],
+    /// Per-cycle base composition (read-oriented) of forward-strand first
+    /// fragments: [A, C, G, T, N, Other] per cycle.
+    ///
+    /// The four `*bc_*` arrays are split by strand so that the samtools
+    /// FBC/LBC, GCT and FTC/LTC sections can all be derived from them in
+    /// `into_result`, at one count per base.
+    pub fbc_fwd: Vec<[u64; 6]>,
+    /// Per-cycle base composition of reverse-strand first fragments, in
+    /// reversed (read-oriented) cycle order.
+    pub fbc_rev: Vec<[u64; 6]>,
+    /// Per-cycle base composition (read-oriented) of forward-strand last fragments.
+    pub lbc_fwd: Vec<[u64; 6]>,
+    /// Per-cycle base composition of reverse-strand last fragments, in
+    /// reversed (read-oriented) cycle order.
+    pub lbc_rev: Vec<[u64; 6]>,
     /// Indel distribution by size: length → [insertions, deletions].
     pub id_hist: HashMap<u64, [u64; 2]>,
     /// Indels per cycle: cycle → [ins_fwd, ins_rev, del_fwd, del_rev].
@@ -414,13 +412,10 @@ impl Default for BamStatAccum {
             lfq: Vec::new(),
             gcf: [0u64; 200],
             gcl: [0u64; 200],
-            fbc: Vec::new(),
-            lbc: Vec::new(),
-            fbc_ro: Vec::new(),
-            lbc_ro: Vec::new(),
-            gcc_rc: Vec::new(),
-            ftc: [0u64; 5],
-            ltc: [0u64; 5],
+            fbc_fwd: Vec::new(),
+            fbc_rev: Vec::new(),
+            lbc_fwd: Vec::new(),
+            lbc_rev: Vec::new(),
             id_hist: HashMap::new(),
             ic: Vec::new(),
             chk: [0u32; 3],
@@ -824,83 +819,54 @@ impl BamStatAccum {
             let seq = record.seq();
             let quals = record.qual();
 
-            let (qual_arr, base_arr, base_ro_arr, gc_arr, tc_arr) = if order == READ_ORDER_LAST {
-                (
-                    &mut self.lfq,
-                    &mut self.lbc,
-                    &mut self.lbc_ro,
-                    &mut self.gcl,
-                    &mut self.ltc,
-                )
+            let (qual_arr, gc_arr) = if order == READ_ORDER_LAST {
+                (&mut self.lfq, &mut self.gcl)
             } else {
-                (
-                    &mut self.ffq,
-                    &mut self.fbc,
-                    &mut self.fbc_ro,
-                    &mut self.gcf,
-                    &mut self.ftc,
-                )
+                (&mut self.ffq, &mut self.gcf)
+            };
+            // Read-oriented base counts, kept apart per strand; `into_result`
+            // derives the stored-orientation-free sections (GCT, FTC/LTC) from them.
+            let base_ro_arr = match (order == READ_ORDER_LAST, is_reverse) {
+                (false, false) => &mut self.fbc_fwd,
+                (false, true) => &mut self.fbc_rev,
+                (true, false) => &mut self.lbc_fwd,
+                (true, true) => &mut self.lbc_rev,
             };
 
             if seq_len > qual_arr.len() {
                 qual_arr.resize(seq_len, [0u64; 256]);
             }
-            if seq_len > base_arr.len() {
-                base_arr.resize(seq_len, [0u64; 6]);
-            }
             if seq_len > base_ro_arr.len() {
                 base_ro_arr.resize(seq_len, [0u64; 6]);
-            }
-            if seq_len > self.gcc_rc.len() {
-                self.gcc_rc.resize(seq_len, [0u64; 4]);
             }
 
             // BAM 4-bit encoding: A=1, C=2, G=4, T=8, N=15, others=0,3,5..14
             // BASE_IDX[nibble] → 0=A, 1=C, 2=G, 3=T, 4=N, 5=Other
             const BASE_IDX: [u8; 16] = [5, 0, 1, 5, 2, 5, 5, 5, 3, 5, 5, 5, 5, 5, 5, 4];
-            // RC_IDX[base_idx] → reverse-complement base_idx (A↔T, C↔G)
-            const RC_IDX: [u8; 6] = [3, 2, 1, 0, 4, 5];
 
             let mut qual_sum: u64 = 0;
-            // Hoist the strand branch out of the inner loop.
+            // Read-oriented cycles run backwards for reverse-strand reads.
+            // Zipping the cycle rows (in that order) with the bases avoids
+            // bounds checks on the per-cycle arrays.
+            let qual_rows = qual_arr[..seq_len].iter_mut();
+            let base_rows = base_ro_arr[..seq_len].iter_mut();
+            let mut count_base = |i: usize, qual_row: &mut [u64; 256], base_row: &mut [u64; 6]| {
+                let q = quals[i];
+                qual_sum += u64::from(q);
+                qual_row[usize::from(q)] += 1;
+                let base_idx = BASE_IDX[seq.encoded_base(i) as usize] as usize;
+                base_row[base_idx] += 1;
+                if base_idx == 1 || base_idx == 2 {
+                    gc_count += 1;
+                }
+            };
             if !is_reverse {
-                for i in 0..seq_len {
-                    let q = quals[i];
-                    qual_sum += u64::from(q);
-                    qual_arr[i][usize::from(q)] += 1;
-
-                    let base_idx = BASE_IDX[seq.encoded_base(i) as usize] as usize;
-                    base_arr[i][base_idx] += 1;
-                    base_ro_arr[i][base_idx] += 1;
-                    if base_idx < 4 {
-                        self.gcc_rc[i][base_idx] += 1;
-                    }
-                    if base_idx == 1 || base_idx == 2 {
-                        gc_count += 1;
-                    }
-                    if base_idx < 5 {
-                        tc_arr[base_idx] += 1;
-                    }
+                for (i, (qual_row, base_row)) in qual_rows.zip(base_rows).enumerate() {
+                    count_base(i, qual_row, base_row);
                 }
             } else {
-                for i in 0..seq_len {
-                    let ro_cycle = seq_len - 1 - i;
-                    let q = quals[i];
-                    qual_sum += u64::from(q);
-                    qual_arr[ro_cycle][usize::from(q)] += 1;
-
-                    let base_idx = BASE_IDX[seq.encoded_base(i) as usize] as usize;
-                    base_arr[i][base_idx] += 1;
-                    base_ro_arr[ro_cycle][base_idx] += 1;
-                    if base_idx < 4 {
-                        self.gcc_rc[ro_cycle][RC_IDX[base_idx] as usize] += 1;
-                    }
-                    if base_idx == 1 || base_idx == 2 {
-                        gc_count += 1;
-                    }
-                    if base_idx < 5 {
-                        tc_arr[base_idx] += 1;
-                    }
+                for (i, (qual_row, base_row)) in qual_rows.rev().zip(base_rows.rev()).enumerate() {
+                    count_base(i, qual_row, base_row);
                 }
             }
             self.quality_sum += qual_sum as f64;
@@ -1124,18 +1090,11 @@ impl BamStatAccum {
             self.gcl[i] += other.gcl[i];
         }
 
-        // Per-cycle base composition (FBC/LBC and read-oriented)
-        merge_vec_arrays(&mut self.fbc, other.fbc);
-        merge_vec_arrays(&mut self.lbc, other.lbc);
-        merge_vec_arrays(&mut self.fbc_ro, other.fbc_ro);
-        merge_vec_arrays(&mut self.lbc_ro, other.lbc_ro);
-        merge_vec_arrays(&mut self.gcc_rc, other.gcc_rc);
-
-        // Total base counters
-        for i in 0..5 {
-            self.ftc[i] += other.ftc[i];
-            self.ltc[i] += other.ltc[i];
-        }
+        // Per-cycle base composition (read-oriented, per strand)
+        merge_vec_arrays(&mut self.fbc_fwd, other.fbc_fwd);
+        merge_vec_arrays(&mut self.fbc_rev, other.fbc_rev);
+        merge_vec_arrays(&mut self.lbc_fwd, other.lbc_fwd);
+        merge_vec_arrays(&mut self.lbc_rev, other.lbc_rev);
 
         // Indel distribution
         for (len, counts) in other.id_hist {
@@ -2394,6 +2353,42 @@ impl BamStatAccum {
         self.gcd_bins.sort_by_key(|&(tid, pos, _)| (tid, pos));
         let gcd_bins = self.gcd_bins.into_iter().map(|(_, _, bin)| bin).collect();
 
+        // GCT: read-oriented base counts of first and last fragments, with the
+        // bases of reverse-strand reads complemented (A↔T, C↔G).
+        const COMPLEMENT: [usize; 4] = [3, 2, 1, 0];
+        let mut gcc_rc: Vec<[u64; 4]> = Vec::new();
+        for (arr, complement) in [
+            (&self.fbc_fwd, false),
+            (&self.fbc_rev, true),
+            (&self.lbc_fwd, false),
+            (&self.lbc_rev, true),
+        ] {
+            if arr.len() > gcc_rc.len() {
+                gcc_rc.resize(arr.len(), [0u64; 4]);
+            }
+            for (gc_row, row) in gcc_rc.iter_mut().zip(arr) {
+                for (base, count) in row[..4].iter().enumerate() {
+                    let target = if complement { COMPLEMENT[base] } else { base };
+                    gc_row[target] += count;
+                }
+            }
+        }
+        let mut fbc_ro = self.fbc_fwd;
+        merge_vec_arrays(&mut fbc_ro, self.fbc_rev);
+        let mut lbc_ro = self.lbc_fwd;
+        merge_vec_arrays(&mut lbc_ro, self.lbc_rev);
+        // FTC/LTC: totals of A, C, G, T and N over all cycles.
+        let totals = |arr: &[[u64; 6]]| {
+            let mut total = [0u64; 5];
+            for row in arr {
+                for (t, count) in total.iter_mut().zip(row) {
+                    *t += count;
+                }
+            }
+            total
+        };
+        let (ftc, ltc) = (totals(&fbc_ro), totals(&lbc_ro));
+
         BamStatResult {
             // RSeQC bam_stat fields
             total_records: self.total_records,
@@ -2459,13 +2454,11 @@ impl BamStatAccum {
             lfq: self.lfq,
             gcf: self.gcf,
             gcl: self.gcl,
-            fbc: self.fbc,
-            lbc: self.lbc,
-            fbc_ro: self.fbc_ro,
-            lbc_ro: self.lbc_ro,
-            gcc_rc: self.gcc_rc,
-            ftc: self.ftc,
-            ltc: self.ltc,
+            fbc_ro,
+            lbc_ro,
+            gcc_rc,
+            ftc,
+            ltc,
             id_hist: self.id_hist,
             ic: self.ic,
             chk: self.chk,
