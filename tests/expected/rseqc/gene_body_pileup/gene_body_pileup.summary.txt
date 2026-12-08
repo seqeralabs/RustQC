@@ -1,0 +1,2 @@
+Bam_file	TIN(mean)	TIN(median)	TIN(stdev)
+gene_body_pileup.bam	68.84485745947111	89.33113582767103	36.11608197703156
