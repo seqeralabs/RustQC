@@ -724,6 +724,22 @@ struct AlignedBlock {
     query_start: u64,
 }
 
+/// `from + slice[from..].partition_point(pred)`, found by galloping forward
+/// from `from`. The per-contig cursors move a short way per read, so this
+/// costs O(log distance) instead of a search over the rest of the contig.
+fn advance_cursor<T>(slice: &[T], from: usize, mut pred: impl FnMut(&T) -> bool) -> usize {
+    let rest = &slice[from..];
+    // Grow `hi` until `rest[hi - 1]` fails the predicate (or runs off the
+    // end); everything before `hi / 2` is then known to pass it.
+    let mut hi = 1;
+    while hi <= rest.len() && pred(&rest[hi - 1]) {
+        hi *= 2;
+    }
+    let lo = hi / 2;
+    let hi = hi.min(rest.len());
+    from + lo + rest[lo..hi].partition_point(pred)
+}
+
 /// Fill `buf` with the aligned blocks of a BAM record's CIGAR, reusing the
 /// existing Vec capacity to avoid per-read heap allocation.
 ///
@@ -900,8 +916,7 @@ impl Pileup {
         // Regions whose span contains the read start (start <= read_start <
         // end). Reads are coordinate-sorted, so spans only enter (in start
         // order) and leave.
-        let span_end = self.cursor_span
-            + chrom_spans[self.cursor_span..].partition_point(|s| s.0 <= read_start);
+        let span_end = advance_cursor(chrom_spans, self.cursor_span, |s| s.0 <= read_start);
         for &(_, end, region) in &chrom_spans[self.cursor_span..span_end] {
             self.active.push((end, region));
         }
@@ -912,8 +927,7 @@ impl Pileup {
         // Advance the position cursor to the first sampled position past the
         // read start (1-based P is in the read's span iff P > read_start).
         // Reads are coordinate-sorted, so this only moves forward.
-        let base = self.cursor_pos;
-        self.cursor_pos = base + chrom_positions[base..].partition_point(|p| p.0 <= read_start);
+        self.cursor_pos = advance_cursor(chrom_positions, self.cursor_pos, |p| p.0 <= read_start);
 
         // Reads that pysam's pileup never sees (default `stepper="all"`
         // flag filter and `ignore_orphans=True`).
@@ -1189,6 +1203,27 @@ impl Pileup {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn advance_cursor_matches_partition_point() {
+        let mut x: u64 = 0x2545_f491_4f6c_dd1d;
+        let mut next = || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x
+        };
+        for len in 0..70 {
+            let mut v: Vec<u64> = (0..len).map(|_| next() % 50).collect();
+            v.sort_unstable();
+            for from in 0..=len {
+                for key in 0..52 {
+                    let want = from + v[from..].partition_point(|&p| p <= key);
+                    assert_eq!(advance_cursor(&v, from, |&p| p <= key), want);
+                }
+            }
+        }
+    }
 
     /// Pack an ACGT string into BAM 4-bit encoding.
     fn pack_seq(seq: &str) -> Vec<u8> {
