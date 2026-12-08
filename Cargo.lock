@@ -1141,6 +1141,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
+name = "rustc-hash"
+version = "2.1.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ca420ddf5554e546a707e0ecb8bd311d505ee00b40982a7064b8bdc48aa59336"
+
+[[package]]
 name = "rustqc"
 version = "0.2.1"
 dependencies = [
@@ -1166,6 +1172,7 @@ dependencies = [
  "rand",
  "rand_chacha",
  "rayon",
+ "rustc-hash",
  "serde",
  "serde_json",
  "serde_yaml_ng",

@@ -6,6 +6,8 @@
 //! preparation or sequencing.
 
 use std::collections::{BTreeMap, HashMap};
+
+use rustc_hash::FxHashMap;
 use std::io::Write;
 use std::path::Path;
 
@@ -30,7 +32,7 @@ pub struct ReadGcAccum {
     /// Read counts keyed by `(G+C bases, sequence length)`. Binning waits for
     /// [`Self::into_result`], so the percentage is formatted once per distinct
     /// pair rather than once per read.
-    counts: HashMap<(u32, u32), u64>,
+    counts: FxHashMap<(u32, u32), u64>,
     /// MAPQ cutoff below which reads are ignored.
     mapq_cut: u8,
     /// Reads skipped because they carried no query sequence.
@@ -41,7 +43,7 @@ impl ReadGcAccum {
     /// Create an accumulator with the given MAPQ cutoff.
     pub fn new(mapq_cut: u8) -> Self {
         Self {
-            counts: HashMap::new(),
+            counts: FxHashMap::default(),
             mapq_cut,
             missing_sequence: 0,
         }

@@ -13,7 +13,9 @@
 //! the gap has an aligned block ending exactly one buffer size (1500 * 2^k
 //! bases) after its start, so output differs only in that case.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
+
+use rustc_hash::FxHashMap;
 
 /// Per-position depth of the contig being read.
 #[derive(Debug)]
@@ -38,7 +40,7 @@ impl ContigCoverage {
     }
 
     /// Count every position before `pos` (reads arrive in coordinate order).
-    pub(crate) fn flush(&mut self, pos: i64, hist: &mut HashMap<u32, u64>) {
+    pub(crate) fn flush(&mut self, pos: i64, hist: &mut FxHashMap<u32, u64>) {
         while self.base < pos {
             let Some(d) = self.depth.pop_front() else {
                 self.base = pos;
@@ -65,7 +67,7 @@ impl ContigCoverage {
     }
 
     /// Count the rest of the contig.
-    pub(crate) fn finish(mut self, hist: &mut HashMap<u32, u64>) {
+    pub(crate) fn finish(mut self, hist: &mut FxHashMap<u32, u64>) {
         self.flush(i64::MAX, hist);
     }
 }
@@ -73,6 +75,7 @@ impl ContigCoverage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashMap;
 
     /// Straight port of the samtools 1.25 round buffer over a whole BAM (one
     /// global buffer that grows by doubling, contig changes flush with -1).
@@ -147,7 +150,7 @@ mod tests {
     }
 
     fn rustqc_hist(reads: &[(i32, Vec<(i64, i64)>)]) -> HashMap<u32, u64> {
-        let mut hist = HashMap::new();
+        let mut hist = FxHashMap::default();
         let mut cur: Option<ContigCoverage> = None;
         for (t, blocks) in reads {
             if cur.as_ref().is_some_and(|c| c.tid() != *t) {
@@ -162,7 +165,7 @@ mod tests {
         if let Some(c) = cur {
             c.finish(&mut hist);
         }
-        hist
+        hist.into_iter().collect()
     }
 
     #[test]
