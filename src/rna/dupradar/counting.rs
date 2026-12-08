@@ -1086,6 +1086,7 @@ fn process_chromosome_batch(
     num_biotypes: usize,
     fc_options: FeatureCountsOptions,
     progress: Option<&ProgressBar>,
+    sweep_unmapped: bool,
 ) -> Result<(ChromResult, Option<RseqcAccumulators>)> {
     let mut result = ChromResult::new(num_genes, num_biotypes);
     if qualimap_index.is_some() {
@@ -1205,11 +1206,92 @@ fn process_chromosome_batch(
         }
     }
 
+    if sweep_unmapped {
+        bam.fetch(FetchDefinition::Unmapped)
+            .context("Failed to seek to unmapped segment")?;
+        let unmapped_count = sweep_unmapped_reads(
+            &mut bam,
+            &mut result,
+            &mut rseqc_accums,
+            rseqc_annotations,
+            rseqc_config,
+            qualimap_index,
+            &tid_to_gtf_chrom,
+            paired,
+        )?;
+        if unmapped_count > 0 {
+            debug!(
+                "Parallel unmapped sweep: processed {} unmapped reads",
+                unmapped_count
+            );
+        }
+    }
+
     if let Some(ref mut gc) = result.genomecov {
         gc.finish();
     }
 
     Ok((result, rseqc_accums))
+}
+
+/// Read the unmapped segment at the end of an indexed file (records with no
+/// reference, which `fetch(tid)` never visits), so bam_stat totals,
+/// fc_unmapped and the RSeQC and Qualimap accumulators see every record.
+/// Returns the number of records read.
+#[allow(clippy::too_many_arguments)]
+fn sweep_unmapped_reads(
+    bam: &mut bam::IndexedReader,
+    result: &mut ChromResult,
+    rseqc_accums: &mut Option<RseqcAccumulators>,
+    rseqc_annotations: Option<&RseqcAnnotations>,
+    rseqc_config: Option<&RseqcConfig>,
+    qualimap_index: Option<&crate::rna::qualimap::QualimapIndex>,
+    gtf_chroms: &[String],
+    paired: bool,
+) -> Result<u64> {
+    let mut record = bam::Record::new();
+    let mut unmapped_count: u64 = 0;
+
+    while let Some(read_result) = bam.read(&mut record) {
+        read_result.context("Error reading unmapped record")?;
+        unmapped_count += 1;
+        result.total_reads += 1;
+
+        // RSeQC dispatch — empty chromosome strings for unplaced reads
+        if let (Some(ref mut accums), Some(annots), Some(cfg)) =
+            (&mut *rseqc_accums, rseqc_annotations, rseqc_config)
+        {
+            accums.process_read(&record, "", "", annots, cfg);
+        }
+
+        // Qualimap dispatch — count unmapped reads for not_aligned
+        if let Some(ref mut qm) = result.qualimap {
+            let tid = record.tid();
+            if tid >= 0 {
+                // Mapped read in the unmapped segment (placed at mate's position).
+                // Pass to process_read() for full Qualimap processing.
+                if let Some(qm_index) = qualimap_index {
+                    if (tid as usize) < gtf_chroms.len() {
+                        qm.process_read(&record, &gtf_chroms[tid as usize], qm_index);
+                    }
+                }
+            } else if record.flags() & BAM_FUNMAP != 0 {
+                // Truly unmapped read (tid=-1): no chromosome to resolve,
+                // but we must count it as not_aligned. This is all that
+                // process_read() does for unmapped reads (see accumulator.rs).
+                qm.counters.not_aligned += 1;
+            }
+        }
+
+        let flags = record.flags();
+        if flags & BAM_FUNMAP != 0 {
+            result.fc_unmapped += 1;
+            if paired && flags & BAM_FMUNMAP == 0 {
+                result.singleton_unmapped_mates += 1;
+            }
+        }
+    }
+    Ok(unmapped_count)
 }
 
 /// Resolve each alignment chromosome (by tid) to its GTF name: an explicit
@@ -1470,17 +1552,40 @@ pub fn count_reads(
         // Distribute chromosomes using greedy bin-packing (largest-first) for
         // balanced load — assigns each chromosome to the worker with the smallest
         // current total, preventing large chromosomes from clustering on one thread.
-        let batches = partition_chromosomes(&tid_to_len, num_workers);
-        if log::log_enabled!(log::Level::Debug) {
-            let worker_loads: Vec<u64> = batches
-                .iter()
-                .map(|b| b.iter().map(|&tid| tid_to_len[tid as usize]).sum())
-                .collect();
-            debug!(
-                "Chromosome load distribution across {} workers: {:?}",
-                num_workers, worker_loads
-            );
-        }
+        //
+        // The work per chromosome follows its read count, not its length (a
+        // short, deeply covered contig such as chrM can hold more reads than a
+        // long one), so balance by the record counts in the BAM index when it
+        // has them, and by length otherwise (CRAM, or no index metadata).
+        let record_counts = bam::IndexedReader::from_path(bam_path)
+            .ok()
+            .and_then(|r| r.index_record_counts())
+            .filter(|(per_ref, _)| per_ref.len() == tid_to_len.len());
+        let weights: &[u64] = match &record_counts {
+            Some((per_ref, _)) => per_ref,
+            None => &tid_to_len,
+        };
+        let batches = partition_chromosomes(weights, num_workers);
+        let worker_loads: Vec<u64> = batches
+            .iter()
+            .map(|b| b.iter().map(|&tid| weights[tid as usize]).sum())
+            .collect();
+        // The unmapped segment at the end of the file is one more unit of work:
+        // give it to the least-loaded worker instead of reading it on one thread
+        // after all workers finish.
+        let sweep_worker = worker_loads
+            .iter()
+            .enumerate()
+            .min_by_key(|&(_, &load)| load)
+            .map_or(0, |(i, _)| i);
+        debug!(
+            "Chromosome load distribution across {} workers (by {}): {:?}; unmapped segment ({} records) on worker {}",
+            num_workers,
+            if record_counts.is_some() { "index record counts" } else { "length" },
+            worker_loads,
+            record_counts.as_ref().map_or(0, |(_, unplaced)| *unplaced),
+            sweep_worker
+        );
 
         // Configure rayon thread pool
         let pool = rayon::ThreadPoolBuilder::new()
@@ -1513,7 +1618,8 @@ pub fn count_reads(
         let results: Vec<Result<(ChromResult, Option<RseqcAccumulators>)>> = pool.install(|| {
             batches
                 .par_iter()
-                .map(|batch| {
+                .enumerate()
+                .map(|(worker, batch)| {
                     process_chromosome_batch(
                         bam_path,
                         batch,
@@ -1538,6 +1644,7 @@ pub fn count_reads(
                         num_biotypes,
                         fc_options,
                         progress,
+                        worker == sweep_worker,
                     )
                 })
                 .collect()
@@ -1685,79 +1792,6 @@ pub fn count_reads(
         result.genomecov = genomecov_accum;
         (result, rseqc_accums)
     };
-
-    // --- Sweep unmapped reads (parallel path only) ---
-    //
-    // The parallel path uses IndexedReader.fetch(tid) per chromosome, which
-    // never visits reads in the unmapped segment (tid=-1) at the end of the
-    // BAM file. We sweep them here so that bam_stat totals, fc_unmapped,
-    // and RSeQC accumulators see every record.
-    // GTF names per tid, as the workers resolved them.
-    let gtf_chroms = gtf_chrom_names(&tid_to_name, chrom_mapping, chrom_prefix);
-    if use_parallel {
-        let mut bam = bam::IndexedReader::from_path(bam_path).with_context(|| {
-            format!(
-                "Failed to open indexed BAM for unmapped sweep: {}",
-                bam_path
-            )
-        })?;
-        if let Some(ref_path) = reference {
-            bam.set_reference(ref_path)
-                .with_context(|| format!("Failed to set reference FASTA: {}", ref_path))?;
-        }
-        bam.fetch(FetchDefinition::Unmapped)
-            .context("Failed to seek to unmapped segment")?;
-
-        let mut record = bam::Record::new();
-        let mut unmapped_count: u64 = 0;
-
-        while let Some(read_result) = bam.read(&mut record) {
-            read_result.context("Error reading unmapped record")?;
-            unmapped_count += 1;
-            merged.total_reads += 1;
-
-            // RSeQC dispatch — empty chromosome strings for unplaced reads
-            if let (Some(ref mut accums), Some(annots), Some(cfg)) =
-                (&mut merged_rseqc, rseqc_annotations, rseqc_config)
-            {
-                accums.process_read(&record, "", "", annots, cfg);
-            }
-
-            // Qualimap dispatch — count unmapped reads for not_aligned
-            if let Some(ref mut qm) = merged.qualimap {
-                let tid = record.tid();
-                if tid >= 0 {
-                    // Mapped read in the unmapped segment (placed at mate's position).
-                    // Pass to process_read() for full Qualimap processing.
-                    if let Some(qm_index) = qualimap_index {
-                        if (tid as usize) < gtf_chroms.len() {
-                            qm.process_read(&record, &gtf_chroms[tid as usize], qm_index);
-                        }
-                    }
-                } else if record.flags() & BAM_FUNMAP != 0 {
-                    // Truly unmapped read (tid=-1): no chromosome to resolve,
-                    // but we must count it as not_aligned. This is all that
-                    // process_read() does for unmapped reads (see accumulator.rs).
-                    qm.counters.not_aligned += 1;
-                }
-            }
-
-            let flags = record.flags();
-            if flags & BAM_FUNMAP != 0 {
-                merged.fc_unmapped += 1;
-                if paired && flags & BAM_FMUNMAP == 0 {
-                    merged.singleton_unmapped_mates += 1;
-                }
-            }
-        }
-
-        if unmapped_count > 0 {
-            debug!(
-                "Parallel unmapped sweep: processed {} unmapped reads",
-                unmapped_count
-            );
-        }
-    }
 
     // --- Remaining unmatched mates ---
     if paired {
