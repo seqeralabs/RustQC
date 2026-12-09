@@ -2167,8 +2167,8 @@ mod tests {
         assert_eq!(result.fc_ambiguous, 0);
         assert_eq!(result.fc_assigned, 1);
         assert_eq!(result.fc_multimapping, 1);
-        for g in 0..3 {
-            assert_eq!(result.gene_counts[g].fc_reads, 1, "gene {g}");
+        for (g, counts) in result.gene_counts.iter().enumerate().take(3) {
+            assert_eq!(counts.fc_reads, 1, "gene {g}");
         }
     }
 
@@ -2260,7 +2260,11 @@ mod tests {
         result.pair_or_buffer(key, info);
     }
 
-    fn summary(r: &ChromResult) -> (u64, u64, u64, Vec<(u64, u64, u64, u64)>) {
+    /// (total fragments, assigned, ambiguous, per-gene
+    /// (all_multi, nodup_multi, all_unique, nodup_unique)).
+    type Summary = (u64, u64, u64, Vec<(u64, u64, u64, u64)>);
+
+    fn summary(r: &ChromResult) -> Summary {
         let genes = r
             .gene_counts
             .iter()
