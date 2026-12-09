@@ -148,6 +148,7 @@ impl TrackAccum {
 
 /// Coverage accumulators for every requested track of one BAM.
 #[derive(Debug)]
+#[doc(hidden)]
 pub struct GenomeCovAccum {
     mode: CoverageMode,
     tracks: Vec<TrackAccum>,

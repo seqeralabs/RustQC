@@ -96,6 +96,7 @@ struct MateInfo {
 /// processing. During merge, dangling mates from different chromosomes are
 /// matched and merged or promoted to individual fragments.
 #[derive(Debug)]
+#[doc(hidden)]
 pub struct PreseqAccum {
     /// Maps fragment key hash to observation count.
     /// PE keys use `(tid, start, end)`; SE keys use `(tid, start)` only.

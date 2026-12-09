@@ -381,6 +381,7 @@ fn sample_exonic_positions(
 /// set is cleared and `exceeded_threshold` is set, since only the
 /// pass/fail decision matters for the TIN score.
 #[derive(Debug)]
+#[doc(hidden)]
 pub struct TinAccum {
     /// Per-transcript per-slot coverage counts.
     /// Indexed as `coverage[tx_idx][slot_idx]`.
