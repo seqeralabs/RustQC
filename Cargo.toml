@@ -1,6 +1,6 @@
 [package]
 name = "rustqc"
-version = "0.2.1"
+version = "1.0.0"
 edition = "2021"
 rust-version = "1.99"
 authors = ["Phil Ewels <phil.ewels@seqera.io>", "Jon Manning <jonathan.manning@seqera.io>"]
