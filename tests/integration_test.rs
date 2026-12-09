@@ -2520,6 +2520,84 @@ fn test_no_genic_reads_with_wrong_strand_is_assignment_failure() {
 }
 
 // ===================================================================
+// Thread invariance: output must not depend on --threads
+// ===================================================================
+
+/// Replace the output directory echoed in some files with `OUT`, and blank the
+/// parts that legitimately differ between the two runs: the `-t N` echoed in the
+/// featureCounts `# Program:` command line, and the two Qualimap HTML lines
+/// holding the analysis date (`Analysis date:` row and the footer).
+/// Binary files (PDFs) are compared byte for byte, untouched.
+fn normalise_for_thread_compare(bytes: &[u8], dir: &Path) -> Vec<u8> {
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return bytes.to_vec();
+    };
+    let text = text.replace(&*dir.to_string_lossy(), "OUT");
+    text.split('\n')
+        .map(|l| {
+            if l.starts_with("# Program:featureCounts") {
+                l.replace(" -t 3 ", " ").replace(" -t 1 ", " ")
+            } else if l.contains("Analysis date: ") || l.contains("class=\"footer\"") {
+                String::new()
+            } else {
+                l.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        .into_bytes()
+}
+
+/// Run the default tool set at `--threads 1` and `--threads 3` and require every
+/// output file to be byte-identical (after `normalise_for_thread_compare`).
+fn assert_thread_invariant(label: &str, input: &str, extra: &[&str]) {
+    let mut args = vec!["--gtf", "tests/data/test.gtf"];
+    args.extend_from_slice(extra);
+    let mut dirs = Vec::new();
+    for t in ["1", "3"] {
+        let mut a = args.clone();
+        a.extend_from_slice(&["--threads", t]);
+        let (dir, out) = run_tools(&format!("{label}-t{t}"), input, &a);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        dirs.push(dir);
+    }
+    let files = relative_files(&dirs[0]);
+    assert!(
+        files.len() > 30,
+        "suspiciously few outputs: {}",
+        files.len()
+    );
+    assert_eq!(files, relative_files(&dirs[1]), "{label}: file sets differ");
+    for rel in &files {
+        let [a, b] = [0, 1]
+            .map(|i| normalise_for_thread_compare(&fs::read(dirs[i].join(rel)).unwrap(), &dirs[i]));
+        assert!(
+            a == b,
+            "{label}: {} differs between -t 1 and -t 3",
+            rel.display()
+        );
+    }
+    for d in dirs {
+        fs::remove_dir_all(d).unwrap();
+    }
+}
+
+#[test]
+fn test_all_outputs_identical_across_thread_counts() {
+    assert_thread_invariant("thr-single", "tests/data/test.bam", &[]);
+    // Unmarked BAM: dupRadar sees no duplicates, so the check is skipped.
+    assert_thread_invariant(
+        "thr-nodup",
+        "tests/data/test_nodup.bam",
+        &["--skip-dup-check"],
+    );
+}
+
+// ===================================================================
 // --tools: run only the selected tools (issue #173)
 // ===================================================================
 
