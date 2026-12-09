@@ -1878,7 +1878,7 @@ preseq:
     #[test]
     fn test_user_config_candidates_follow_xdg_on_every_platform() {
         let home = || Some(PathBuf::from("/home/u"));
-        let file = |dir: &str| (Path::new(dir).join("rustqc").join("rustqc.yml"));
+        let file = |dir: &str| Path::new(dir).join("rustqc").join("rustqc.yml");
         let mac_dir = || Some(PathBuf::from("/home/u/Library/Application Support"));
 
         // $XDG_CONFIG_HOME wins over ~/.config; the macOS directory stays below it.
