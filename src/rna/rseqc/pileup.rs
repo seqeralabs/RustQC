@@ -34,6 +34,88 @@ pub(crate) trait PileupRegions {
     fn region_start(&self, region: u32) -> u64;
 }
 
+/// Owned sampled positions and regions, in [`PileupRegions`] form.
+#[derive(Debug, Default)]
+pub(crate) struct RegionTables {
+    /// Uppercased chromosome → sorted `(position, region, slot)` entries
+    pub(crate) positions: HashMap<String, Vec<(u64, u32, u32)>>,
+    /// Uppercased chromosome → `(start, end, region)`, sorted by start
+    pub(crate) spans: HashMap<String, Vec<(u64, u64, u32)>>,
+    /// Start of each region
+    pub(crate) starts: Vec<u64>,
+}
+
+impl RegionTables {
+    /// Add a region with its sampled positions (one slot each, in order).
+    pub(crate) fn add(&mut self, chrom_upper: &str, start: u64, end: u64, positions: &[u64]) {
+        let region = self.starts.len() as u32;
+        self.starts.push(start);
+        self.spans
+            .entry(chrom_upper.to_string())
+            .or_default()
+            .push((start, end, region));
+        let entries = self.positions.entry(chrom_upper.to_string()).or_default();
+        for (slot, &pos) in positions.iter().enumerate() {
+            entries.push((pos, region, slot as u32));
+        }
+    }
+
+    /// Sort the tables once every region is added.
+    pub(crate) fn build(&mut self) {
+        self.positions.values_mut().for_each(|v| v.sort_unstable());
+        self.spans.values_mut().for_each(|v| v.sort_unstable());
+    }
+}
+
+impl PileupRegions for RegionTables {
+    fn positions(&self, chrom_upper: &str) -> Option<&[(u64, u32, u32)]> {
+        self.positions.get(chrom_upper).map(Vec::as_slice)
+    }
+
+    fn spans(&self, chrom_upper: &str) -> Option<&[(u64, u64, u32)]> {
+        self.spans.get(chrom_upper).map(Vec::as_slice)
+    }
+
+    fn region_start(&self, region: u32) -> u64 {
+        self.starts[region as usize]
+    }
+}
+
+/// Where one pass writes its counts, as `counts[region][slot]`.
+///
+/// A pass shared by two tools numbers the second tool's regions after the
+/// first's, so regions from `first.len()` on index `second`.
+pub(crate) struct Coverage<'a> {
+    first: &'a mut [Vec<u32>],
+    second: &'a mut [Vec<u32>],
+}
+
+impl<'a> Coverage<'a> {
+    /// The counts of a pass over one tool's regions.
+    pub(crate) fn new(counts: &'a mut [Vec<u32>]) -> Self {
+        Coverage {
+            first: counts,
+            second: &mut [],
+        }
+    }
+
+    /// The counts of a pass shared by two tools.
+    pub(crate) fn shared(first: &'a mut [Vec<u32>], second: &'a mut [Vec<u32>]) -> Self {
+        Coverage { first, second }
+    }
+
+    /// The counter of one sampled position, or `None` for a region of a tool
+    /// that is not counting in this pass.
+    fn slot(&mut self, region: u32, slot: u32) -> Option<&mut u32> {
+        let (region, slot) = (region as usize, slot as usize);
+        let counts = match region.checked_sub(self.first.len()) {
+            None => &mut self.first[region],
+            Some(r) => self.second.get_mut(r)?,
+        };
+        counts.get_mut(slot)
+    }
+}
+
 /// Minimum base quality for a base to count towards pileup coverage.
 ///
 /// pysam's default `min_base_quality=13` makes `PileupColumn.pileups` skip
@@ -642,6 +724,22 @@ struct AlignedBlock {
     query_start: u64,
 }
 
+/// `from + slice[from..].partition_point(pred)`, found by galloping forward
+/// from `from`. The per-contig cursors move a short way per read, so this
+/// costs O(log distance) instead of a search over the rest of the contig.
+fn advance_cursor<T>(slice: &[T], from: usize, mut pred: impl FnMut(&T) -> bool) -> usize {
+    let rest = &slice[from..];
+    // Grow `hi` until `rest[hi - 1]` fails the predicate (or runs off the
+    // end); everything before `hi / 2` is then known to pass it.
+    let mut hi = 1;
+    while hi <= rest.len() && pred(&rest[hi - 1]) {
+        hi *= 2;
+    }
+    let lo = hi / 2;
+    let hi = hi.min(rest.len());
+    from + lo + rest[lo..hi].partition_point(pred)
+}
+
 /// Fill `buf` with the aligned blocks of a BAM record's CIGAR, reusing the
 /// existing Vec capacity to avoid per-read heap allocation.
 ///
@@ -686,7 +784,8 @@ fn fill_aligned_blocks(record: &bam::Record, buf: &mut Vec<AlignedBlock>) -> u64
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Pileup {
     /// Per region: true if any pileup read spans a sampled position (aligned,
-    /// deleted or skipped). pysam then yields a pileup column there.
+    /// deleted or skipped). pysam then yields a pileup column there. Only
+    /// kept for the first `num_regions` regions (those of [`Pileup::new`]).
     pub(crate) has_column: Vec<bool>,
     /// Reusable scratch buffer for aligned blocks, avoids per-read allocation.
     blocks_buf: Vec<AlignedBlock>,
@@ -771,7 +870,7 @@ impl Pileup {
         }
     }
 
-    /// Add a read's coverage to `coverage[region][slot]`.
+    /// Add a read's coverage to `coverage`.
     ///
     /// Unmapped, secondary and QC-fail reads are ignored. For every other read
     /// on an indexed chromosome, `on_fetch` is called first with the regions
@@ -782,7 +881,7 @@ impl Pileup {
         record: &bam::Record,
         chrom_upper: &str,
         index: &I,
-        coverage: &mut [Vec<u32>],
+        mut coverage: Coverage,
         on_fetch: impl FnOnce(&[(u64, u32)]),
     ) {
         let flags = record.flags();
@@ -817,8 +916,7 @@ impl Pileup {
         // Regions whose span contains the read start (start <= read_start <
         // end). Reads are coordinate-sorted, so spans only enter (in start
         // order) and leave.
-        let span_end = self.cursor_span
-            + chrom_spans[self.cursor_span..].partition_point(|s| s.0 <= read_start);
+        let span_end = advance_cursor(chrom_spans, self.cursor_span, |s| s.0 <= read_start);
         for &(_, end, region) in &chrom_spans[self.cursor_span..span_end] {
             self.active.push((end, region));
         }
@@ -829,8 +927,7 @@ impl Pileup {
         // Advance the position cursor to the first sampled position past the
         // read start (1-based P is in the read's span iff P > read_start).
         // Reads are coordinate-sorted, so this only moves forward.
-        let base = self.cursor_pos;
-        self.cursor_pos = base + chrom_positions[base..].partition_point(|p| p.0 <= read_start);
+        self.cursor_pos = advance_cursor(chrom_positions, self.cursor_pos, |p| p.0 <= read_start);
 
         // Reads that pysam's pileup never sees (default `stepper="all"`
         // flag filter and `ignore_orphans=True`).
@@ -938,7 +1035,9 @@ impl Pileup {
             let mut j = i;
             while j < chrom_positions.len() && chrom_positions[j].0 == pos {
                 if kept_in(chrom_positions[j].1) {
-                    self.has_column[chrom_positions[j].1 as usize] = true;
+                    if let Some(c) = self.has_column.get_mut(chrom_positions[j].1 as usize) {
+                        *c = true;
+                    }
                 }
                 j += 1;
             }
@@ -975,7 +1074,9 @@ impl Pileup {
             if quals.get(b.qpos as usize).copied().unwrap_or(0) >= PILEUP_MIN_BASE_QUALITY {
                 for &(_, region, slot) in &chrom_positions[b.first as usize..b.last as usize] {
                     if kept_in(region) {
-                        coverage[region as usize][slot as usize] += 1;
+                        if let Some(c) = coverage.slot(region, slot) {
+                            *c += 1;
+                        }
                     }
                 }
             }
@@ -1066,7 +1167,9 @@ impl Pileup {
                             if pairing.partner(region, index.region_start(region)) != Some(a) {
                                 continue;
                             }
-                            let c = &mut coverage[region as usize][slot as usize];
+                            let Some(c) = coverage.slot(region, slot) else {
+                                continue;
+                            };
                             if now {
                                 *c += 1;
                             } else {
@@ -1100,6 +1203,27 @@ impl Pileup {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn advance_cursor_matches_partition_point() {
+        let mut x: u64 = 0x2545_f491_4f6c_dd1d;
+        let mut next = || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x
+        };
+        for len in 0..70 {
+            let mut v: Vec<u64> = (0..len).map(|_| next() % 50).collect();
+            v.sort_unstable();
+            for from in 0..=len {
+                for key in 0..52 {
+                    let want = from + v[from..].partition_point(|&p| p <= key);
+                    assert_eq!(advance_cursor(&v, from, |&p| p <= key), want);
+                }
+            }
+        }
+    }
 
     /// Pack an ACGT string into BAM 4-bit encoding.
     fn pack_seq(seq: &str) -> Vec<u8> {

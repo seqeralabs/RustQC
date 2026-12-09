@@ -2209,9 +2209,19 @@ impl RseqcAccumulators {
             );
         }
 
-        // tin: needs TinIndex, uses uppercased chrom for position lookup
+        // tin: needs TinIndex, uses uppercased chrom for position lookup.
+        // When the index also holds geneBody_coverage's regions, the one
+        // pileup pass counts for both tools (see `TinIndex::share_pileup_with`).
+        let shared_pileup = self.tin.is_some()
+            && self.gene_body.is_some()
+            && annotations.tin_index.is_some_and(|i| i.shares_pileup());
         if let (Some(ref mut accum), Some(tin_index)) = (&mut self.tin, annotations.tin_index) {
-            accum.process_read(record, chrom_upper, tin_index);
+            match &mut self.gene_body {
+                Some(gene_body) if shared_pileup => {
+                    accum.process_read_with_gene_body(record, chrom_upper, tin_index, gene_body)
+                }
+                _ => accum.process_read(record, chrom_upper, tin_index),
+            }
         }
 
         // preseq: counts unique fragments for library complexity estimation.
@@ -2238,7 +2248,9 @@ impl RseqcAccumulators {
         if let (Some(ref mut accum), Some(index)) =
             (&mut self.gene_body, annotations.gene_body_index)
         {
-            accum.process_read(record, chrom_upper, index);
+            if !shared_pileup {
+                accum.process_read(record, chrom_upper, index);
+            }
         }
 
         // read GC: sequence-only, applies its own MAPQ/flag filters

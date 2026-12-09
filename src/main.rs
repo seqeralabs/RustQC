@@ -580,7 +580,7 @@ fn run_rna(args: cli::RnaArgs, ui: &Ui) -> Result<()> {
     };
 
     let tin_sample_size = config.tin.sample_size.unwrap_or(100) as usize;
-    let tin_index = if config.tin.enabled {
+    let mut tin_index = if config.tin.enabled {
         ui.detail("Building TIN index...");
         Some(rna::rseqc::tin::TinIndex::from_genes(
             &genes,
@@ -617,7 +617,7 @@ fn run_rna(args: cli::RnaArgs, ui: &Ui) -> Result<()> {
         }
     };
 
-    let gene_body_index = if config.gene_body_coverage.enabled {
+    let mut gene_body_index = if config.gene_body_coverage.enabled {
         ui.detail("Building gene body coverage index...");
         Some(rna::rseqc::gene_body_coverage::GeneBodyIndex::from_genes(
             &genes,
@@ -625,6 +625,11 @@ fn run_rna(args: cli::RnaArgs, ui: &Ui) -> Result<()> {
     } else {
         None
     };
+    // TIN and geneBody_coverage count coverage the same way, so when both run
+    // they share one pileup pass over TIN's index.
+    if let (Some(tin), Some(gene_body)) = (&mut tin_index, &mut gene_body_index) {
+        tin.share_pileup_with(gene_body);
+    }
 
     let chrom_mapping = config.alignment_to_gtf_mapping();
     let chrom_prefix = config.chromosome_prefix().map(|s| s.to_owned());
