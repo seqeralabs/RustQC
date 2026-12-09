@@ -317,9 +317,10 @@ pub struct RnaArgs {
     )]
     pub inner_distance_step: Option<i64>,
 
-    /// TIN: random seed for reproducible results
+    /// TIN: no effect (TIN output is deterministic); kept for compatibility
     #[arg(
         long = "tin-seed",
+        hide = true,
         value_name = "N",
         env = "RUSTQC_TIN_SEED",
         help_heading = "Tool parameters"
@@ -799,6 +800,14 @@ mod tests {
             #[allow(unreachable_patterns)]
             _ => panic!("Expected Rna subcommand"),
         }
+    }
+
+    #[test]
+    fn test_tin_seed_is_hidden_but_accepted() {
+        let cmd = Cli::command();
+        let rna = cmd.find_subcommand("rna").unwrap();
+        let arg = rna.get_arguments().find(|a| a.get_id() == "tin_seed");
+        assert!(arg.expect("--tin-seed must still exist").is_hide_set());
     }
 
     #[test]

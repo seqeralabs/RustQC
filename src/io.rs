@@ -106,20 +106,20 @@ pub fn format_with_commas(n: u64) -> String {
 ///
 /// Used for compact human-readable counts in progress messages and summaries.
 pub fn format_count(n: u64) -> String {
-    use number_prefix::NumberPrefix;
-    match NumberPrefix::decimal(n as f64) {
-        NumberPrefix::Standalone(n) => format!("{n}"),
-        NumberPrefix::Prefixed(prefix, n) => {
-            // Map SI prefixes to short single-char suffixes
-            let suffix = match prefix {
-                number_prefix::Prefix::Kilo => "K",
-                number_prefix::Prefix::Mega => "M",
-                number_prefix::Prefix::Giga => "G",
-                number_prefix::Prefix::Tera => "T",
-                _ => return format!("{:.1}{prefix:?}", n),
-            };
-            format!("{n:.1}{suffix}")
-        }
+    // Repeated division by 1000, as the former `number_prefix` crate did, so the
+    // output stays byte-identical (including "1000.0K" just below a boundary
+    // and the long names for prefixes above T, e.g. "1.0Peta").
+    const SUFFIXES: [&str; 8] = ["K", "M", "G", "T", "Peta", "Exa", "Zetta", "Yotta"];
+    let mut amount = n as f64;
+    let mut idx = 0;
+    while amount >= 1000.0 && idx < SUFFIXES.len() {
+        amount /= 1000.0;
+        idx += 1;
+    }
+    if idx == 0 {
+        format!("{amount}")
+    } else {
+        format!("{amount:.1}{}", SUFFIXES[idx - 1])
     }
 }
 
@@ -316,5 +316,83 @@ mod tests {
     fn test_open_reader_nonexistent() {
         let result = open_reader("/nonexistent/path/file.txt");
         assert!(result.is_err());
+    }
+
+    /// Outputs recorded from the `number_prefix`-based implementation.
+    #[test]
+    fn format_count_matches_previous_implementation() {
+        let expected: &[(u64, &str)] = &[
+            (1, "1"),
+            (999, "999"),
+            (1000, "1.0K"),
+            (1001, "1.0K"),
+            (1023, "1.0K"),
+            (1024, "1.0K"),
+            (1049, "1.0K"),
+            (1050, "1.1K"),
+            (1500000, "1.5M"),
+            (999949, "999.9K"),
+            (999950, "1000.0K"),
+            (999999, "1000.0K"),
+            (1000000, "1.0M"),
+            (48249999, "48.2M"),
+            (999999999, "1000.0M"),
+            (1000000000, "1.0G"),
+            (2345678901, "2.3G"),
+            (999999999999, "1000.0G"),
+            (1000000000000, "1.0T"),
+            (123456789012345, "123.5T"),
+            (999999999999999, "1000.0T"),
+            (1000000000000000, "1.0Peta"),
+            (5000000000000000000, "5.0Exa"),
+            (999999999999999999, "1.0Exa"),
+            (1000000000000000000, "1.0Exa"),
+            (9999999999999999999, "10.0Exa"),
+            (18446744073709551614, "18.4Exa"),
+            (18446744073709551615, "18.4Exa"),
+            (2036926837, "2.0G"),
+            (84, "84"),
+            (766, "766"),
+            (1912905468, "1.9G"),
+            (116596, "116.6K"),
+            (33157405088, "33.2G"),
+            (3357789809241, "3.4T"),
+            (1995182226865, "2.0T"),
+            (260624399685684478, "260.6Peta"),
+            (454562603303418579, "454.6Peta"),
+            (35798964542550148, "35.8Peta"),
+            (499640733700003005, "499.6Peta"),
+            (343148540, "343.1M"),
+            (351558713279893, "351.6T"),
+            (45, "45"),
+            (1194, "1.2K"),
+            (149311, "149.3K"),
+            (307660992237927, "307.7T"),
+            (6086349, "6.1M"),
+            (31, "31"),
+            (1185, "1.2K"),
+            (47, "47"),
+            (113, "113"),
+            (32335595, "32.3M"),
+            (4564827, "4.6M"),
+            (40675731226, "40.7G"),
+            (16833016139, "16.8G"),
+            (35, "35"),
+            (13688422, "13.7M"),
+            (121865393317989, "121.9T"),
+            (15237005362569, "15.2T"),
+            (195714230720, "195.7G"),
+            (385181814460165, "385.2T"),
+            (8363010680443622, "8.4Peta"),
+            (276550212241847, "276.6T"),
+            (100, "100"),
+            (29, "29"),
+            (1889, "1.9K"),
+            (893619, "893.6K"),
+            (34242770685, "34.2G"),
+        ];
+        for &(n, want) in expected {
+            assert_eq!(format_count(n), want, "format_count({n})");
+        }
     }
 }

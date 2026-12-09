@@ -32,8 +32,6 @@ use ui::{Ui, Verbosity};
 
 use rna::rseqc::accumulators::{RseqcAccumulators, RseqcAnnotations, RseqcConfig};
 
-/// Common BAM filename suffixes added by alignment and duplicate-marking tools.
-///
 /// Return the current UTC time formatted as ISO-8601 (e.g. `2026-03-07T12:34:56Z`).
 ///
 /// Uses only `std::time` — no external chrono dependency.

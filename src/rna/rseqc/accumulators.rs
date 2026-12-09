@@ -1398,7 +1398,7 @@ fn hash_position_key(chrom: &str, pos: i64, cigar: &bam::record::CigarStringView
     let mut ref_pos = pos;
     for op in cigar.iter() {
         match op {
-            Cigar::Match(len) | Cigar::Equal(len) | Cigar::Diff(len) => {
+            Cigar::Match(len) => {
                 let end = ref_pos + *len as i64;
                 crate::io::fnv1a_update(&mut h, &ref_pos.to_le_bytes());
                 crate::io::fnv1a_update(&mut h, &end.to_le_bytes());
@@ -1411,7 +1411,13 @@ fn hash_position_key(chrom: &str, pos: i64, cigar: &bam::record::CigarStringView
                 // RSeQC bug: S advances reference position
                 ref_pos += *len as i64;
             }
-            Cigar::Ins(_) | Cigar::HardClip(_) | Cigar::Pad(_) => {}
+            // RSeQC's fetch_exon ignores everything else, including `=` and `X`
+            // (they neither make a block nor advance the reference position).
+            Cigar::Ins(_)
+            | Cigar::HardClip(_)
+            | Cigar::Pad(_)
+            | Cigar::Equal(_)
+            | Cigar::Diff(_) => {}
         }
     }
 
@@ -2888,6 +2894,33 @@ impl InnerDistAccum {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn position_key(ops: Vec<crate::rna::bam::record::Cigar>) -> u64 {
+        use crate::rna::bam::record::{CigarString, CigarStringView};
+        hash_position_key("chr1", 100, &CigarStringView::new(CigarString(ops), 100))
+    }
+
+    /// RSeQC 5.0.4 `bam_cigar.fetch_exon` only handles M, I, D, N and S;
+    /// `=` and `X` fall through to `continue`, so they make no block and do not
+    /// advance the position.
+    #[test]
+    fn test_position_key_ignores_equal_and_diff_like_rseqc() {
+        use crate::rna::bam::record::Cigar::*;
+        assert_eq!(
+            position_key(vec![Equal(50)]),
+            position_key(vec![HardClip(50)])
+        );
+        assert_ne!(position_key(vec![Equal(50)]), position_key(vec![Match(50)]));
+        assert_eq!(
+            position_key(vec![Match(10), Diff(5), Match(10)]),
+            position_key(vec![Match(10), Match(10)])
+        );
+        // M-only CIGARs are unchanged: M, N and D still advance.
+        assert_ne!(
+            position_key(vec![Match(10), RefSkip(5), Match(10)]),
+            position_key(vec![Match(10), Match(10)])
+        );
+    }
 
     #[test]
     fn test_sampling_percentages_match_python_range() {
