@@ -28,6 +28,7 @@ use std::path::{Path, PathBuf};
 /// ```
 #[derive(Debug, Deserialize, Default)]
 #[serde(default)]
+#[non_exhaustive]
 pub struct Config {
     /// RNA-Seq QC configuration (matches the `rna` subcommand).
     #[serde(default)]
@@ -44,6 +45,7 @@ pub struct Config {
 /// without breaking existing config files.
 #[derive(Debug, Deserialize, Default)]
 #[serde(default)]
+#[non_exhaustive]
 pub struct RnaConfig {
     /// Prefix to prepend to alignment file chromosome names before matching to GTF names.
     ///
@@ -226,6 +228,7 @@ impl RnaConfig {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[value(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum Tool {
     Dupradar,
     Featurecounts,
@@ -285,6 +288,7 @@ impl std::fmt::Display for Tool {
 /// reference while decoding, noodles does not, so RustQC does it itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum CramDecodeMd {
     /// Regenerate only the tags an enabled tool needs: `NM` for samtools
     /// `stats`, `NM` and `MD` for the split_bam output BAMs.
@@ -316,6 +320,7 @@ impl std::fmt::Display for CramDecodeMd {
 /// ```
 #[derive(Debug, Deserialize, Default)]
 #[serde(default)]
+#[non_exhaustive]
 pub struct CramConfig {
     /// Regenerate `NM`/`MD` tags on CRAM input. The CLI `--cram-decode-md`
     /// flag takes precedence. **Default:** `auto`.
@@ -344,6 +349,7 @@ pub struct CramConfig {
 /// ```
 #[derive(Debug, Deserialize)]
 #[serde(default)]
+#[non_exhaustive]
 pub struct DupradarConfig {
     /// Write the duplication matrix TSV file.
     pub dup_matrix: bool,
@@ -405,6 +411,7 @@ impl Default for DupradarConfig {
 /// ```
 #[derive(Debug, Deserialize)]
 #[serde(default)]
+#[non_exhaustive]
 pub struct FeatureCountsConfig {
     /// Write the featureCounts-compatible counts file.
     pub counts_file: bool,
@@ -481,6 +488,7 @@ impl Default for FeatureCountsConfig {
 /// ```
 #[derive(Debug, Deserialize)]
 #[serde(default)]
+#[non_exhaustive]
 pub struct BamStatConfig {
     /// Whether to run bam_stat analysis. Defaults to true.
     pub enabled: bool,
@@ -502,6 +510,7 @@ impl Default for BamStatConfig {
 /// ```
 #[derive(Debug, Deserialize)]
 #[serde(default)]
+#[non_exhaustive]
 pub struct InferExperimentConfig {
     /// Whether to run infer_experiment analysis. Defaults to true.
     pub enabled: bool,
@@ -530,6 +539,7 @@ impl Default for InferExperimentConfig {
 /// ```
 #[derive(Debug, Deserialize)]
 #[serde(default)]
+#[non_exhaustive]
 pub struct ReadDuplicationConfig {
     /// Whether to run read_duplication analysis. Defaults to true.
     pub enabled: bool,
@@ -550,6 +560,7 @@ impl Default for ReadDuplicationConfig {
 /// ```
 #[derive(Debug, Deserialize)]
 #[serde(default)]
+#[non_exhaustive]
 pub struct ReadDistributionConfig {
     /// Whether to run read_distribution analysis. Defaults to true.
     pub enabled: bool,
@@ -571,6 +582,7 @@ impl Default for ReadDistributionConfig {
 /// ```
 #[derive(Debug, Deserialize)]
 #[serde(default)]
+#[non_exhaustive]
 pub struct JunctionAnnotationConfig {
     /// Whether to run junction_annotation analysis. Defaults to true.
     pub enabled: bool,
@@ -602,6 +614,7 @@ impl Default for JunctionAnnotationConfig {
 /// ```
 #[derive(Debug, Deserialize)]
 #[serde(default)]
+#[non_exhaustive]
 pub struct JunctionSaturationConfig {
     /// Whether to run junction_saturation analysis. Defaults to true.
     pub enabled: bool,
@@ -653,6 +666,7 @@ impl Default for JunctionSaturationConfig {
 /// ```
 #[derive(Debug, Deserialize)]
 #[serde(default)]
+#[non_exhaustive]
 pub struct InnerDistanceConfig {
     /// Whether to run inner_distance analysis. Defaults to true.
     pub enabled: bool,
@@ -702,6 +716,7 @@ impl Default for InnerDistanceConfig {
 /// ```
 #[derive(Debug, Deserialize)]
 #[serde(default)]
+#[non_exhaustive]
 pub struct FlagstatConfig {
     /// Whether to generate flagstat output. Defaults to true.
     pub enabled: bool,
@@ -727,6 +742,7 @@ impl Default for FlagstatConfig {
 /// ```
 #[derive(Debug, Deserialize)]
 #[serde(default)]
+#[non_exhaustive]
 pub struct TinConfig {
     /// Whether to run TIN analysis. Defaults to true.
     pub enabled: bool,
@@ -769,6 +785,7 @@ impl Default for TinConfig {
 /// ```
 #[derive(Debug, Deserialize)]
 #[serde(default)]
+#[non_exhaustive]
 pub struct SplitBamConfig {
     /// Whether to run split_bam when a BED file is set. Defaults to true.
     pub enabled: bool,
@@ -814,6 +831,7 @@ impl SplitBamConfig {
 /// ```
 #[derive(Debug, Deserialize)]
 #[serde(default)]
+#[non_exhaustive]
 pub struct QualimapConfig {
     /// Whether to produce Qualimap RNA-Seq QC output. Defaults to true.
     pub enabled: bool,
@@ -829,6 +847,7 @@ impl Default for QualimapConfig {
 /// for a reverse-stranded library `forward` counts reads on the `-` strand.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum BigwigTrack {
     /// All reads (`{sample}.bigWig`).
     Combined,
@@ -850,6 +869,7 @@ impl std::fmt::Display for BigwigTrack {
 
 /// Count only one end of each read (bedtools genomecov `-5` / `-3`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Deserialize)]
+#[non_exhaustive]
 pub enum ReadEnd {
     /// The 5' end (`-5`).
     #[value(name = "5p")]
@@ -881,6 +901,7 @@ pub enum ReadEnd {
 /// ```
 #[derive(Debug, Deserialize)]
 #[serde(default)]
+#[non_exhaustive]
 pub struct BigwigConfig {
     /// Whether to generate bigWig coverage tracks. Defaults to true.
     pub enabled: bool,
@@ -943,6 +964,7 @@ impl BigwigConfig {
 /// ```
 #[derive(Debug, Deserialize)]
 #[serde(default)]
+#[non_exhaustive]
 pub struct GeneBodyCoverageConfig {
     /// Whether to profile gene body coverage. Defaults to true.
     pub enabled: bool,
@@ -963,6 +985,7 @@ impl Default for GeneBodyCoverageConfig {
 /// ```
 #[derive(Debug, Deserialize)]
 #[serde(default)]
+#[non_exhaustive]
 pub struct ReadGcConfig {
     /// Whether to compute the read GC distribution. Defaults to true.
     pub enabled: bool,
@@ -986,6 +1009,7 @@ impl Default for ReadGcConfig {
 /// ```
 #[derive(Debug, Deserialize)]
 #[serde(default)]
+#[non_exhaustive]
 pub struct IdxstatsConfig {
     /// Whether to generate idxstats output. Defaults to true.
     pub enabled: bool,
@@ -1009,6 +1033,7 @@ impl Default for IdxstatsConfig {
 /// ```
 #[derive(Debug, Deserialize)]
 #[serde(default)]
+#[non_exhaustive]
 pub struct SamtoolsStatsConfig {
     /// Whether to generate samtools stats SN output. Defaults to true.
     pub enabled: bool,
@@ -1045,6 +1070,7 @@ impl Default for SamtoolsStatsConfig {
 /// ```
 #[derive(Debug, Deserialize)]
 #[serde(default)]
+#[non_exhaustive]
 pub struct PreseqConfig {
     /// Whether to run preseq lc_extrap analysis. Defaults to true.
     pub enabled: bool,

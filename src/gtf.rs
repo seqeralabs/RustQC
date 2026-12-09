@@ -13,6 +13,7 @@ use std::io::BufRead;
 
 /// Represents a single exon interval.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct Exon {
     /// Chromosome/contig name
     pub chrom: String,
@@ -30,6 +31,7 @@ pub struct Exon {
 /// per-transcript exon/intron/CDS information (e.g. read_distribution,
 /// junction_annotation, inner_distance).
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct Transcript {
     /// Transcript identifier (from transcript_id attribute)
     pub transcript_id: String,
@@ -61,6 +63,7 @@ pub struct Transcript {
 
 /// Represents a gene with all its exons and transcripts.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct Gene {
     /// Gene identifier (from gene_id attribute)
     pub gene_id: String,

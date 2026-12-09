@@ -235,6 +235,7 @@ fn round_half_to_even(x: f64) -> f64 {
 
 /// Per-worker coverage counts at the sampled positions.
 #[derive(Debug, Clone)]
+#[doc(hidden)]
 pub struct GeneBodyCoverageAccum {
     /// Coverage per transcript and sampled position (`counts[transcript][slot]`).
     counts: Vec<Vec<u32>>,
