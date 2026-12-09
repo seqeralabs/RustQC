@@ -1,5 +1,6 @@
 //! BAM record wrapper with a rust-htslib-compatible API backed by noodles.
 
+use std::borrow::Cow;
 use std::io;
 
 use anyhow::{Context, Result};
@@ -217,6 +218,18 @@ impl Record {
 
     pub fn qual(&self) -> &[u8] {
         self.inner.quality_scores().as_ref()
+    }
+
+    /// Base qualities with one value per base. A record stored without
+    /// qualities (`*` in SAM) gets 0xFF for every base: that is what htslib
+    /// returns, and what samtools and pysam then count.
+    pub fn qual_or_missing(&self) -> Cow<'_, [u8]> {
+        let qual = self.qual();
+        if qual.is_empty() && self.seq_len() > 0 {
+            Cow::Owned(vec![0xFF; self.seq_len()])
+        } else {
+            Cow::Borrowed(qual)
+        }
     }
 
     pub fn aux(&self, tag: &[u8]) -> Result<Aux, io::Error> {

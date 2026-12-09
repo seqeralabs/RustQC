@@ -548,8 +548,8 @@ impl BamStatAccum {
                 let seq_crc = crc32fast::hash(seq_bytes);
                 self.chk[1] = self.chk[1].wrapping_add(seq_crc);
 
-                let qual = record.qual();
-                let qual_crc = crc32fast::hash(qual);
+                let qual = record.qual_or_missing();
+                let qual_crc = crc32fast::hash(&qual);
                 self.chk[2] = self.chk[2].wrapping_add(qual_crc);
             }
         }
@@ -824,7 +824,7 @@ impl BamStatAccum {
         if order == READ_ORDER_FIRST || order == READ_ORDER_LAST {
             let is_reverse = flags & BAM_FREVERSE != 0;
             let seq = record.seq();
-            let quals = record.qual();
+            let quals = record.qual_or_missing();
 
             let (qual_arr, base_arr, base_ro_arr, gc_arr, tc_arr) = if order == READ_ORDER_LAST {
                 (
