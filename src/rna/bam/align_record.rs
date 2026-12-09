@@ -117,9 +117,35 @@ impl Record {
         self.inner
             .try_clone_from_alignment_record(header, bam)
             .context("failed to convert BAM record")?;
+        self.check_reference_ids(header)?;
         self.seq_packed.clear();
         self.seq_packed.extend_from_slice(bam.sequence().as_bytes());
         self.refresh_caches();
+        Ok(())
+    }
+
+    /// Fail on a reference ID the header does not define.
+    ///
+    /// BAM stores reference IDs as raw integers and noodles does not check
+    /// them against the header, so a corrupt record could otherwise drive
+    /// per-reference tables (idxstats) to an enormous allocation. htslib
+    /// rejects such records too.
+    fn check_reference_ids(&self, header: &noodles::sam::Header) -> Result<()> {
+        let n_refs = header.reference_sequences().len();
+        let ids = [
+            ("reference", self.inner.reference_sequence_id()),
+            ("mate reference", self.inner.mate_reference_sequence_id()),
+        ];
+        for (field, id) in ids {
+            if let Some(id) = id.filter(|&id| id >= n_refs) {
+                let name = self.inner.name().map(|n| n.to_string());
+                anyhow::bail!(
+                    "BAM record {} has {field} ID {id}, but the header defines only {n_refs} \
+                     reference sequences",
+                    name.as_deref().unwrap_or("*"),
+                );
+            }
+        }
         Ok(())
     }
 
@@ -355,5 +381,64 @@ mod tests {
         // the BAM 4-bit packing layout.
         let packed = pack_ascii_sequence(b"A");
         assert_eq!(packed, vec![0b0001_0000]);
+    }
+
+    /// A BAM record whose reference IDs point past the header is an error
+    /// naming the record, not an unchecked index.
+    #[test]
+    fn fill_from_bam_rejects_reference_id_beyond_header() {
+        use noodles::sam;
+        use noodles::sam::alignment::io::Write as _;
+        use noodles::sam::header::record::value::map::{Map, ReferenceSequence};
+        use std::num::NonZero;
+
+        let header = |n: usize| {
+            let mut builder = sam::Header::builder();
+            for i in 0..n {
+                builder = builder.add_reference_sequence(
+                    format!("chr{i}"),
+                    Map::<ReferenceSequence>::new(NonZero::new(100).unwrap()),
+                );
+            }
+            builder.build()
+        };
+        let three_refs = header(3);
+
+        // Encode with a header that defines the IDs, then decode the raw record.
+        let encode = |tid: usize, mtid: usize| {
+            let buf = RecordBuf::builder()
+                .set_name("read1")
+                .set_reference_sequence_id(tid)
+                .set_mate_reference_sequence_id(mtid)
+                .build();
+            let mut writer = noodles_bam::io::Writer::new(Vec::new());
+            writer.write_header(&three_refs).unwrap();
+            writer.write_alignment_record(&three_refs, &buf).unwrap();
+            let bytes = writer.into_inner().finish().unwrap();
+            let mut reader = noodles_bam::io::Reader::new(&bytes[..]);
+            reader.read_header().unwrap();
+            let mut raw = noodles_bam::Record::default();
+            reader.read_record(&mut raw).unwrap();
+            raw
+        };
+
+        let mut record = Record::new();
+        record.fill_from_bam(&three_refs, &encode(2, 2)).unwrap();
+        assert_eq!((record.tid(), record.mtid()), (2, 2));
+
+        let err = record
+            .fill_from_bam(&header(2), &encode(2, 0))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("read1") && err.contains("reference ID 2"),
+            "{err}"
+        );
+
+        let err = record
+            .fill_from_bam(&header(2), &encode(0, 2))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("mate reference ID 2"), "{err}");
     }
 }
