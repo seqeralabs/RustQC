@@ -242,6 +242,14 @@ impl Record {
         }
     }
 
+    /// Whether the record has the aux tag, whatever the type of its value.
+    pub fn has_aux(&self, tag: &[u8]) -> bool {
+        match tag {
+            [a, b] => self.inner.data().get(&Tag::new(*a, *b)).is_some(),
+            _ => false,
+        }
+    }
+
     pub fn is_paired(&self) -> bool {
         self.inner.flags().is_segmented()
     }
@@ -339,6 +347,24 @@ mod tests {
         for code in 0u8..16 {
             assert_eq!(view.encoded_base(code as usize), code);
         }
+    }
+
+    #[test]
+    fn has_aux_finds_tags_of_any_type() {
+        use noodles::sam::alignment::record_buf::Data;
+        let data: Data = [
+            (Tag::new(b'S', b'A'), Value::from("chr1,100,+,50M,255,0;")),
+            (Tag::new(b'N', b'H'), Value::from(1u8)),
+        ]
+        .into_iter()
+        .collect();
+        let mut record = Record::new();
+        record.set_buf(RecordBuf::builder().set_data(data).build(), Vec::new());
+        assert!(record.has_aux(b"SA"));
+        assert!(record.aux(b"SA").is_err(), "aux() only reads integer tags");
+        assert!(record.has_aux(b"NH"));
+        assert!(!record.has_aux(b"XS"));
+        assert!(!record.has_aux(b"SAX"));
     }
 
     #[test]

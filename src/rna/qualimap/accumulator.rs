@@ -390,7 +390,7 @@ impl QualimapAccum {
             // lack an NH tag (with NH present they have NH > 1).
             let extra_records_possible = flags & (BAM_FSECONDARY | BAM_FSUPPLEMENTARY) != 0
                 || nh.is_none()
-                || record.aux(b"SA").is_ok();
+                || record.has_aux(b"SA");
             self.add_to_fragment(record.qname(), data, extra_records_possible, index);
         } else {
             // SE mode or non-proper pair: processRead (numReads = 1)
