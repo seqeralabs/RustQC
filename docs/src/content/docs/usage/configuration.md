@@ -38,10 +38,14 @@ from lower-priority files intact.
 | Priority | Source | Path |
 |----------|--------|------|
 | 1 | System config | First match in `$XDG_CONFIG_DIRS` (default `/etc/xdg/`) at `rustqc/rustqc.yml` |
-| 2 | User config | `$XDG_CONFIG_HOME/rustqc/rustqc.yml` (default `~/.config/rustqc/rustqc.yml`) |
+| 2 | User config | `$XDG_CONFIG_HOME/rustqc/rustqc.yml` (default `~/.config/rustqc/rustqc.yml`), on Linux and macOS alike |
 | 3 | `RUSTQC_CONFIG` env var | Path to any YAML file |
 | 4 | `-c` / `--config` flag | Path to any YAML file |
 | 5 | CLI flags / env vars | Override individual settings from any config source |
+
+On macOS, `~/Library/Application Support/rustqc/rustqc.yml`, which earlier
+versions read instead of `~/.config`, is still loaded, just below the user config
+in priority.
 
 Use `-v` (verbose mode) to see which config files were loaded:
 

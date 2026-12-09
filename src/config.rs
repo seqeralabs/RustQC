@@ -1145,7 +1145,11 @@ fn deep_merge(base: &mut Value, overlay: Value) {
 ///
 /// Search order:
 /// 1. XDG system config: first match in `$XDG_CONFIG_DIRS` (fallback `/etc/xdg/`)
-/// 2. XDG user config: `$XDG_CONFIG_HOME/rustqc/rustqc.yml` (fallback `~/.config/`)
+/// 2. XDG user config: `$XDG_CONFIG_HOME/rustqc/rustqc.yml` (fallback `~/.config/`),
+///    on every platform. Just below it, the platform config directory from
+///    [`dirs::config_dir`] where that differs (macOS:
+///    `~/Library/Application Support/rustqc/rustqc.yml`), which earlier
+///    versions read instead.
 /// 3. `RUSTQC_CONFIG` environment variable
 /// 4. Explicit `-c` / `--config` CLI flag (highest file-level priority)
 ///
@@ -1164,12 +1168,12 @@ pub fn collect_config_paths(cli_config: Option<&str>) -> Vec<(PathBuf, &'static 
     }
 
     // 2. XDG user config
-    if let Some(config_home) = dirs::config_dir() {
-        let p = config_home.join("rustqc").join("rustqc.yml");
-        if p.is_file() {
-            paths.push((p, "user"));
-        }
-    }
+    let user_paths = user_config_candidates(
+        std::env::var_os("XDG_CONFIG_HOME"),
+        dirs::home_dir(),
+        dirs::config_dir(),
+    );
+    paths.extend(user_paths.into_iter().filter(|(p, _)| p.is_file()));
 
     // 3. RUSTQC_CONFIG env var
     if let Ok(env_path) = std::env::var("RUSTQC_CONFIG") {
@@ -1184,6 +1188,36 @@ pub fn collect_config_paths(cli_config: Option<&str>) -> Vec<(PathBuf, &'static 
     }
 
     paths
+}
+
+/// User config file candidates, lowest priority first.
+///
+/// The XDG location is `$XDG_CONFIG_HOME` (ignored when empty or relative, as
+/// the spec says), else `~/.config`, on every platform. `dirs::config_dir()`
+/// ignores `$XDG_CONFIG_HOME` on macOS and returns `~/Library/Application
+/// Support`, so that platform directory is kept as a lower-priority location
+/// for configs written there by earlier versions.
+fn user_config_candidates(
+    xdg_config_home: Option<std::ffi::OsString>,
+    home: Option<PathBuf>,
+    platform_config_dir: Option<PathBuf>,
+) -> Vec<(PathBuf, &'static str)> {
+    let config_file = |dir: PathBuf| dir.join("rustqc").join("rustqc.yml");
+    let xdg = xdg_config_home
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| home.map(|h| h.join(".config")))
+        .map(config_file);
+    let mut candidates = Vec::new();
+    if let Some(platform) = platform_config_dir.map(config_file) {
+        if xdg.as_ref() != Some(&platform) {
+            candidates.push((platform, "user, platform config dir"));
+        }
+    }
+    if let Some(xdg) = xdg {
+        candidates.push((xdg, "user"));
+    }
+    candidates
 }
 
 /// Load and deep-merge all discovered config files, returning the final [`Config`].
@@ -1842,6 +1876,36 @@ preseq:
     }
 
     #[test]
+    fn test_user_config_candidates_follow_xdg_on_every_platform() {
+        let home = || Some(PathBuf::from("/home/u"));
+        let file = |dir: &str| Path::new(dir).join("rustqc").join("rustqc.yml");
+        let mac_dir = || Some(PathBuf::from("/home/u/Library/Application Support"));
+
+        // $XDG_CONFIG_HOME wins over ~/.config; the macOS directory stays below it.
+        assert_eq!(
+            user_config_candidates(Some("/xdg".into()), home(), mac_dir()),
+            vec![
+                (
+                    file("/home/u/Library/Application Support"),
+                    "user, platform config dir"
+                ),
+                (file("/xdg"), "user"),
+            ]
+        );
+        // Unset, empty or relative $XDG_CONFIG_HOME falls back to ~/.config.
+        for xdg in [None, Some("".into()), Some("relative/dir".into())] {
+            let got = user_config_candidates(xdg, home(), mac_dir());
+            assert_eq!(got.last(), Some(&(file("/home/u/.config"), "user")));
+        }
+        // On Linux the platform directory is the XDG one: listed once.
+        assert_eq!(
+            user_config_candidates(None, home(), Some(PathBuf::from("/home/u/.config"))),
+            vec![(file("/home/u/.config"), "user")]
+        );
+        assert!(user_config_candidates(None, None, None).is_empty());
+    }
+
+    #[test]
     fn test_collect_config_paths_none() {
         // Temporarily clear RUSTQC_CONFIG so it doesn't interfere
         let saved = std::env::var("RUSTQC_CONFIG").ok();
@@ -1850,7 +1914,10 @@ preseq:
         let paths = collect_config_paths(None);
         // Without explicit config, only auto-discovered XDG paths appear
         for (_path, source) in &paths {
-            assert!(*source == "system" || *source == "user");
+            assert!(matches!(
+                *source,
+                "system" | "user" | "user, platform config dir"
+            ));
         }
 
         // Restore
