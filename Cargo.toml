@@ -43,7 +43,7 @@ plotters-svg = "0.3"
 
 # Configuration
 serde = { version = "1", features = ["derive"] }
-serde_yaml_ng = "0.10"
+serde-saphyr = { version = "3.0.0", default-features = false, features = ["deserialize"] }
 dirs = "7"
 
 # Interval trees

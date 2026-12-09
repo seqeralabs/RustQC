@@ -9,9 +9,19 @@ use crate::Strandedness;
 use anyhow::{Context, Result};
 use clap::ValueEnum;
 use serde::Deserialize;
-use serde_yaml_ng::Value;
+use serde_json::Value;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+
+/// Deserialize a config section, treating an explicit `null` (a bare `rna:` or
+/// `dupradar: ~`) as the section's defaults, as a section with no keys.
+fn null_as_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de> + Default,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
 
 /// Top-level configuration structure.
 ///
@@ -31,6 +41,7 @@ use std::path::{Path, PathBuf};
 pub struct Config {
     /// RNA-Seq QC configuration (matches the `rna` subcommand).
     #[serde(default)]
+    #[serde(deserialize_with = "null_as_default")]
     pub rna: RnaConfig,
 }
 
@@ -115,82 +126,102 @@ pub struct RnaConfig {
 
     /// dupRadar-specific output configuration.
     #[serde(default)]
+    #[serde(deserialize_with = "null_as_default")]
     pub dupradar: DupradarConfig,
 
     /// featureCounts-compatible output configuration.
     #[serde(default)]
+    #[serde(deserialize_with = "null_as_default")]
     pub featurecounts: FeatureCountsConfig,
 
     /// bam_stat tool configuration.
     #[serde(default)]
+    #[serde(deserialize_with = "null_as_default")]
     pub bam_stat: BamStatConfig,
 
     /// infer_experiment tool configuration.
     #[serde(default)]
+    #[serde(deserialize_with = "null_as_default")]
     pub infer_experiment: InferExperimentConfig,
 
     /// read_duplication tool configuration.
     #[serde(default)]
+    #[serde(deserialize_with = "null_as_default")]
     pub read_duplication: ReadDuplicationConfig,
 
     /// read_distribution tool configuration.
     #[serde(default)]
+    #[serde(deserialize_with = "null_as_default")]
     pub read_distribution: ReadDistributionConfig,
 
     /// junction_annotation tool configuration.
     #[serde(default)]
+    #[serde(deserialize_with = "null_as_default")]
     pub junction_annotation: JunctionAnnotationConfig,
 
     /// junction_saturation tool configuration.
     #[serde(default)]
+    #[serde(deserialize_with = "null_as_default")]
     pub junction_saturation: JunctionSaturationConfig,
 
     /// inner_distance tool configuration.
     #[serde(default)]
+    #[serde(deserialize_with = "null_as_default")]
     pub inner_distance: InnerDistanceConfig,
 
     /// samtools flagstat-compatible output configuration.
     #[serde(default)]
+    #[serde(deserialize_with = "null_as_default")]
     pub flagstat: FlagstatConfig,
 
     /// samtools idxstats-compatible output configuration.
     #[serde(default)]
+    #[serde(deserialize_with = "null_as_default")]
     pub idxstats: IdxstatsConfig,
 
     /// TIN (Transcript Integrity Number) tool configuration.
     #[serde(default)]
+    #[serde(deserialize_with = "null_as_default")]
     pub tin: TinConfig,
 
     /// samtools stats-compatible output configuration (SN section).
     #[serde(default)]
+    #[serde(deserialize_with = "null_as_default")]
     pub samtools_stats: SamtoolsStatsConfig,
 
     /// preseq lc_extrap library complexity extrapolation configuration.
     #[serde(default)]
+    #[serde(deserialize_with = "null_as_default")]
     pub preseq: PreseqConfig,
 
     /// Qualimap RNA-Seq QC configuration.
     #[serde(default)]
+    #[serde(deserialize_with = "null_as_default")]
     pub qualimap: QualimapConfig,
 
     /// bigWig genome coverage track configuration.
     #[serde(default)]
+    #[serde(deserialize_with = "null_as_default")]
     pub bigwig: BigwigConfig,
 
     /// split_bam (RSeQC `split_bam.py`) BED region classification configuration.
     #[serde(default)]
+    #[serde(deserialize_with = "null_as_default")]
     pub split_bam: SplitBamConfig,
 
     /// CRAM input handling.
     #[serde(default)]
+    #[serde(deserialize_with = "null_as_default")]
     pub cram: CramConfig,
 
     /// Gene body coverage (RSeQC geneBody_coverage) configuration.
     #[serde(default)]
+    #[serde(deserialize_with = "null_as_default")]
     pub gene_body_coverage: GeneBodyCoverageConfig,
 
     /// Read GC distribution (RSeQC read_GC) configuration.
     #[serde(default)]
+    #[serde(deserialize_with = "null_as_default")]
     pub read_gc: ReadGcConfig,
 }
 
@@ -1107,12 +1138,57 @@ impl Config {
     /// [`load_merged_config`] instead.
     #[allow(dead_code)]
     pub fn from_file(path: &Path) -> Result<Self> {
-        let contents = std::fs::read_to_string(path)
-            .with_context(|| format!("Failed to read config file: {}", path.display()))?;
-        let config: Config = serde_yaml_ng::from_str(&contents)
-            .with_context(|| format!("Failed to parse config file: {}", path.display()))?;
-        Ok(config)
+        let layer = read_yaml_layer(path)?;
+        config_from_merged(layer)
     }
+}
+
+// ============================================================================
+// YAML parsing
+// ============================================================================
+
+/// serde-saphyr options chosen so that valid configs are read exactly as they
+/// were with the previous parser (`serde_yaml_ng`).
+///
+/// - Booleans are YAML 1.2 only: `yes`/`no`/`on`/`off`/`y`/`n` stay strings
+///   (so `chrY: Y` in `chromosome_mapping` is the string `Y`, not `true`).
+/// - Integers with redundant leading zeros (`007`), underscore separators
+///   (`1_000`) and upper-case radix prefixes (`0X1F`) stay strings.
+/// - Plain `null`/`~`/empty scalars are accepted for string targets as their text.
+/// - Merge keys (`<<`) are ordinary keys, as before.
+/// - Duplicate keys remain an error.
+fn yaml_options() -> serde_saphyr::Options {
+    let mut options = serde_saphyr::Options::default();
+    options.strict_booleans = true;
+    options.leading_zero_numbers_as_strings = true;
+    options.allow_numeric_underscores = false;
+    options.lowercase_radix_prefixes_only = true;
+    options.null_as_string = true;
+    options.merge_keys = serde_saphyr::options::MergeKeyPolicy::AsOrdinary;
+    options
+}
+
+/// Parse a YAML string into `T` with [`yaml_options`].
+fn parse_yaml<T: serde::de::DeserializeOwned>(input: &str) -> Result<T, serde_saphyr::Error> {
+    serde_saphyr::from_str_with_options(input, yaml_options())
+}
+
+/// Read one config file into a generic value (one merge layer).
+fn read_yaml_layer(path: &Path) -> Result<Value> {
+    let contents = std::fs::read_to_string(path)
+        .with_context(|| format!("Failed to read config file: {}", path.display()))?;
+    parse_yaml(&contents)
+        .with_context(|| format!("Failed to parse config file: {}", path.display()))
+}
+
+/// Turn a merged layer value into a [`Config`]; an empty document (null) means defaults.
+fn config_from_merged(merged: Value) -> Result<Config> {
+    let merged = if merged.is_null() {
+        Value::Object(serde_json::Map::new())
+    } else {
+        merged
+    };
+    serde_json::from_value(merged).context("Failed to deserialize merged configuration")
 }
 
 // ============================================================================
@@ -1126,7 +1202,7 @@ impl Config {
 /// corresponding value in `base`.
 fn deep_merge(base: &mut Value, overlay: Value) {
     match (base, overlay) {
-        (Value::Mapping(base_map), Value::Mapping(overlay_map)) => {
+        (Value::Object(base_map), Value::Object(overlay_map)) => {
             for (key, overlay_val) in overlay_map {
                 if let Some(base_val) = base_map.get_mut(&key) {
                     deep_merge(base_val, overlay_val);
@@ -1202,17 +1278,12 @@ pub fn load_merged_config(
         return Ok((Config::default(), vec![]));
     }
 
-    let mut merged = Value::Mapping(serde_yaml_ng::Mapping::new());
+    let mut merged = Value::Object(serde_json::Map::new());
     for (path, _source) in &paths {
-        let contents = std::fs::read_to_string(path)
-            .with_context(|| format!("Failed to read config file: {}", path.display()))?;
-        let layer: Value = serde_yaml_ng::from_str(&contents)
-            .with_context(|| format!("Failed to parse config file: {}", path.display()))?;
-        deep_merge(&mut merged, layer);
+        deep_merge(&mut merged, read_yaml_layer(path)?);
     }
 
-    let config: Config =
-        serde_yaml_ng::from_value(merged).context("Failed to deserialize merged configuration")?;
+    let config = config_from_merged(merged)?;
     config.rna.validate().with_context(|| {
         let files: Vec<String> = paths.iter().map(|(p, _)| p.display().to_string()).collect();
         format!("Invalid configuration (from {})", files.join(", "))
@@ -1422,13 +1493,13 @@ mod tests {
         assert_eq!(default.split_bam.active_bed(), None);
 
         let yaml = "rna:\n  split_bam:\n    bed: rrna.bed\n    write_bams: true\n";
-        let config: Config = serde_yaml_ng::from_str(yaml).unwrap();
+        let config: Config = parse_yaml(yaml).unwrap();
         assert_eq!(config.rna.split_bam.active_bed(), Some("rrna.bed"));
         assert!(config.rna.split_bam.write_bams);
         assert!(config.rna.any_rseqc_output());
 
         let yaml = "rna:\n  split_bam:\n    enabled: false\n    bed: rrna.bed\n";
-        let config: Config = serde_yaml_ng::from_str(yaml).unwrap();
+        let config: Config = parse_yaml(yaml).unwrap();
         assert_eq!(config.rna.split_bam.active_bed(), None);
     }
 
@@ -1440,7 +1511,7 @@ chromosome_mapping:
   chrMT: "MT"
   chr1: "1"
 "#;
-        let config: RnaConfig = serde_yaml_ng::from_str(yaml).unwrap();
+        let config: RnaConfig = parse_yaml(yaml).unwrap();
         let err = config.validate().unwrap_err().to_string();
         assert!(err.contains("'MT' <- chrM, chrMT"), "{err}");
 
@@ -1457,7 +1528,7 @@ chromosome_mapping:
   chrM: "MT"
   chr1: "1"
 "#;
-        let config: RnaConfig = serde_yaml_ng::from_str(yaml).unwrap();
+        let config: RnaConfig = parse_yaml(yaml).unwrap();
         config.validate().unwrap();
         assert_eq!(config.alignment_to_gtf_mapping().len(), 2);
     }
@@ -1488,7 +1559,7 @@ rna:
   bam_stat:
     enabled: false
 "#;
-        let config: Config = serde_yaml_ng::from_str(yaml).unwrap();
+        let config: Config = parse_yaml(yaml).unwrap();
         assert_eq!(config.rna.chromosome_prefix, Some("chr".to_string()));
         assert_eq!(config.rna.stranded, Some(Strandedness::Reverse));
         assert_eq!(config.rna.paired, Some(true));
@@ -1497,7 +1568,7 @@ rna:
 
     #[test]
     fn test_empty_top_level_config() {
-        let config: Config = serde_yaml_ng::from_str("").unwrap();
+        let config: Config = parse_yaml("").unwrap();
         // rna section defaults to RnaConfig::default()
         assert!(config.rna.chromosome_mapping.is_empty());
         assert!(config.rna.bam_stat.enabled);
@@ -1512,7 +1583,7 @@ rna:
 future_subcommand:
   key: value
 "#;
-        let config: Config = serde_yaml_ng::from_str(yaml).unwrap();
+        let config: Config = parse_yaml(yaml).unwrap();
         assert_eq!(config.rna.chromosome_prefix, Some("chr".to_string()));
     }
 
@@ -1520,7 +1591,7 @@ future_subcommand:
 
     #[test]
     fn test_empty_rna_config() {
-        let config: RnaConfig = serde_yaml_ng::from_str("").unwrap();
+        let config: RnaConfig = parse_yaml("").unwrap();
         assert!(config.chromosome_mapping.is_empty());
         assert!(!config.has_chromosome_mapping());
         // stranded/paired default to None (defer to CLI)
@@ -1558,36 +1629,36 @@ future_subcommand:
     #[test]
     fn test_stranded_paired_config() {
         // Defaults: None (defer to CLI)
-        let config: RnaConfig = serde_yaml_ng::from_str("").unwrap();
+        let config: RnaConfig = parse_yaml("").unwrap();
         assert_eq!(config.stranded, None);
         assert_eq!(config.paired, None);
 
         // Explicit values
         let yaml = "stranded: reverse\npaired: true\n";
-        let config: RnaConfig = serde_yaml_ng::from_str(yaml).unwrap();
+        let config: RnaConfig = parse_yaml(yaml).unwrap();
         assert_eq!(config.stranded, Some(Strandedness::Reverse));
         assert_eq!(config.paired, Some(true));
 
         // Unstranded is a valid explicit value
         let yaml = "stranded: unstranded\npaired: false\n";
-        let config: RnaConfig = serde_yaml_ng::from_str(yaml).unwrap();
+        let config: RnaConfig = parse_yaml(yaml).unwrap();
         assert_eq!(config.stranded, Some(Strandedness::Unstranded));
         assert_eq!(config.paired, Some(false));
 
         // Forward stranded
         let yaml = "stranded: forward\n";
-        let config: RnaConfig = serde_yaml_ng::from_str(yaml).unwrap();
+        let config: RnaConfig = parse_yaml(yaml).unwrap();
         assert_eq!(config.stranded, Some(Strandedness::Forward));
     }
 
     #[test]
     fn test_flat_output_config() {
         let yaml = "flat_output: true\n";
-        let config: RnaConfig = serde_yaml_ng::from_str(yaml).unwrap();
+        let config: RnaConfig = parse_yaml(yaml).unwrap();
         assert!(config.flat_output);
 
         let yaml = "flat_output: false\n";
-        let config: RnaConfig = serde_yaml_ng::from_str(yaml).unwrap();
+        let config: RnaConfig = parse_yaml(yaml).unwrap();
         assert!(!config.flat_output);
     }
 
@@ -1600,7 +1671,7 @@ chromosome_mapping:
   chrX: "X"
   chrM: "MT"
 "#;
-        let config: RnaConfig = serde_yaml_ng::from_str(yaml).unwrap();
+        let config: RnaConfig = parse_yaml(yaml).unwrap();
         assert_eq!(config.chromosome_mapping.len(), 4);
         assert_eq!(config.chromosome_mapping.get("chr1").unwrap(), "1");
         assert_eq!(config.chromosome_mapping.get("chrM").unwrap(), "MT");
@@ -1619,7 +1690,7 @@ future_setting: true
 another_section:
   key: value
 "#;
-        let config: RnaConfig = serde_yaml_ng::from_str(yaml).unwrap();
+        let config: RnaConfig = parse_yaml(yaml).unwrap();
         assert_eq!(config.chromosome_mapping.len(), 1);
     }
 
@@ -1634,7 +1705,7 @@ featurecounts:
   summary_file: false
   biotype_attribute: "gene_type"
 "#;
-        let config: RnaConfig = serde_yaml_ng::from_str(yaml).unwrap();
+        let config: RnaConfig = parse_yaml(yaml).unwrap();
         assert!(config.dupradar.dup_matrix);
         assert!(!config.dupradar.boxplot);
         assert!(config.featurecounts.counts_file);
@@ -1654,7 +1725,7 @@ dupradar:
   multiqc_intercept: false
   multiqc_curve: false
 "#;
-        let config: RnaConfig = serde_yaml_ng::from_str(yaml).unwrap();
+        let config: RnaConfig = parse_yaml(yaml).unwrap();
         assert!(!config.any_dupradar_output());
     }
 
@@ -1676,7 +1747,7 @@ junction_saturation:
 inner_distance:
   enabled: false
 "#;
-        let config: RnaConfig = serde_yaml_ng::from_str(yaml).unwrap();
+        let config: RnaConfig = parse_yaml(yaml).unwrap();
         assert!(!config.bam_stat.enabled);
         assert!(!config.infer_experiment.enabled);
         assert!(!config.read_duplication.enabled);
@@ -1705,7 +1776,7 @@ inner_distance:
   upper_bound: 500
   step: 10
 "#;
-        let config: RnaConfig = serde_yaml_ng::from_str(yaml).unwrap();
+        let config: RnaConfig = parse_yaml(yaml).unwrap();
         assert_eq!(config.infer_experiment.sample_size, Some(500_000));
         assert_eq!(config.junction_saturation.min_coverage, Some(5));
         assert_eq!(config.junction_saturation.percentile_floor, Some(10));
@@ -1731,7 +1802,7 @@ preseq:
   max_terms: 50
   defects: true
 "#;
-        let config: RnaConfig = serde_yaml_ng::from_str(yaml).unwrap();
+        let config: RnaConfig = parse_yaml(yaml).unwrap();
         assert!(config.preseq.enabled);
         assert_eq!(config.preseq.seed, 1);
         assert_eq!(config.preseq.max_segment_length, 500_000);
@@ -1743,28 +1814,119 @@ preseq:
         assert!(config.preseq.defects);
     }
 
+    // --- Tests for YAML parsing behaviour (must match the previous serde_yaml_ng reading) ---
+
+    /// Parse a YAML document through the same path as one config layer.
+    fn config_from_yaml(yaml: &str) -> Result<Config> {
+        config_from_merged(parse_yaml::<Value>(yaml)?)
+    }
+
+    #[test]
+    fn test_yaml_1_1_booleans_stay_strings() {
+        // `Y`/`N`/`yes`/`on` must not turn into booleans: chrY is a real chromosome.
+        let config = config_from_yaml(
+            "rna:\n  sample_name: yes\n  chromosome_mapping:\n    chrY: Y\n    chrN: N\n    chrOn: on\n",
+        )
+        .unwrap();
+        assert_eq!(config.rna.sample_name.as_deref(), Some("yes"));
+        assert_eq!(config.rna.chromosome_mapping["chrY"], "Y");
+        assert_eq!(config.rna.chromosome_mapping["chrN"], "N");
+        assert_eq!(config.rna.chromosome_mapping["chrOn"], "on");
+        // ... and are still rejected for real boolean fields.
+        assert!(config_from_yaml("rna:\n  dupradar:\n    dup_matrix: yes\n").is_err());
+    }
+
+    #[test]
+    fn test_yaml_odd_numeric_spellings_stay_strings() {
+        let config = config_from_yaml(
+            "rna:\n  chromosome_mapping:\n    chr1: 007\n    chr2: 1_000\n    chr3: 0X1F\n",
+        );
+        // Strings in a string-typed map are fine; they are not read as numbers.
+        let config = config.unwrap();
+        assert_eq!(config.rna.chromosome_mapping["chr1"], "007");
+        assert_eq!(config.rna.chromosome_mapping["chr2"], "1_000");
+        assert_eq!(config.rna.chromosome_mapping["chr3"], "0X1F");
+        // Integer fields do not accept them either.
+        assert!(config_from_yaml("rna:\n  preseq:\n    seed: 1_000\n").is_err());
+        assert!(config_from_yaml("rna:\n  preseq:\n    seed: 0X1F\n").is_err());
+        assert_eq!(
+            config_from_yaml("rna:\n  preseq:\n    seed: 0x1F\n")
+                .unwrap()
+                .rna
+                .preseq
+                .seed,
+            31
+        );
+    }
+
+    #[test]
+    fn test_yaml_numeric_chromosome_keys() {
+        let config =
+            config_from_yaml("rna:\n  chromosome_mapping:\n    1: chr1\n    2: chr2\n").unwrap();
+        assert_eq!(config.rna.chromosome_mapping["1"], "chr1");
+        assert_eq!(config.rna.chromosome_mapping["2"], "chr2");
+    }
+
+    #[test]
+    fn test_yaml_empty_and_null_documents_give_defaults() {
+        for yaml in [
+            "",
+            "# only a comment\n",
+            "---\n",
+            "~\n",
+            "rna:\n",
+            "rna: ~\n",
+        ] {
+            let config = config_from_yaml(yaml).unwrap_or_else(|e| panic!("{yaml:?}: {e:#}"));
+            assert!(config.rna.chromosome_mapping.is_empty(), "{yaml:?}");
+        }
+        let config = config_from_yaml("rna:\n  dupradar: ~\n  preseq:\n").unwrap();
+        assert!(config.rna.preseq.enabled);
+    }
+
+    #[test]
+    fn test_yaml_duplicate_keys_are_rejected() {
+        assert!(config_from_yaml("rna:\n  sample_name: a\n  sample_name: b\n").is_err());
+        assert!(config_from_yaml("rna:\n  sample_name: a\nrna:\n  sample_name: b\n").is_err());
+    }
+
+    #[test]
+    fn test_yaml_merge_key_is_an_ordinary_key() {
+        // `<<` is not expanded (as before): the anchor's keys are not merged in.
+        let config = config_from_yaml(
+            "base: &b\n  seed: 7\nrna:\n  preseq:\n    <<: *b\n    max_terms: 9\n",
+        )
+        .unwrap();
+        assert_eq!(config.rna.preseq.max_terms, 9);
+        assert_ne!(config.rna.preseq.seed, 7);
+    }
+
+    #[test]
+    fn test_yaml_multiple_documents_are_rejected() {
+        assert!(config_from_yaml("rna:\n  sample_name: a\n---\nrna:\n  sample_name: b\n").is_err());
+    }
+
     // --- Tests for deep_merge ---
 
     #[test]
     fn test_deep_merge_leaf_override() {
-        let mut base: Value = serde_yaml_ng::from_str("a: 1\nb: 2").unwrap();
-        let overlay: Value = serde_yaml_ng::from_str("b: 99").unwrap();
+        let mut base: Value = parse_yaml("a: 1\nb: 2").unwrap();
+        let overlay: Value = parse_yaml("b: 99").unwrap();
         deep_merge(&mut base, overlay);
-        let result: std::collections::HashMap<String, i64> =
-            serde_yaml_ng::from_value(base).unwrap();
+        let result: std::collections::HashMap<String, i64> = serde_json::from_value(base).unwrap();
         assert_eq!(result["a"], 1);
         assert_eq!(result["b"], 99);
     }
 
     #[test]
     fn test_deep_merge_nested_preserves_siblings() {
-        let mut base: Value = serde_yaml_ng::from_str(
+        let mut base: Value = parse_yaml(
             "rna:\n  preseq:\n    seed: 1\n    n_bootstraps: 200\n  tin:\n    enabled: false",
         )
         .unwrap();
-        let overlay: Value = serde_yaml_ng::from_str("rna:\n  preseq:\n    seed: 42").unwrap();
+        let overlay: Value = parse_yaml("rna:\n  preseq:\n    seed: 42").unwrap();
         deep_merge(&mut base, overlay);
-        let config: Config = serde_yaml_ng::from_value(base).unwrap();
+        let config: Config = serde_json::from_value(base).unwrap();
         assert_eq!(config.rna.preseq.seed, 42);
         assert_eq!(config.rna.preseq.n_bootstraps, 200);
         assert!(!config.rna.tin.enabled);
@@ -1772,53 +1934,46 @@ preseq:
 
     #[test]
     fn test_deep_merge_sequence_replaces() {
-        let mut base: Value = serde_yaml_ng::from_str("items:\n  - a\n  - b").unwrap();
-        let overlay: Value = serde_yaml_ng::from_str("items:\n  - x").unwrap();
+        let mut base: Value = parse_yaml("items:\n  - a\n  - b").unwrap();
+        let overlay: Value = parse_yaml("items:\n  - x").unwrap();
         deep_merge(&mut base, overlay);
-        let m = base.as_mapping().unwrap();
-        let items = m
-            .get(Value::String("items".into()))
-            .unwrap()
-            .as_sequence()
-            .unwrap();
+        let m = base.as_object().unwrap();
+        let items = m.get("items").unwrap().as_array().unwrap();
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].as_str().unwrap(), "x");
     }
 
     #[test]
     fn test_deep_merge_empty_overlay() {
-        let mut base: Value = serde_yaml_ng::from_str("a: 1\nb: 2").unwrap();
-        let overlay = Value::Mapping(serde_yaml_ng::Mapping::new());
+        let mut base: Value = parse_yaml("a: 1\nb: 2").unwrap();
+        let overlay = Value::Object(serde_json::Map::new());
         deep_merge(&mut base, overlay);
-        let result: std::collections::HashMap<String, i64> =
-            serde_yaml_ng::from_value(base).unwrap();
+        let result: std::collections::HashMap<String, i64> = serde_json::from_value(base).unwrap();
         assert_eq!(result["a"], 1);
         assert_eq!(result["b"], 2);
     }
 
     #[test]
     fn test_deep_merge_adds_new_keys() {
-        let mut base: Value = serde_yaml_ng::from_str("a: 1").unwrap();
-        let overlay: Value = serde_yaml_ng::from_str("b: 2").unwrap();
+        let mut base: Value = parse_yaml("a: 1").unwrap();
+        let overlay: Value = parse_yaml("b: 2").unwrap();
         deep_merge(&mut base, overlay);
-        let result: std::collections::HashMap<String, i64> =
-            serde_yaml_ng::from_value(base).unwrap();
+        let result: std::collections::HashMap<String, i64> = serde_json::from_value(base).unwrap();
         assert_eq!(result["a"], 1);
         assert_eq!(result["b"], 2);
     }
 
     #[test]
     fn test_deep_merge_three_layers() {
-        let mut base: Value = serde_yaml_ng::from_str(
-            "rna:\n  preseq:\n    seed: 1\n    n_bootstraps: 100\n    max_terms: 50",
-        )
-        .unwrap();
+        let mut base: Value =
+            parse_yaml("rna:\n  preseq:\n    seed: 1\n    n_bootstraps: 100\n    max_terms: 50")
+                .unwrap();
         let layer2: Value =
-            serde_yaml_ng::from_str("rna:\n  preseq:\n    seed: 2\n    n_bootstraps: 200").unwrap();
-        let layer3: Value = serde_yaml_ng::from_str("rna:\n  preseq:\n    seed: 3").unwrap();
+            parse_yaml("rna:\n  preseq:\n    seed: 2\n    n_bootstraps: 200").unwrap();
+        let layer3: Value = parse_yaml("rna:\n  preseq:\n    seed: 3").unwrap();
         deep_merge(&mut base, layer2);
         deep_merge(&mut base, layer3);
-        let config: Config = serde_yaml_ng::from_value(base).unwrap();
+        let config: Config = serde_json::from_value(base).unwrap();
         assert_eq!(config.rna.preseq.seed, 3);
         assert_eq!(config.rna.preseq.n_bootstraps, 200);
         assert_eq!(config.rna.preseq.max_terms, 50);
@@ -1860,12 +2015,12 @@ preseq:
     }
 
     fn rna(yaml: &str) -> RnaConfig {
-        serde_yaml_ng::from_str(yaml).unwrap()
+        parse_yaml(yaml).unwrap()
     }
 
     #[test]
     fn test_bigwig_config() {
-        let cfg: RnaConfig = serde_yaml_ng::from_str("bigwig: {}").unwrap();
+        let cfg: RnaConfig = parse_yaml("bigwig: {}").unwrap();
         assert!(cfg.bigwig.enabled);
         assert!(cfg.bigwig.split && cfg.bigwig.du && !cfg.bigwig.bga);
         assert_eq!(
@@ -1875,7 +2030,7 @@ preseq:
         assert_eq!(cfg.bigwig.tracks_for(Strandedness::Reverse).len(), 3);
 
         let yaml = "bigwig:\n  tracks: [forward]\n  split: false\n  du: false\n  scale: 0.5\n  bga: true\n  read_end: 3p\n  fragment_size: 150\n";
-        let cfg: RnaConfig = serde_yaml_ng::from_str(yaml).unwrap();
+        let cfg: RnaConfig = parse_yaml(yaml).unwrap();
         let bw = &cfg.bigwig;
         assert_eq!(
             bw.tracks_for(Strandedness::Unstranded),
@@ -1905,7 +2060,7 @@ preseq:
                 want
             );
         }
-        assert!(serde_yaml_ng::from_str::<RnaConfig>("cram:\n  decode_md: sometimes").is_err());
+        assert!(parse_yaml::<RnaConfig>("cram:\n  decode_md: sometimes").is_err());
     }
 
     #[test]
@@ -1986,7 +2141,7 @@ preseq:
     fn test_tools_config_list() {
         let c = rna("tools: [samtools_stats, read_gc]\n");
         assert_eq!(c.tools, Some(vec![Tool::SamtoolsStats, Tool::ReadGc]));
-        let err = serde_yaml_ng::from_str::<RnaConfig>("tools: [samtools-stats]")
+        let err = parse_yaml::<RnaConfig>("tools: [samtools-stats]")
             .unwrap_err()
             .to_string();
         assert!(err.contains("samtools_stats"), "{err}");
