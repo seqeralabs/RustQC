@@ -652,6 +652,60 @@ fn test_count_values_exact() {
     let _ = fs::remove_dir_all(outdir);
 }
 
+/// The user config is read from `$XDG_CONFIG_HOME`, else `~/.config`, on
+/// every platform (macOS included), as the configuration docs describe.
+#[test]
+fn test_user_config_follows_xdg_paths() {
+    let root = unique_test_dir("xdg-config");
+    let write_config = |dir: &Path, sample: &str| {
+        let dir = dir.join("rustqc");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("rustqc.yml"),
+            format!("rna:\n  sample_name: {sample}\n"),
+        )
+        .unwrap();
+    };
+    let home = root.join("home");
+    write_config(&home.join(".config"), "from_home");
+    let xdg = root.join("xdg");
+    write_config(&xdg, "from_xdg");
+
+    for (xdg_config_home, expected) in [(Some(&xdg), "from_xdg"), (None, "from_home")] {
+        let outdir = root.join(format!("out_{expected}"));
+        let mut cmd = Command::new(rustqc_binary());
+        cmd.args([
+            "rna",
+            "tests/data/test.bam",
+            "--tools",
+            "flagstat",
+            "--outdir",
+        ])
+        .arg(&outdir)
+        .env("HOME", &home)
+        .env("XDG_CONFIG_DIRS", root.join("no-system-config"))
+        .env_remove("RUSTQC_CONFIG")
+        .env_remove("XDG_CONFIG_HOME");
+        if let Some(dir) = xdg_config_home {
+            cmd.env("XDG_CONFIG_HOME", dir);
+        }
+        let out = cmd.output().expect("Failed to execute rustqc");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            relative_files(&outdir),
+            vec![
+                PathBuf::from("CITATIONS.md"),
+                PathBuf::from(format!("samtools/{expected}.flagstat")),
+            ]
+        );
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
 // ===================================================================
 // Multi-BAM tests
 // ===================================================================
