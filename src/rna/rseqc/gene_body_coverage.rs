@@ -410,6 +410,8 @@ pub fn write_gene_body_r_script(
         .map(|v| format!("{v:.10}"))
         .collect();
 
+    let sample_name = super::common::r_symbol(sample_name);
+    let output_prefix = super::common::r_string(output_prefix);
     writeln!(out, "{}<- c({})", sample_name, normalised.join(","))?;
     writeln!(out, "x <- 1:{NUM_BINS}")?;
     writeln!(out, "pdf(\"{output_prefix}.geneBodyCoverage.curves.pdf\")")?;

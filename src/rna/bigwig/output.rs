@@ -24,7 +24,8 @@ pub fn track_file_name(sample_name: &str, track: BigwigTrack) -> String {
 /// Write every track in `result` to `outdir`.
 ///
 /// Returns each track with its path and whether it was written: a track with
-/// no intervals is skipped, as a bigWig cannot hold an empty track.
+/// no intervals is skipped, as a bigWig cannot hold an empty track, and any
+/// file left at its path by an earlier run is removed.
 pub fn write_bigwig_tracks(
     outdir: &Path,
     sample_name: &str,
@@ -77,8 +78,18 @@ fn write_track(
                 .or_insert_with(|| scaled_depth(depth, scale));
             (tid, start, end, value)
         });
-    write_bigwig(path, chrom_sizes, intervals)
-        .with_context(|| format!("Failed to write bigWig: {}", path.display()))
+    let written = write_bigwig(path, chrom_sizes, intervals)
+        .with_context(|| format!("Failed to write bigWig: {}", path.display()))?;
+    if !written {
+        match std::fs::remove_file(path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(e)
+                    .with_context(|| format!("Failed to remove stale bigWig: {}", path.display()));
+            }
+            _ => {}
+        }
+    }
+    Ok(written)
 }
 
 #[cfg(test)]
@@ -104,5 +115,11 @@ mod tests {
         assert_eq!(out.len(), 1);
         assert!(!out[0].2);
         assert!(!out[0].1.exists());
+
+        // A bigWig left by an earlier run must not survive next to the new outputs.
+        std::fs::write(&out[0].1, b"stale").unwrap();
+        let out = write_bigwig_tracks(&dir, "s", &result, 1.0, false).unwrap();
+        assert!(!out[0].2);
+        assert!(!out[0].1.exists(), "stale bigWig was not removed");
     }
 }

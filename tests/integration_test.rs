@@ -2357,6 +2357,154 @@ fn test_read_gc_matches_rseqc_on_real_sequences() {
 }
 
 // ===================================================================
+// Names with quotes or markup, the report date, output directories
+// ===================================================================
+
+/// Whether every quote and backtick on each line of an R script is closed.
+fn r_lines_balanced(script: &str) -> bool {
+    script.lines().all(|line| {
+        let mut open: Option<char> = None;
+        let mut chars = line.chars();
+        while let Some(c) = chars.next() {
+            match open {
+                None if c == '#' => break,
+                None if matches!(c, '\'' | '"' | '`') => open = Some(c),
+                None => {}
+                Some(_) if c == '\\' => {
+                    chars.next();
+                }
+                Some(q) if c == q => open = None,
+                Some(_) => {}
+            }
+        }
+        open.is_none()
+    })
+}
+
+/// A BAM whose name holds quotes and HTML markup still yields well-formed R
+/// scripts and a well-formed Qualimap report.
+#[test]
+fn test_quotes_and_markup_in_names_are_escaped() {
+    let root = unique_test_dir("odd-names");
+    let bam = root.join(r#"o'b "a<b&c".bam"#);
+    fs::copy("tests/data/test.bam", &bam).unwrap();
+    fs::copy("tests/data/test.bam.bai", format!("{}.bai", bam.display())).unwrap();
+    let (outdir, out) = run_tools(
+        "odd-names-out",
+        bam.to_str().unwrap(),
+        &["--gtf", "tests/data/test.gtf", "--skip-dup-check"],
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let scripts: Vec<PathBuf> = relative_files(&outdir)
+        .into_iter()
+        .filter(|f| f.extension().is_some_and(|e| e == "r"))
+        .collect();
+    assert!(scripts.len() >= 4, "R scripts: {scripts:?}");
+    for script in &scripts {
+        let text = fs::read_to_string(outdir.join(script)).unwrap();
+        assert!(r_lines_balanced(&text), "{}:\n{text}", script.display());
+    }
+
+    let html = fs::read_to_string(outdir.join("qualimap/qualimapReport.html")).unwrap();
+    assert!(html.contains("o&#39;b &quot;a&lt;b&amp;c&quot;"), "{html}");
+    assert!(!html.contains("a<b&c"));
+    fs::remove_dir_all(root).unwrap();
+    fs::remove_dir_all(outdir).unwrap();
+}
+
+/// `--sample-name` must be a single file-name component.
+#[test]
+fn test_sample_name_with_path_components_is_rejected() {
+    for name in ["a/b", r"a\b", "..", ""] {
+        let (dir, out) = run_tools(
+            "bad-sample-name",
+            "tests/data/test.bam",
+            &["--tools", "flagstat", "--sample-name", name],
+        );
+        assert!(!out.status.success(), "--sample-name {name:?} was accepted");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains("Invalid sample name"), "{stderr}");
+        assert!(!dir.join("samtools").exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+/// The Qualimap report shows local time (here UTC+14 from `TZ`) without
+/// running a `date` binary from `PATH`.
+#[test]
+fn test_qualimap_report_date_is_local_time_without_date_binary() {
+    let root = unique_test_dir("qm-date");
+    let empty_path = root.join("empty-path");
+    fs::create_dir_all(&empty_path).unwrap();
+    let outdir = root.join("out");
+    let utc_plus_14 = jiff::tz::TimeZone::fixed(jiff::tz::offset(14));
+    let local_minute = || {
+        jiff::Timestamp::now()
+            .to_zoned_datetime(utc_plus_14.clone())
+            .strftime("%Y/%m/%d %H:%M")
+            .to_string()
+    };
+    let before = local_minute();
+    let out = Command::new(rustqc_binary())
+        .args(["rna", "tests/data/test.bam", "--gtf", "tests/data/test.gtf"])
+        .args(["--tools", "qualimap", "--outdir"])
+        .arg(&outdir)
+        .env("PATH", &empty_path)
+        .env("TZ", "RQC-14")
+        .output()
+        .expect("Failed to execute rustqc");
+    let after = local_minute();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let html = fs::read_to_string(outdir.join("qualimap/qualimapReport.html")).unwrap();
+    let label = "Analysis date: </td><td class=\"column2\">";
+    let start = html.find(label).expect("no analysis date") + label.len();
+    let date = &html[start..start + 16];
+    assert!(
+        date == before || date == after,
+        "report date {date}, expected {before} (UTC+14)"
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// An output directory that cannot be created is named in the error.
+#[test]
+fn test_unwritable_output_directory_is_named() {
+    let outdir = unique_test_dir("blocked-rseqc");
+    fs::write(outdir.join("rseqc"), b"not a directory").unwrap();
+    let out = Command::new(rustqc_binary())
+        .args([
+            "rna",
+            "tests/data/test.bam",
+            "--tools",
+            "bam_stat",
+            "--outdir",
+        ])
+        .arg(&outdir)
+        .output()
+        .expect("Failed to execute rustqc");
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let expected = outdir.join("rseqc").join("bam_stat");
+    assert!(
+        stderr.contains(&format!(
+            "Failed to create output directory: {}",
+            expected.display()
+        )),
+        "{stderr}"
+    );
+    fs::remove_dir_all(outdir).unwrap();
+}
+
+// ===================================================================
 // No-genic-reads diagnostic
 // ===================================================================
 
