@@ -3,6 +3,7 @@
 //! Produces JFreeChart-style plots matching Qualimap's visual output:
 //! coverage profile line charts, coverage histogram, and pie charts.
 
+use crate::rna::fonts::TextBackend;
 use anyhow::{Context, Result};
 use log::debug;
 use plotters::prelude::*;
@@ -80,7 +81,8 @@ pub fn coverage_profile_plot(
 ) -> Result<()> {
     // PNG output
     {
-        let root = BitMapBackend::new(output_path, (s(WIDTH), s(HEIGHT))).into_drawing_area();
+        let root = TextBackend::new(BitMapBackend::new(output_path, (s(WIDTH), s(HEIGHT))))
+            .into_drawing_area();
         render_coverage_profile(&root, profile, title, sample_name, SCALE as f64)?;
         root.present()
             .context("Failed to write coverage profile PNG")?;
@@ -215,7 +217,8 @@ pub fn coverage_histogram_plot(
 ) -> Result<()> {
     // PNG output
     {
-        let root = BitMapBackend::new(output_path, (s(WIDTH), s(HEIGHT))).into_drawing_area();
+        let root = TextBackend::new(BitMapBackend::new(output_path, (s(WIDTH), s(HEIGHT))))
+            .into_drawing_area();
         render_coverage_histogram(&root, histogram, sample_name, SCALE as f64)?;
         root.present()
             .context("Failed to write coverage histogram PNG")?;
@@ -454,7 +457,8 @@ fn pie_chart(
 ) -> Result<()> {
     // PNG output
     {
-        let root = BitMapBackend::new(output_path, (s(WIDTH), s(HEIGHT))).into_drawing_area();
+        let root = TextBackend::new(BitMapBackend::new(output_path, (s(WIDTH), s(HEIGHT))))
+            .into_drawing_area();
         render_pie_chart(&root, title, sample_name, slices, SCALE as f64)?;
         root.present().context("Failed to write pie chart PNG")?;
     }

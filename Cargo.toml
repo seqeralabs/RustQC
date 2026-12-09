@@ -37,6 +37,7 @@ ouroboros = "0.18"
 # Plotting
 # Pure-Rust text rendering (ab_glyph + bundled DejaVu Sans, see src/rna/fonts.rs); no fontconfig/freetype.
 plotters = { version = "0.3", default-features = false, features = ["ab_glyph", "bitmap_backend", "bitmap_encoder", "svg_backend", "all_series", "all_elements", "full_palette"] }
+ab_glyph = "0.2"
 plotters-backend = "0.3"
 plotters-svg = "0.3"
 
@@ -50,6 +51,9 @@ coitrees = "0.4"
 
 # Parallelism
 rayon = "1.12"
+
+# Fast non-cryptographic hasher for the per-read hash maps
+rustc-hash = "2.1"
 
 # Random number generation
 rand = "0.10"

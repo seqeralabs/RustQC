@@ -11,7 +11,9 @@
 //!   is one fragment (numReads=2), other groups are skipped
 //! - Junction motif extraction from read sequence at N-operation boundaries
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
+
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::rna::bam;
 use crate::rna::bam::record::Cigar;
@@ -83,7 +85,7 @@ struct MateData {
     /// M-only aligned blocks (0-based half-open).
     m_blocks: Vec<(i32, i32)>,
     /// Genes whose exons enclose ALL M-blocks of this mate.
-    enclosing_genes: HashSet<u32>,
+    enclosing_genes: FxHashSet<u32>,
     /// Cached per-block tree query results for this mate.
     cached_hits: Vec<CachedBlockHits>,
     /// Whether this mate is on the reverse strand (flag 0x10).
@@ -199,7 +201,7 @@ impl QualimapCounters {
 #[derive(Debug, Clone, Default)]
 pub struct JunctionMotifCounts {
     /// Counts keyed by (donor_2bp, acceptor_2bp) as uppercase ASCII.
-    pub counts: HashMap<([u8; 2], [u8; 2]), u64>,
+    pub counts: FxHashMap<([u8; 2], [u8; 2]), u64>,
 }
 
 impl JunctionMotifCounts {
@@ -233,9 +235,10 @@ pub struct QualimapAccum {
     /// Junction splice motif counts.
     pub junction_motifs: JunctionMotifCounts,
     /// Proper-pair records waiting for the rest of their read-name group.
-    fragments: HashMap<Box<[u8]>, PendingFragment>,
-    /// Chromosome name for each reference id seen (for deferred fragments).
-    chrom_names: HashMap<i32, String>,
+    fragments: FxHashMap<Box<[u8]>, PendingFragment>,
+    /// Chromosome name for each reference id seen (for deferred fragments),
+    /// indexed by tid.
+    chrom_names: Vec<Option<String>>,
     /// Strandedness protocol.
     stranded: Strandedness,
 }
@@ -247,8 +250,8 @@ impl QualimapAccum {
             counters: QualimapCounters::default(),
             coverage: TranscriptCoverage::new(),
             junction_motifs: JunctionMotifCounts::default(),
-            fragments: HashMap::new(),
-            chrom_names: HashMap::new(),
+            fragments: FxHashMap::default(),
+            chrom_names: Vec::new(),
             stranded,
         }
     }
@@ -356,9 +359,14 @@ impl QualimapAccum {
             find_enclosing_genes_cached(&cached_hits, self.stranded, is_reverse, is_first_of_pair);
 
         let tid = record.tid();
-        self.chrom_names
-            .entry(tid)
-            .or_insert_with(|| chrom.to_string());
+        if let Ok(t) = usize::try_from(tid) {
+            if t >= self.chrom_names.len() {
+                self.chrom_names.resize(t + 1, None);
+            }
+            if self.chrom_names[t].is_none() {
+                self.chrom_names[t] = Some(chrom.to_string());
+            }
+        }
 
         // Bundle per-read data for downstream use
         let data = MateData {
@@ -413,7 +421,11 @@ impl QualimapAccum {
 
     /// Chromosome name of a record's reference id.
     fn chrom_of(&self, tid: i32) -> &str {
-        self.chrom_names.get(&tid).map(String::as_str).unwrap_or("")
+        usize::try_from(tid)
+            .ok()
+            .and_then(|t| self.chrom_names.get(t))
+            .and_then(Option::as_deref)
+            .unwrap_or("")
     }
 
     /// Junction statistics of one record (`collectJunctionInfo`), which
@@ -463,7 +475,8 @@ impl QualimapAccum {
 
         // A record without M-blocks adds no interval, so it does not
         // constrain the genes of the fragment.
-        let assigned_genes: HashSet<u32> = match (r1.m_blocks.is_empty(), r2.m_blocks.is_empty()) {
+        let assigned_genes: FxHashSet<u32> = match (r1.m_blocks.is_empty(), r2.m_blocks.is_empty())
+        {
             (false, false) => r1
                 .enclosing_genes
                 .intersection(&r2.enclosing_genes)
@@ -471,7 +484,7 @@ impl QualimapAccum {
                 .collect(),
             (false, true) => r1.enclosing_genes.clone(),
             (true, false) => r2.enclosing_genes.clone(),
-            (true, true) => HashSet::new(),
+            (true, true) => FxHashSet::default(),
         };
 
         // --- Coverage: per-block, strand-independent (Qualimap model) ---
@@ -648,7 +661,14 @@ impl QualimapAccum {
         self.counters.merge(&other.counters);
         self.coverage.merge(other.coverage);
         self.junction_motifs.merge(&other.junction_motifs);
-        self.chrom_names.extend(other.chrom_names);
+        if other.chrom_names.len() > self.chrom_names.len() {
+            self.chrom_names.resize(other.chrom_names.len(), None);
+        }
+        for (mine, theirs) in self.chrom_names.iter_mut().zip(other.chrom_names) {
+            if mine.is_none() {
+                *mine = theirs;
+            }
+        }
         for (qname, group) in other.fragments {
             let mine = self.fragments.entry(qname).or_default();
             mine.mates.extend(group.mates);
@@ -920,9 +940,9 @@ fn find_enclosing_genes_cached(
     stranded: Strandedness,
     is_reverse: bool,
     is_first_of_pair: bool,
-) -> HashSet<u32> {
+) -> FxHashSet<u32> {
     if cached_hits.is_empty() {
-        return HashSet::new();
+        return FxHashSet::default();
     }
 
     // Compute the effective strand of this read after protocol correction.
@@ -950,7 +970,7 @@ fn find_enclosing_genes_cached(
     };
 
     // First M-block: seed candidates from strand-compatible enclosing genes
-    let mut candidate_genes: HashSet<u32> = cached_hits[0]
+    let mut candidate_genes: FxHashSet<u32> = cached_hits[0]
         .enclosing_genes
         .iter()
         .filter(|(_, strand)| strand_ok(*strand))
@@ -988,7 +1008,7 @@ fn find_enclosing_genes(
     stranded: Strandedness,
     is_reverse: bool,
     is_first_of_pair: bool,
-) -> HashSet<u32> {
+) -> FxHashSet<u32> {
     let cached_hits = cache_block_hits(m_blocks, chrom, index);
     find_enclosing_genes_cached(&cached_hits, stranded, is_reverse, is_first_of_pair)
 }

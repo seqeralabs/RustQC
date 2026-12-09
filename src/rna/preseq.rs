@@ -7,6 +7,7 @@
 use crate::rna::bam;
 use anyhow::{bail, Context, Result};
 use log::debug;
+use rustc_hash::FxHashMap;
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::Path;
@@ -98,12 +99,12 @@ struct MateInfo {
 pub struct PreseqAccum {
     /// Maps fragment key hash to observation count.
     /// PE keys use `(tid, start, end)`; SE keys use `(tid, start)` only.
-    fragment_counts: HashMap<u64, u32>,
+    fragment_counts: FxHashMap<u64, u32>,
     /// Total number of fragments (merged pairs + unpaired) counted so far.
     pub total_fragments: u64,
     /// Reads waiting for their mate. Keyed by read name.
     /// When both mates are seen, they are merged into a fragment immediately.
-    dangling_mates: HashMap<u64, MateInfo>,
+    dangling_mates: FxHashMap<u64, MateInfo>,
     /// Number of successfully merged PE pairs.
     n_paired: u64,
     /// Number of reads counted as individual fragments (unpaired or failed merge).
@@ -118,9 +119,9 @@ impl PreseqAccum {
     /// Create a new accumulator with the given maximum segment length.
     pub fn new(max_segment_length: i64) -> Self {
         Self {
-            fragment_counts: HashMap::new(),
+            fragment_counts: FxHashMap::default(),
             total_fragments: 0,
-            dangling_mates: HashMap::new(),
+            dangling_mates: FxHashMap::default(),
             n_paired: 0,
             n_unpaired: 0,
             n_mates_processed: 0,

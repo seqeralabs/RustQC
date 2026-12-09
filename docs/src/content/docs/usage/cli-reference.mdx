@@ -254,7 +254,9 @@ Write all output files directly into the output directory instead of organizing
 them into subdirectories. By default, RustQC creates `dupradar/`,
 `featurecounts/`, `rseqc/<tool>/`, `qualimap/`, `bigwig/`, `preseq/`, and `samtools/`
 subdirectories under the output directory. With `--flat-output`, all files are
-written to the top-level output directory.
+written to the top-level output directory. The exception is Qualimap with
+several input alignments: each report still goes in its own `<sample>.qualimap/`
+directory, even in flat mode.
 
 This can also be set in the [configuration file](../usage/configuration/) under
 the `rna:` section as `flat_output: true`.
@@ -295,9 +297,9 @@ to run only some of them, or disable tools via the
 
 #### infer_experiment
 
-| Option                               | Default  | Description                       |
-| ------------------------------------ | -------- | --------------------------------- |
-| `--infer-experiment-sample-size <N>` | `200000` | Maximum number of reads to sample |
+| Option                               | Default   | Description                       |
+| ------------------------------------ | --------- | --------------------------------- |
+| `--infer-experiment-sample-size <N>` | all reads | Maximum number of reads to sample |
 
 #### junction_annotation / junction_saturation
 

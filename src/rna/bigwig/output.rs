@@ -3,10 +3,10 @@
 //! no separate clip step is needed.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
+use rustc_hash::FxHashMap;
 
 use super::accumulator::{scaled_depth, GenomeCovResult, TrackAccum};
 use super::writer::write_bigwig;
@@ -38,15 +38,25 @@ pub fn write_bigwig_tracks(
             outdir.display()
         )
     })?;
-    result
-        .tracks
-        .iter()
-        .map(|track| {
-            let path = outdir.join(track_file_name(sample_name, track.track));
-            let written = write_track(&path, track, &result.chrom_sizes, scale, bga)?;
-            Ok((track.track, path, written))
-        })
-        .collect()
+    // Each track is written by its own single-threaded writer, so write them
+    // side by side (at most three, like the dupRadar plot threads).
+    std::thread::scope(|s| {
+        let handles: Vec<_> = result
+            .tracks
+            .iter()
+            .map(|track| {
+                s.spawn(move || {
+                    let path = outdir.join(track_file_name(sample_name, track.track));
+                    let written = write_track(&path, track, &result.chrom_sizes, scale, bga)?;
+                    Ok((track.track, path, written))
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| h.join().expect("bigWig writer thread panicked"))
+            .collect()
+    })
 }
 
 fn write_track(
@@ -57,7 +67,7 @@ fn write_track(
     bga: bool,
 ) -> Result<bool> {
     // Scaling formats each value like bedtools, so cache it per depth.
-    let cache: RefCell<HashMap<u32, f32>> = RefCell::default();
+    let cache: RefCell<FxHashMap<u32, f32>> = RefCell::default();
     let intervals = track
         .intervals(chrom_sizes, bga)
         .map(|(tid, start, end, depth)| {
