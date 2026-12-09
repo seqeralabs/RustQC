@@ -2249,42 +2249,46 @@ impl RseqcAccumulators {
 
     /// Merge another set of accumulators into this one.
     pub fn merge(&mut self, other: RseqcAccumulators) {
-        if let (Some(ref mut a), Some(b)) = (&mut self.bam_stat, other.bam_stat) {
-            a.merge(b);
+        // The tools are independent, and on a large input several of them
+        // take seconds to merge, so merge them concurrently.
+        fn spawn_merge<'s, T: Send + 's>(
+            scope: &rayon::Scope<'s>,
+            mine: &'s mut Option<T>,
+            theirs: Option<T>,
+            merge: impl FnOnce(&mut T, T) + Send + 's,
+        ) {
+            if let (Some(mine), Some(theirs)) = (mine.as_mut(), theirs) {
+                scope.spawn(move |_| merge(mine, theirs));
+            }
         }
-        if let (Some(ref mut a), Some(b)) = (&mut self.infer_exp, other.infer_exp) {
-            a.merge(b);
-        }
-        if let (Some(ref mut a), Some(b)) = (&mut self.read_dup, other.read_dup) {
-            a.merge(b);
-        }
-        if let (Some(ref mut a), Some(b)) = (&mut self.read_dist, other.read_dist) {
-            a.merge(b);
-        }
-        if let (Some(ref mut a), Some(b)) = (&mut self.junc_annot, other.junc_annot) {
-            a.merge(b);
-        }
-        if let (Some(ref mut a), Some(b)) = (&mut self.junc_sat, other.junc_sat) {
-            a.merge(b);
-        }
-        if let (Some(ref mut a), Some(b)) = (&mut self.inner_dist, other.inner_dist) {
-            a.merge(b);
-        }
-        if let (Some(ref mut a), Some(b)) = (&mut self.tin, other.tin) {
-            a.merge(b);
-        }
-        if let (Some(ref mut a), Some(b)) = (&mut self.preseq, other.preseq) {
-            a.merge(b);
-        }
-        if let (Some(ref mut a), Some(b)) = (&mut self.split_bam, other.split_bam) {
-            a.merge(b);
-        }
-        if let (Some(ref mut a), Some(b)) = (&mut self.gene_body, other.gene_body) {
-            a.merge(b);
-        }
-        if let (Some(ref mut a), Some(b)) = (&mut self.read_gc, other.read_gc) {
-            a.merge(b);
-        }
+        let Self {
+            bam_stat,
+            infer_exp,
+            read_dup,
+            read_dist,
+            junc_annot,
+            junc_sat,
+            inner_dist,
+            tin,
+            preseq,
+            split_bam,
+            gene_body,
+            read_gc,
+        } = self;
+        rayon::scope(|s| {
+            spawn_merge(s, bam_stat, other.bam_stat, |a, b| a.merge(b));
+            spawn_merge(s, infer_exp, other.infer_exp, |a, b| a.merge(b));
+            spawn_merge(s, read_dup, other.read_dup, |a, b| a.merge(b));
+            spawn_merge(s, read_dist, other.read_dist, |a, b| a.merge(b));
+            spawn_merge(s, junc_annot, other.junc_annot, |a, b| a.merge(b));
+            spawn_merge(s, junc_sat, other.junc_sat, |a, b| a.merge(b));
+            spawn_merge(s, inner_dist, other.inner_dist, |a, b| a.merge(b));
+            spawn_merge(s, tin, other.tin, |a, b| a.merge(b));
+            spawn_merge(s, preseq, other.preseq, |a, b| a.merge(b));
+            spawn_merge(s, split_bam, other.split_bam, |a, b| a.merge(b));
+            spawn_merge(s, gene_body, other.gene_body, |a, b| a.merge(b));
+            spawn_merge(s, read_gc, other.read_gc, |a, b| a.merge(b));
+        });
     }
 }
 

@@ -1543,19 +1543,28 @@ pub fn count_reads(
                 .collect()
         });
 
-        // Merge all chromosome results (both dupRadar and RSeQC)
-        let mut merged = ChromResult::new(interner.len(), num_biotypes);
-        let mut merged_rseqc: Option<RseqcAccumulators> =
-            rseqc_config.map(|cfg| RseqcAccumulators::new(cfg, rseqc_annotations));
-        for result in results {
-            let (chrom_result, rseqc_result) = result?;
-            merged.merge(chrom_result);
-            if let (Some(ref mut merged_acc), Some(worker_acc)) = (&mut merged_rseqc, rseqc_result)
-            {
-                merged_acc.merge(worker_acc);
+        // Merge all chromosome results (both dupRadar and RSeQC), one worker
+        // at a time into the running total, which keeps each hash-map merge a
+        // small map into a large one. Within each step, the gene counts and
+        // the RSeQC accumulators (and the RSeQC tools among themselves) are
+        // merged concurrently.
+        pool.install(|| -> Result<_> {
+            let mut merged = ChromResult::new(interner.len(), num_biotypes);
+            let mut merged_rseqc: Option<RseqcAccumulators> =
+                rseqc_config.map(|cfg| RseqcAccumulators::new(cfg, rseqc_annotations));
+            for result in results {
+                let (chrom_result, rseqc_result) = result?;
+                rayon::join(
+                    || merged.merge(chrom_result),
+                    || {
+                        if let (Some(mine), Some(theirs)) = (&mut merged_rseqc, rseqc_result) {
+                            mine.merge(theirs);
+                        }
+                    },
+                );
             }
-        }
-        (merged, merged_rseqc)
+            Ok((merged, merged_rseqc))
+        })?
     } else {
         // --- Single-threaded fallback (no index or threads=1) ---
         //
