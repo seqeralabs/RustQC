@@ -374,7 +374,7 @@ fn sample_exonic_positions(
 ///
 /// Coverage reproduces what tin.py's `genebody_coverage()` gets from
 /// `pysam.AlignmentFile.pileup(chrom, tx_start, tx_end, truncate=True)` with
-/// its default settings, one pileup per transcript (see [`Pileup`]).
+/// its default settings, one pileup per transcript (see `rseqc::pileup`).
 ///
 /// To reduce memory pressure, each transcript's `unique_starts` set is
 /// capped at `min_cov + 1` entries. Once the threshold is exceeded the
@@ -757,7 +757,10 @@ pub fn write_tin_summary(results: &TinResults, bam_path: &str, output_path: &Pat
 mod tests {
     use super::*;
 
-    fn gene_with(gene_id: &str, chrom: &str, txs: Vec<(&str, Vec<(u64, u64)>, u64)>) -> Gene {
+    /// `(transcript id, exons, first exon start)` for [`gene_with`].
+    type TxSpec<'a> = (&'a str, Vec<(u64, u64)>, u64);
+
+    fn gene_with(gene_id: &str, chrom: &str, txs: Vec<TxSpec>) -> Gene {
         let transcripts: Vec<Transcript> = txs
             .into_iter()
             .map(|(id, exons, first_exon_start)| Transcript {
