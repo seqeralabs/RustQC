@@ -63,7 +63,7 @@ pub fn write_r_script(result: &SaturationResult, prefix: &str) -> Result<()> {
     let all_first_k = *result.all_counts.first().unwrap_or(&0) as i64 / 1000;
     let novel_first_k = *result.novel_counts.first().unwrap_or(&0) as i64 / 1000;
 
-    writeln!(f, "pdf('{pdf_path}')")?;
+    writeln!(f, "pdf('{}')", super::common::r_string(&pdf_path))?;
     writeln!(f, "x=c({})", x_str.join(","))?;
     writeln!(f, "y=c({})", y_str.join(","))?;
     writeln!(f, "z=c({})", z_str.join(","))?;

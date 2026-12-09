@@ -61,6 +61,7 @@ rand_chacha = "0.10"
 
 # Gzip decompression for .gz annotation files
 flate2 = "1"
+jiff = "1"
 
 # General utilities
 anyhow = "1"

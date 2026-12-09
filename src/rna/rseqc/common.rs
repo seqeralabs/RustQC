@@ -198,6 +198,49 @@ pub fn build_known_junctions_from_genes(genes: &IndexMap<String, Gene>) -> Known
 }
 
 // ===================================================================
+// Generated R scripts
+// ===================================================================
+
+/// Escape `s` for use inside an R string literal, in either quote style.
+///
+/// Only `\`, `'` and `"` are escaped, so names without them are written
+/// unchanged and the scripts stay byte-identical to RSeQC's.
+pub(crate) fn r_string(s: &str) -> std::borrow::Cow<'_, str> {
+    if !s.contains(['\\', '\'', '"']) {
+        return s.into();
+    }
+    let mut out = String::with_capacity(s.len() + 2);
+    for c in s.chars() {
+        if matches!(c, '\\' | '\'' | '"') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out.into()
+}
+
+/// Write `name` as an R variable name.
+///
+/// RSeQC writes the sample name as is. A name with a quote, backslash or
+/// backtick would break the script (or run code), so such a name is
+/// backtick-quoted instead; any other name is written unchanged.
+pub(crate) fn r_symbol(name: &str) -> std::borrow::Cow<'_, str> {
+    if !name.contains(['\\', '\'', '"', '`']) {
+        return name.into();
+    }
+    let mut out = String::with_capacity(name.len() + 4);
+    out.push('`');
+    for c in name.chars() {
+        if matches!(c, '\\' | '`') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out.push('`');
+    out.into()
+}
+
+// ===================================================================
 // Unit tests
 // ===================================================================
 
@@ -425,5 +468,25 @@ mod tests {
         // TX1 intron: start=200, TX2 intron: start=250
         assert!(chr1_starts.contains(&200));
         assert!(chr1_starts.contains(&250));
+    }
+
+    #[test]
+    fn test_r_string_and_symbol_escape_only_quotes_and_backslashes() {
+        use std::borrow::Cow;
+        // Typical names and paths come back unchanged (and unallocated), so
+        // the generated scripts stay byte-identical.
+        for name in [
+            "sample",
+            "WT_REP1",
+            "SRR123-1.sorted.markdup",
+            "/data/out dir/rseqc/inner_distance/sample-1",
+        ] {
+            assert!(matches!(r_string(name), Cow::Borrowed(n) if n == name));
+            assert!(matches!(r_symbol(name), Cow::Borrowed(n) if n == name));
+        }
+        assert_eq!(r_string(r#"O'Brien"\x"#), r#"O\'Brien\"\\x"#);
+        assert_eq!(r_string("x');system('id');('"), r"x\');system(\'id\');(\'");
+        assert_eq!(r_symbol("O'Brien"), "`O'Brien`");
+        assert_eq!(r_symbol(r"a`b\c"), r"`a\`b\\c`");
     }
 }
