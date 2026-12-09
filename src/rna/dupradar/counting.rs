@@ -268,6 +268,11 @@ pub struct CountResult {
     /// To match upstream dupRadar exactly, RustQC adds this count to the mapped
     /// fragment total when constructing the dupMatrix RPKM denominator.
     pub stat_singleton_unmapped_mates: u64,
+    /// Records skipped in paired-end mode because they lack FLAG 0x1.
+    ///
+    /// They count in no featureCounts or dupRadar category, so a non-zero value
+    /// usually means `--paired` was given for single-end data.
+    pub stat_unpaired_skipped: u64,
 
     // --- featureCounts per-read statistics ---
     // featureCounts with `-p` (no `--countReadPairs`) counts each read
@@ -529,6 +534,8 @@ struct ChromResult {
     total_dup: u64,
     /// Unmapped reads whose mate is mapped (singleton unmapped mates).
     singleton_unmapped_mates: u64,
+    /// Records skipped in paired-end mode because they lack FLAG 0x1.
+    unpaired_skipped: u64,
     /// Total multimapping reads
     total_multi: u64,
     /// Total fragments (single-end reads or paired-end pairs)
@@ -588,6 +595,7 @@ impl ChromResult {
             total_mapped: 0,
             total_dup: 0,
             singleton_unmapped_mates: 0,
+            unpaired_skipped: 0,
             total_multi: 0,
             total_fragments: 0,
             stat_assigned: 0,
@@ -732,6 +740,7 @@ impl ChromResult {
         self.total_mapped += other.total_mapped;
         self.total_dup += other.total_dup;
         self.singleton_unmapped_mates += other.singleton_unmapped_mates;
+        self.unpaired_skipped += other.unpaired_skipped;
         self.total_multi += other.total_multi;
         self.total_fragments += other.total_fragments;
         self.stat_assigned += other.stat_assigned;
@@ -939,6 +948,7 @@ fn process_counting_record(
 
     // For paired-end data, must actually be a paired read
     if paired && flags & BAM_FPAIRED == 0 {
+        result.unpaired_skipped += 1;
         return;
     }
 
@@ -1900,6 +1910,7 @@ pub fn count_reads(
         stat_total_dup: merged.total_dup,
         stat_total_multi: merged.total_multi,
         stat_singleton_unmapped_mates: merged.singleton_unmapped_mates,
+        stat_unpaired_skipped: merged.unpaired_skipped,
         fc_assigned: merged.fc_assigned,
         fc_ambiguous: merged.fc_ambiguous,
         fc_no_features: merged.fc_no_features,
@@ -2514,6 +2525,27 @@ mod tests {
     /// Per-gene `all_unique` counts of a result (3 genes).
     fn unique_counts(r: &ChromResult) -> Vec<u64> {
         r.gene_counts.iter().map(|g| g.all_unique).collect()
+    }
+
+    #[test]
+    fn test_paired_mode_counts_records_without_paired_flag() {
+        // Under --paired, records without FLAG 0x1 are skipped. The skip count
+        // must not depend on how chromosomes are split between workers.
+        let scene = sam_scene();
+        let lines = vec![
+            sam_line("a", 0, "chr1", 1101, ("*", 0), "NH:i:1"),
+            sam_line("b", 16, "chr1", 1201, ("*", 0), "NH:i:1"),
+            sam_line("c", 0, "chr2", 1101, ("*", 0), "NH:i:1"),
+            sam_line("d", 99, "chr1", 1101, ("=", 1201), "NH:i:1"),
+            sam_line("d", 147, "chr1", 1201, ("=", 1101), "NH:i:1"),
+        ];
+        let sequential = count_sam(&scene, &lines, true, None);
+        assert_eq!(sequential.unpaired_skipped, 3);
+        for order in [["chr1", "chr2"], ["chr2", "chr1"]] {
+            let split = count_sam(&scene, &lines, true, Some(&order));
+            assert_eq!(split.unpaired_skipped, 3, "merge order {order:?}");
+        }
+        assert_eq!(count_sam(&scene, &lines, false, None).unpaired_skipped, 0);
     }
 
     #[test]

@@ -2747,3 +2747,76 @@ fn test_tools_config_list_and_precedence() {
         fs::remove_dir_all(d).unwrap();
     }
 }
+
+// ===================================================================
+// Up-front parameter validation and paired-end sanity warning
+// ===================================================================
+
+/// A bad tool parameter fails before the BAM pass, so no output is written,
+/// and a CLI flag that fixes a bad config value wins.
+#[test]
+fn test_bad_tool_parameter_fails_before_bam_pass() {
+    let input = "tests/data/test.bam";
+    let gtf = "tests/data/test.gtf";
+    let (dir, out) = run_tools(
+        "bad-inner-distance-step",
+        input,
+        &["--gtf", gtf, "--inner-distance-step", "0"],
+    );
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("inner_distance step must be positive"),
+        "{stderr}"
+    );
+    assert!(
+        !dir.join("samtools").exists() && !dir.join("rseqc").exists(),
+        "nothing should run: {:?}",
+        relative_files(&dir)
+    );
+
+    let root = unique_test_dir("bad-preseq-config");
+    let config = root.join("preseq.yaml");
+    fs::write(&config, "rna:\n  preseq:\n    step_size: 0\n").unwrap();
+    let cfg = config.to_string_lossy().to_string();
+    let (dir2, out) = run_tools(
+        "preseq-cli-override",
+        input,
+        &["-c", &cfg, "--tools", "preseq", "--preseq-step-size", "1e6"],
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    for d in [dir, dir2, root] {
+        fs::remove_dir_all(d).unwrap();
+    }
+}
+
+/// `--paired` on single-end data warns with the number of skipped records.
+#[test]
+fn test_paired_mode_on_single_end_bam_warns() {
+    let (dir, out) = run_tools(
+        "paired-on-se",
+        "tests/data/test.bam",
+        &[
+            "--gtf",
+            "tests/data/test.gtf",
+            "--tools",
+            "featurecounts",
+            "--paired",
+        ],
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("records lack the paired flag (FLAG 0x1)"),
+        "{stderr}"
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
