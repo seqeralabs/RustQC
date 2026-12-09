@@ -4,8 +4,10 @@
 //! main BAM counting loop. Accumulators are created per chromosome worker and
 //! merged after parallel processing, just like `ChromResult`.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::hash::{Hash, Hasher};
+
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::rna::bam;
 use anyhow::Result;
@@ -218,8 +220,9 @@ pub struct BamStatAccum {
     pub mate_diff_chr_mapq5: u64,
 
     // --- samtools idxstats additional fields ---
-    /// Per-reference (tid) mapped and unmapped counts.
-    pub chrom_counts: HashMap<i32, (u64, u64)>,
+    /// Per-reference mapped and unmapped counts, indexed by tid. The vector
+    /// only grows as far as the highest tid seen.
+    pub chrom_counts: Vec<(u64, u64)>,
     /// Unmapped reads with no reference (tid < 0).
     pub unplaced_unmapped: u64,
 
@@ -250,7 +253,7 @@ pub struct BamStatAccum {
     pub mismatches: u64,
     /// Insert size with orientation: abs_tlen → [total, inward, outward, other].
     /// Both mates contribute (halved at output), capped at 8000.
-    pub is_hist: HashMap<u64, [u64; 4]>,
+    pub is_hist: FxHashMap<u64, [u64; 4]>,
     /// Inward-oriented pairs (FR).
     pub inward_pairs: u64,
     /// Outward-oriented pairs (RF).
@@ -270,11 +273,11 @@ pub struct BamStatAccum {
 
     // --- samtools stats histogram/distribution fields ---
     /// Read length histogram (primary reads, length including hard clips): length → count.
-    pub rl_hist: HashMap<u64, u64>,
+    pub rl_hist: FxHashMap<u64, u64>,
     /// First fragment read length histogram: length → count.
-    pub frl_hist: HashMap<u64, u64>,
+    pub frl_hist: FxHashMap<u64, u64>,
     /// Last fragment read length histogram: length → count.
-    pub lrl_hist: HashMap<u64, u64>,
+    pub lrl_hist: FxHashMap<u64, u64>,
     /// MAPQ histogram: primary, mapped, !qcfail, !dup (quality 0-255).
     pub mapq_hist: [u64; 256],
     /// Per-cycle quality for primary first fragments (read-oriented cycles).
@@ -305,14 +308,14 @@ pub struct BamStatAccum {
     /// Total base counters for last fragments: [A, C, G, T, N].
     pub ltc: [u64; 5],
     /// Indel distribution by size: length → [insertions, deletions].
-    pub id_hist: HashMap<u64, [u64; 2]>,
+    pub id_hist: FxHashMap<u64, [u64; 2]>,
     /// Indels per cycle: cycle → [ins_fwd, ins_rev, del_fwd, del_rev].
     pub ic: Vec<[u64; 4]>,
     /// CRC32 checksum sums: [names, sequences, qualities].
     /// Each is the wrapping u32 sum of per-read CRC32 values.
     pub chk: [u32; 3],
     /// Coverage distribution: depth → number of reference positions at that depth.
-    pub cov_hist: HashMap<u32, u64>,
+    pub cov_hist: FxHashMap<u32, u64>,
     /// Per-position depth of the contig being read.
     cov_contig: Option<ContigCoverage>,
 
@@ -383,7 +386,7 @@ impl Default for BamStatAccum {
             singletons: 0,
             mate_diff_chr: 0,
             mate_diff_chr_mapq5: 0,
-            chrom_counts: HashMap::new(),
+            chrom_counts: Vec::new(),
             unplaced_unmapped: 0,
             total_len: 0,
             total_first_fragment_len: 0,
@@ -397,7 +400,7 @@ impl Default for BamStatAccum {
             quality_sum: 0.0,
             quality_count: 0,
             mismatches: 0,
-            is_hist: HashMap::new(),
+            is_hist: FxHashMap::default(),
             inward_pairs: 0,
             outward_pairs: 0,
             other_orientation: 0,
@@ -406,9 +409,9 @@ impl Default for BamStatAccum {
             primary_duplicates: 0,
             reads_mq0: 0,
             reads_mapped_and_paired: 0,
-            rl_hist: HashMap::new(),
-            frl_hist: HashMap::new(),
-            lrl_hist: HashMap::new(),
+            rl_hist: FxHashMap::default(),
+            frl_hist: FxHashMap::default(),
+            lrl_hist: FxHashMap::default(),
             mapq_hist: [0u64; 256],
             ffq: Vec::new(),
             lfq: Vec::new(),
@@ -421,10 +424,10 @@ impl Default for BamStatAccum {
             gcc_rc: Vec::new(),
             ftc: [0u64; 5],
             ltc: [0u64; 5],
-            id_hist: HashMap::new(),
+            id_hist: FxHashMap::default(),
             ic: Vec::new(),
             chk: [0u32; 3],
-            cov_hist: HashMap::new(),
+            cov_hist: FxHashMap::default(),
             cov_contig: None,
             other_fragments: 0,
             stats_qcfail: 0,
@@ -515,16 +518,15 @@ impl BamStatAccum {
         // =================================================================
         // samtools idxstats counters (per-reference)
         // =================================================================
-        if is_unmapped {
-            if tid >= 0 {
+        if let Some(slot) = chrom_count_slot(&mut self.chrom_counts, tid) {
+            if is_unmapped {
                 // Unmapped read placed on a reference (has tid)
-                self.chrom_counts.entry(tid).or_insert((0, 0)).1 += 1;
+                slot.1 += 1;
             } else {
-                self.unplaced_unmapped += 1;
+                slot.0 += 1;
             }
-        } else if tid >= 0 {
-            // Mapped read
-            self.chrom_counts.entry(tid).or_insert((0, 0)).0 += 1;
+        } else if is_unmapped {
+            self.unplaced_unmapped += 1;
         }
 
         // =================================================================
@@ -1059,11 +1061,7 @@ impl BamStatAccum {
         self.mate_diff_chr_mapq5 += other.mate_diff_chr_mapq5;
 
         // samtools idxstats fields
-        for (tid, (m, u)) in other.chrom_counts {
-            let entry = self.chrom_counts.entry(tid).or_insert((0, 0));
-            entry.0 += m;
-            entry.1 += u;
-        }
+        merge_chrom_counts(&mut self.chrom_counts, other.chrom_counts);
         self.unplaced_unmapped += other.unplaced_unmapped;
 
         // samtools stats SN fields
@@ -1184,9 +1182,9 @@ impl BamStatAccum {
 #[derive(Debug, Default)]
 pub struct InferExpAccum {
     /// Paired-end strand class counts (keys: "1++", "1--", "2+-", "2-+", etc.)
-    pub p_strandness: HashMap<String, u64>,
+    pub p_strandness: FxHashMap<String, u64>,
     /// Single-end strand class counts (keys: "++", "--", "+-", "-+", etc.)
-    pub s_strandness: HashMap<String, u64>,
+    pub s_strandness: FxHashMap<String, u64>,
     /// Reusable key buffer to avoid per-read format!() allocations.
     key_buf: String,
 }
@@ -1310,9 +1308,9 @@ impl InferExpAccum {
 #[derive(Debug, Default)]
 pub struct ReadDupAccum {
     /// Sequence hash → occurrence count (hash-based dedup to save memory).
-    pub seq_dup: HashMap<u128, u64>,
+    pub seq_dup: FxHashMap<u128, u64>,
     /// Position key hash → occurrence count (hash-based dedup to save memory).
-    pub pos_dup: HashMap<u64, u64>,
+    pub pos_dup: FxHashMap<u64, u64>,
 }
 
 impl ReadDupAccum {
@@ -1359,12 +1357,25 @@ impl ReadDupAccum {
 /// Uses two rounds of SipHash-1-3 (via `DefaultHasher`) to produce a 128-bit
 /// fingerprint. Effective collision resistance is ~64 bits (birthday bound ~2^32),
 /// more than sufficient for typical RNA-seq datasets (< 1B distinct reads).
+///
+/// The 4-bit codes are hashed one byte per base. They are unpacked into a
+/// buffer and written in chunks rather than one `write_u8` per base: SipHash
+/// is a streaming hash, so the value is the same either way.
 fn hash_sequence_encoded(seq: &bam::record::Seq<'_>) -> u128 {
+    const CHUNK_BYTES: usize = 128;
     let len = seq.len();
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    for i in 0..len {
-        // encoded_base returns a 4-bit IUPAC code (0-15), inherently case-insensitive
-        seq.encoded_base(i).hash(&mut hasher);
+    let mut buf = [[0u8; 2]; CHUNK_BYTES];
+    let mut remaining = len;
+    for chunk in seq.encoded_bytes().chunks(CHUNK_BYTES) {
+        // Each byte packs two 4-bit IUPAC codes (0-15), high nibble first.
+        for (pair, &byte) in buf.iter_mut().zip(chunk) {
+            *pair = [byte >> 4, byte & 0x0f];
+        }
+        // An odd-length sequence ends in a padding nibble, which is skipped.
+        let n = (2 * chunk.len()).min(remaining);
+        hasher.write(&buf.as_flattened()[..n]);
+        remaining -= n;
     }
     // DefaultHasher produces u64; extend to u128 by double-hashing with length
     let h1 = hasher.finish();
@@ -1660,7 +1671,7 @@ pub struct JuncSatAccum {
     segments: Vec<(i32, Vec<u64>)>,
     /// String keys corresponding to each hash, for the known_junctions lookup
     /// during into_result(). Stored as `(hash, string)` only for unique junctions.
-    unique_keys: HashMap<u64, String>,
+    unique_keys: FxHashMap<u64, String>,
 }
 
 /// Hash a junction key string into a u64 for compact storage.
@@ -1880,7 +1891,7 @@ impl InnerDistAccum {
         let read1_genes =
             transcript_tree.find_overlapping(chrom_upper, read1_end.saturating_sub(1));
         let read2_genes = transcript_tree.find_overlapping(chrom_upper, read2_start);
-        let common_genes: HashSet<_> = read1_genes.intersection(&read2_genes).collect();
+        let common_genes: FxHashSet<_> = read1_genes.intersection(&read2_genes).collect();
 
         let classification: &'static str;
 
@@ -2282,8 +2293,8 @@ impl RseqcAccumulators {
 // ===================================================================
 
 /// Check if a point falls within any interval for the given chromosome
-/// in a region map (HashMap<String, ChromIntervals>).
-fn point_in(region_map: &HashMap<String, ChromIntervals>, chrom: &str, point: u64) -> bool {
+/// in a region map (FxHashMap<String, ChromIntervals>).
+fn point_in(region_map: &FxHashMap<String, ChromIntervals>, chrom: &str, point: u64) -> bool {
     region_map.get(chrom).is_some_and(|ci| ci.contains(point))
 }
 
@@ -2381,6 +2392,42 @@ fn merge_vec_arrays<const N: usize>(target: &mut Vec<[u64; N]>, source: Vec<[u64
 }
 
 // ===================================================================
+// idxstats per-reference counts
+// ===================================================================
+
+/// The `(mapped, unmapped)` slot of reference `tid` in a tid-indexed vector,
+/// growing the vector as needed. `None` for a record with no reference (tid < 0).
+fn chrom_count_slot(counts: &mut Vec<(u64, u64)>, tid: i32) -> Option<&mut (u64, u64)> {
+    let t = usize::try_from(tid).ok()?;
+    if t >= counts.len() {
+        counts.resize(t + 1, (0, 0));
+    }
+    Some(&mut counts[t])
+}
+
+/// Add the tid-indexed counts of `other` into `counts`.
+fn merge_chrom_counts(counts: &mut Vec<(u64, u64)>, other: Vec<(u64, u64)>) {
+    if other.len() > counts.len() {
+        counts.resize(other.len(), (0, 0));
+    }
+    for (mine, (m, u)) in counts.iter_mut().zip(other) {
+        mine.0 += m;
+        mine.1 += u;
+    }
+}
+
+/// The tid-keyed map of `BamStatResult`: one entry per reference with at
+/// least one read, as the map was filled before the counts became a vector.
+fn chrom_counts_map(counts: &[(u64, u64)]) -> HashMap<i32, (u64, u64)> {
+    counts
+        .iter()
+        .enumerate()
+        .filter(|(_, &c)| c != (0, 0))
+        .map(|(tid, &c)| (tid as i32, c))
+        .collect()
+}
+
+// ===================================================================
 // Converter methods: accumulator → result types for output functions
 // ===================================================================
 
@@ -2426,7 +2473,7 @@ impl BamStatAccum {
             mate_diff_chr: self.mate_diff_chr,
             mate_diff_chr_mapq5: self.mate_diff_chr_mapq5,
             // samtools idxstats fields
-            chrom_counts: self.chrom_counts,
+            chrom_counts: chrom_counts_map(&self.chrom_counts),
             unplaced_unmapped: self.unplaced_unmapped,
             // samtools stats SN fields
             total_len: self.total_len,
@@ -2441,7 +2488,7 @@ impl BamStatAccum {
             quality_sum: self.quality_sum,
             quality_count: self.quality_count,
             mismatches: self.mismatches,
-            is_hist: self.is_hist,
+            is_hist: self.is_hist.into_iter().collect(),
             inward_pairs: self.inward_pairs,
             outward_pairs: self.outward_pairs,
             other_orientation: self.other_orientation,
@@ -2451,9 +2498,9 @@ impl BamStatAccum {
             reads_mq0: self.reads_mq0,
             reads_mapped_and_paired: self.reads_mapped_and_paired,
             // Histogram/distribution fields
-            rl_hist: self.rl_hist,
-            frl_hist: self.frl_hist,
-            lrl_hist: self.lrl_hist,
+            rl_hist: self.rl_hist.into_iter().collect(),
+            frl_hist: self.frl_hist.into_iter().collect(),
+            lrl_hist: self.lrl_hist.into_iter().collect(),
             mapq_hist: self.mapq_hist,
             ffq: self.ffq,
             lfq: self.lfq,
@@ -2466,10 +2513,10 @@ impl BamStatAccum {
             gcc_rc: self.gcc_rc,
             ftc: self.ftc,
             ltc: self.ltc,
-            id_hist: self.id_hist,
+            id_hist: self.id_hist.into_iter().collect(),
             ic: self.ic,
             chk: self.chk,
-            cov_hist: self.cov_hist,
+            cov_hist: self.cov_hist.into_iter().collect(),
             gcd_bins,
             other_fragments: self.other_fragments,
             stats_qcfail: self.stats_qcfail,
@@ -2566,7 +2613,7 @@ impl ReadDupAccum {
 
 /// Build duplication-level histogram from a count map.
 /// Key = duplication level, Value = number of positions/sequences at that level.
-fn build_dup_histogram<K: Eq + std::hash::Hash>(counts: &HashMap<K, u64>) -> BTreeMap<u64, u64> {
+fn build_dup_histogram<K>(counts: &FxHashMap<K, u64>) -> BTreeMap<u64, u64> {
     let mut histogram = BTreeMap::new();
     for &count in counts.values() {
         *histogram.entry(count).or_insert(0) += 1;
@@ -2577,7 +2624,7 @@ fn build_dup_histogram<K: Eq + std::hash::Hash>(counts: &HashMap<K, u64>) -> BTr
 impl ReadDistAccum {
     /// Convert accumulated tag counters into a `ReadDistributionResult`.
     pub fn into_result(self, regions: &RegionSets) -> ReadDistributionResult {
-        fn sum_bases(map: &HashMap<String, ChromIntervals>) -> u64 {
+        fn sum_bases(map: &FxHashMap<String, ChromIntervals>) -> u64 {
             map.values().map(|ci| ci.total_bases()).sum()
         }
 
@@ -2722,8 +2769,8 @@ impl JuncSatAccum {
         seed: u64,
     ) -> SaturationResult {
         // Hashes of known junctions, and of junctions on annotated chromosomes.
-        let mut known_hashes: HashSet<u64> = HashSet::new();
-        let mut kept_hashes: HashSet<u64> = HashSet::new();
+        let mut known_hashes: FxHashSet<u64> = FxHashSet::default();
+        let mut kept_hashes: FxHashSet<u64> = FxHashSet::default();
         for (&h, key) in &self.unique_keys {
             if known_junctions.junctions.contains(key) {
                 known_hashes.insert(h);
@@ -2761,7 +2808,7 @@ impl JuncSatAccum {
         // (RSeQC: `uniqSpliceSites[sj] >= recur` over junctions seen at least once).
         let known_threshold = min_coverage.max(1);
 
-        let mut junction_counts: HashMap<u64, u32> = HashMap::new();
+        let mut junction_counts: FxHashMap<u64, u32> = FxHashMap::default();
         let mut known_counts = Vec::with_capacity(percentages.len());
         let mut novel_counts = Vec::with_capacity(percentages.len());
         let mut all_counts = Vec::with_capacity(percentages.len());
@@ -2974,5 +3021,70 @@ mod chrom_run_tests {
         truncate_chrom_runs(&mut items, &mut runs, 2);
         assert_eq!(items, vec![0, 10]);
         assert_eq!(runs, vec![(0, 1), (1, 1)]);
+    }
+
+    #[test]
+    fn test_idxstats_chrom_counts_by_tid() {
+        // Worker a saw tids 0 and 3 (leaving gaps), worker b saw tids 1 and 3.
+        let mut a = Vec::new();
+        assert!(chrom_count_slot(&mut a, -1).is_none());
+        assert!(a.is_empty());
+        chrom_count_slot(&mut a, 3).unwrap().0 += 2;
+        chrom_count_slot(&mut a, 0).unwrap().1 += 1;
+        assert_eq!(a, vec![(0, 1), (0, 0), (0, 0), (2, 0)]);
+        let mut b = Vec::new();
+        chrom_count_slot(&mut b, 1).unwrap().0 += 5;
+        assert_eq!(b, vec![(0, 0), (5, 0)]);
+        chrom_count_slot(&mut b, 3).unwrap().1 += 1;
+
+        // Tid 2 saw no reads, so it has no map entry, as before.
+        let expected = HashMap::from([(0, (0, 1)), (1, (5, 0)), (3, (2, 1))]);
+        for (first, second) in [(a.clone(), b.clone()), (b, a)] {
+            let mut merged = first;
+            merge_chrom_counts(&mut merged, second);
+            assert_eq!(merged.len(), 4);
+            assert_eq!(chrom_counts_map(&merged), expected);
+        }
+        assert!(chrom_counts_map(&[]).is_empty());
+    }
+
+    /// The sequence hash as it was computed before: one `write_u8` per base.
+    fn hash_sequence_per_base(seq: &bam::record::Seq<'_>) -> u128 {
+        let len = seq.len();
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        for i in 0..len {
+            seq.encoded_base(i).hash(&mut hasher);
+        }
+        let h1 = hasher.finish();
+        let mut hasher2 = std::collections::hash_map::DefaultHasher::new();
+        len.hash(&mut hasher2);
+        h1.hash(&mut hasher2);
+        let h2 = hasher2.finish();
+        (h1 as u128) << 64 | (h2 as u128)
+    }
+
+    #[test]
+    fn test_hash_sequence_matches_per_base_hashing() {
+        use noodles::sam::alignment::RecordBuf;
+        for len in [0usize, 1, 2, 3, 75, 76, 101, 255, 256, 257, 300, 513] {
+            let codes: Vec<u8> = (0..len).map(|i| ((i * 7 + len) % 16) as u8).collect();
+            // Pack two codes per byte; an odd length gets a non-zero padding
+            // nibble, which must not change the hash.
+            let packed: Vec<u8> = codes
+                .chunks(2)
+                .map(|p| p[0] << 4 | p.get(1).copied().unwrap_or(0x0f))
+                .collect();
+            let buf = RecordBuf::builder()
+                .set_sequence(vec![b'N'; len].into())
+                .build();
+            let mut record = bam::Record::new();
+            record.set_buf(buf, packed);
+            let seq = record.seq();
+            assert_eq!(
+                hash_sequence_encoded(&seq),
+                hash_sequence_per_base(&seq),
+                "length {len}"
+            );
+        }
     }
 }

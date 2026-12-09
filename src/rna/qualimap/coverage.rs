@@ -5,7 +5,7 @@
 //! merges all exons from all isoforms into a single non-redundant exon set
 //! per gene. Coverage for bias/profile is tracked on this merged model.
 
-use std::collections::HashMap;
+use rustc_hash::FxHashMap;
 
 use super::index::{MergedGeneModel, TranscriptInfo};
 
@@ -28,11 +28,11 @@ use super::index::{MergedGeneModel, TranscriptInfo};
 pub struct TranscriptCoverage {
     /// Difference arrays of the coverage added since the last `finalize`,
     /// keyed like `coverage`, of length `exonic_length + 1`.
-    deltas: HashMap<u32, Vec<i32>>,
+    deltas: FxHashMap<u32, Vec<i32>>,
     /// Per-base coverage arrays, keyed by flat transcript index in `QualimapIndex.transcripts`.
     /// Only transcripts that have been touched (at least one read assigned to their gene)
     /// get an entry here. The `Vec<i32>` has length = `transcript.exonic_length`.
-    coverage: HashMap<u32, Vec<i32>>,
+    coverage: FxHashMap<u32, Vec<i32>>,
 }
 
 impl TranscriptCoverage {
@@ -141,7 +141,7 @@ impl TranscriptCoverage {
     /// reading depths with [`get`](Self::get) or
     /// [`mean_coverage`](Self::mean_coverage).
     pub fn finalize(&mut self) {
-        let depths: HashMap<u32, Vec<i32>> = self
+        let depths: FxHashMap<u32, Vec<i32>> = self
             .deltas
             .drain()
             .map(|(tx_idx, mut delta)| {
@@ -184,7 +184,7 @@ impl TranscriptCoverage {
 
 /// Add each array of `other` element-wise into the array of the same key in
 /// `into`, or move it there if `into` has none.
-fn add_arrays(into: &mut HashMap<u32, Vec<i32>>, other: HashMap<u32, Vec<i32>>) {
+fn add_arrays(into: &mut FxHashMap<u32, Vec<i32>>, other: FxHashMap<u32, Vec<i32>>) {
     for (key, other_arr) in other {
         match into.entry(key) {
             std::collections::hash_map::Entry::Occupied(mut e) => {
@@ -214,7 +214,7 @@ fn add_arrays(into: &mut HashMap<u32, Vec<i32>>, other: HashMap<u32, Vec<i32>>) 
 pub struct MergedGeneCoverage {
     /// Per-base coverage arrays, keyed by gene index.
     /// The `Vec<i32>` has length = `MergedGeneModel.exonic_length`.
-    coverage: HashMap<u32, Vec<i32>>,
+    coverage: FxHashMap<u32, Vec<i32>>,
 }
 
 #[allow(dead_code)] // tested API; not yet consumed in output pipeline

@@ -13,6 +13,8 @@
 
 use std::collections::HashMap;
 
+use rustc_hash::FxHashMap;
+
 use crate::rna::bam;
 use crate::rna::bam::record::Cigar;
 use coitrees::IntervalTree;
@@ -202,7 +204,7 @@ impl QualimapCounters {
 #[derive(Debug, Clone, Default)]
 pub struct JunctionMotifCounts {
     /// Counts keyed by (donor_2bp, acceptor_2bp) as uppercase ASCII.
-    pub counts: HashMap<([u8; 2], [u8; 2]), u64>,
+    pub counts: FxHashMap<([u8; 2], [u8; 2]), u64>,
 }
 
 impl JunctionMotifCounts {
@@ -236,9 +238,10 @@ pub struct QualimapAccum {
     /// Junction splice motif counts.
     pub junction_motifs: JunctionMotifCounts,
     /// Proper-pair records waiting for the rest of their read-name group.
-    fragments: HashMap<Box<[u8]>, PendingFragment>,
-    /// Chromosome name for each reference id seen (for deferred fragments).
-    chrom_names: HashMap<i32, String>,
+    fragments: FxHashMap<Box<[u8]>, PendingFragment>,
+    /// Chromosome name for each reference id seen (for deferred fragments),
+    /// indexed by tid.
+    chrom_names: Vec<Option<String>>,
     /// Strandedness protocol.
     stranded: Strandedness,
 }
@@ -250,8 +253,8 @@ impl QualimapAccum {
             counters: QualimapCounters::default(),
             coverage: TranscriptCoverage::new(),
             junction_motifs: JunctionMotifCounts::default(),
-            fragments: HashMap::new(),
-            chrom_names: HashMap::new(),
+            fragments: FxHashMap::default(),
+            chrom_names: Vec::new(),
             stranded,
         }
     }
@@ -359,9 +362,14 @@ impl QualimapAccum {
             find_enclosing_genes_cached(&cached_hits, self.stranded, is_reverse, is_first_of_pair);
 
         let tid = record.tid();
-        self.chrom_names
-            .entry(tid)
-            .or_insert_with(|| chrom.to_string());
+        if let Ok(t) = usize::try_from(tid) {
+            if t >= self.chrom_names.len() {
+                self.chrom_names.resize(t + 1, None);
+            }
+            if self.chrom_names[t].is_none() {
+                self.chrom_names[t] = Some(chrom.to_string());
+            }
+        }
 
         // Bundle per-read data for downstream use
         let data = MateData {
@@ -429,7 +437,11 @@ impl QualimapAccum {
 
     /// Chromosome name of a record's reference id.
     fn chrom_of(&self, tid: i32) -> &str {
-        self.chrom_names.get(&tid).map(String::as_str).unwrap_or("")
+        usize::try_from(tid)
+            .ok()
+            .and_then(|t| self.chrom_names.get(t))
+            .and_then(Option::as_deref)
+            .unwrap_or("")
     }
 
     /// Junction statistics of one record (`collectJunctionInfo`), which
@@ -666,7 +678,14 @@ impl QualimapAccum {
         self.counters.merge(&other.counters);
         self.coverage.merge(other.coverage);
         self.junction_motifs.merge(&other.junction_motifs);
-        self.chrom_names.extend(other.chrom_names);
+        if other.chrom_names.len() > self.chrom_names.len() {
+            self.chrom_names.resize(other.chrom_names.len(), None);
+        }
+        for (mine, theirs) in self.chrom_names.iter_mut().zip(other.chrom_names) {
+            if mine.is_none() {
+                *mine = theirs;
+            }
+        }
         for (qname, group) in other.fragments {
             match self.fragments.entry(qname) {
                 std::collections::hash_map::Entry::Occupied(mut e) => {
