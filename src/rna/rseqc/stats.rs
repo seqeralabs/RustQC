@@ -967,7 +967,10 @@ mod tests {
         }
 
         let result = accum.into_result();
-        let tmp_path = std::env::temp_dir().join("rustqc_test_stats.txt");
+        let tmp_path = std::env::temp_dir().join(format!(
+            "rustqc_test_stats_sn_format_{}.txt",
+            std::process::id()
+        ));
         write_stats(&result, &tmp_path).expect("Failed to write stats");
 
         let mut contents = String::new();
