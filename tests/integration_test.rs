@@ -1332,6 +1332,55 @@ fn flagstat_for_one_record(label: &str, flag: u16, rnext: &str) -> String {
     samtools_for_one_record(label, flag, rnext).0
 }
 
+/// A SAM read flagged as mapped but with POS 0 has no position. htslib treats
+/// it as unmapped (and moves it to the `*` row of idxstats); RustQC used to
+/// turn its position of -1 into u64::MAX in the RSeQC tools. Values from
+/// `samtools flagstat` and `samtools idxstats` 1.24 on the same SAM.
+#[test]
+fn test_mapped_sam_read_at_pos_0_is_unmapped_like_samtools() {
+    let root = unique_test_dir("pos0");
+    let sam_path = root.join("pos0.sam");
+    let gtf_path = root.join("pos0.gtf");
+    let seq = "ACGT".repeat(13);
+    let (seq, qual) = (&seq[..50], "?".repeat(50));
+    fs::write(
+        &sam_path,
+        format!(
+            "@HD\tVN:1.6\tSO:coordinate\n@SQ\tSN:chr1\tLN:100000\n\
+             r1\t0\tchr1\t0\t60\t50M\t*\t0\t0\t{seq}\t{qual}\n\
+             r2\t0\tchr1\t1001\t60\t50M\t*\t0\t0\t{seq}\t{qual}\n"
+        ),
+    )
+    .unwrap();
+    fs::write(
+        &gtf_path,
+        "chr1\tt\tgene\t900\t3000\t.\t+\t.\tgene_id \"g1\"; gene_name \"g1\";\n\
+         chr1\tt\texon\t900\t3000\t.\t+\t.\tgene_id \"g1\"; transcript_id \"t1\"; exon_number \"1\";\n",
+    )
+    .unwrap();
+
+    let (outdir, output) = run_tools(
+        "pos0-out",
+        sam_path.to_str().unwrap(),
+        &["--gtf", gtf_path.to_str().unwrap(), "--skip-dup-check"],
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let flagstat = fs::read_to_string(outdir.join("samtools/pos0.flagstat")).unwrap();
+    assert!(flagstat.contains("2 + 0 in total"), "{flagstat}");
+    assert!(
+        flagstat.contains("1 + 0 mapped (50.00% : N/A)"),
+        "{flagstat}"
+    );
+    let idxstats = fs::read_to_string(outdir.join("samtools/pos0.idxstats")).unwrap();
+    assert_eq!(idxstats, "chr1\t100000\t1\t0\n*\t0\t0\t1\n");
+    let _ = fs::remove_dir_all(outdir);
+    fs::remove_dir_all(root).unwrap();
+}
+
 /// A QC-failed read (0x200) belongs in samtools' second column.
 #[test]
 fn test_flagstat_qc_failed_column() {

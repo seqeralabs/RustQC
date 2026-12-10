@@ -966,8 +966,10 @@ fn process_counting_record(
     // Find gene overlaps using CIGAR-aware aligned blocks
     gene_hits.clear();
     if !is_unmapped {
-        if let Some(chrom_idx) = index.get(chrom) {
-            cigar_to_aligned_blocks(record.pos() as u64, &record.cigar(), aligned_blocks_buf);
+        // A record flagged as mapped but without a position (possible in BAM)
+        // overlaps no gene.
+        if let (Some(chrom_idx), Ok(start)) = (index.get(chrom), u64::try_from(record.pos())) {
+            cigar_to_aligned_blocks(start, &record.cigar(), aligned_blocks_buf);
 
             for &(block_start, block_end) in aligned_blocks_buf.iter() {
                 chrom_idx.query(block_start as i32, (block_end - 1) as i32, |node| {
