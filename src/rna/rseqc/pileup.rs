@@ -961,16 +961,9 @@ impl Pileup {
         }
 
         // Count this read's bases with its own qualities; overlap tweaks
-        // below correct them. A read without qualities (`*`) has 0xFF in the
-        // BAM, which htslib uses as is.
-        let missing_quals;
-        let quals = match record.qual() {
-            [] => {
-                missing_quals = vec![0xFF; record.seq_len()];
-                &missing_quals[..]
-            }
-            quals => quals,
-        };
+        // below correct them.
+        let quals = record.qual_or_missing();
+        let quals: &[u8] = &quals;
         for b in &self.covered_buf {
             if quals.get(b.qpos as usize).copied().unwrap_or(0) >= PILEUP_MIN_BASE_QUALITY {
                 for &(_, region, slot) in &chrom_positions[b.first as usize..b.last as usize] {
