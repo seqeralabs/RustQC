@@ -5,6 +5,7 @@ use std::io;
 use anyhow::{Context, Result};
 use noodles::bam as noodles_bam;
 use noodles::sam::alignment::record::data::field::Tag;
+use noodles::sam::alignment::record::Flags;
 use noodles::sam::alignment::record_buf::data::field::Value;
 use noodles::sam::alignment::Record as AlignmentRecord;
 use noodles::sam::alignment::RecordBuf;
@@ -134,7 +135,28 @@ impl Record {
             .context("failed to clone alignment record")?;
         pack_ascii_sequence_into(self.inner.sequence().as_ref(), &mut self.seq_packed);
         self.refresh_caches();
+        self.unmap_if_unplaced();
         Ok(())
+    }
+
+    /// A SAM record flagged as mapped but with POS 0 has no position. htslib
+    /// warns "mapped query cannot have zero coordinate; treated as unmapped",
+    /// sets the unmapped flag and drops the reference; samtools then counts
+    /// the read as unmapped. Do the same, so no tool sees a mapped read
+    /// without a position.
+    fn unmap_if_unplaced(&mut self) {
+        if !self.is_unmapped() && self.inner.alignment_start().is_none() {
+            log::debug!(
+                "SAM record {}: mapped query cannot have zero coordinate; treated as unmapped",
+                self.inner
+                    .name()
+                    .map(|n| n.to_string())
+                    .as_deref()
+                    .unwrap_or("*"),
+            );
+            self.inner.flags_mut().insert(Flags::UNMAPPED);
+            *self.inner.reference_sequence_id_mut() = None;
+        }
     }
 
     pub(crate) fn from_buf(buf: RecordBuf, seq_packed: Option<Vec<u8>>) -> Self {

@@ -167,8 +167,17 @@ pub fn parse_bed(path: &str) -> Result<SplitBamRegions> {
             starts
                 .iter()
                 .zip(sizes.iter())
-                .map(|(&offset, &size)| (chrom_start + offset, chrom_start + offset + size))
-                .collect()
+                .map(|(&offset, &size)| {
+                    let start = chrom_start.checked_add(offset);
+                    let end = start.and_then(|start| start.checked_add(size));
+                    start.zip(end).with_context(|| {
+                        format!(
+                            "BED file '{path}' line {line_no}: block at chromStart {chrom_start} \
+                             + {offset} with size {size} is out of range"
+                        )
+                    })
+                })
+                .collect::<Result<_>>()?
         } else {
             regions.num_short_records += 1;
             let chrom_end = parse_field(fields[2], "chromEnd", path, line_no)?;
@@ -525,6 +534,16 @@ mod tests {
             "chr1\t10\t20\ta\t0\t+\tx\t20\t0\t1\t10,\t0,\n",
         );
         assert!(parse_bed(bad_int.to_str().unwrap()).is_err());
+        // Block coordinates past i64::MAX are an error, not a wrap-around.
+        let huge = temp_file(
+            "huge.bed",
+            "chr1\t10\t20\ta\t0\t+\t10\t20\t0\t1\t10,\t9223372036854775800,\n",
+        );
+        let err = parse_bed(huge.to_str().unwrap()).unwrap_err().to_string();
+        assert!(
+            err.contains("line 1") && err.contains("out of range"),
+            "{err}"
+        );
     }
 
     /// Build a record from minimal SAM fields via a one-record SAM file.
