@@ -133,6 +133,21 @@ impl Record {
         self.inner
             .try_clone_from_alignment_record(header, alignment)
             .context("failed to clone alignment record")?;
+        // BAM stores one length for both fields, but SAM spells them out
+        // separately and noodles accepts a mismatch. htslib rejects it with
+        // "SEQ and QUAL are of different length"; do the same rather than
+        // index past the end of the qualities later on.
+        let (seq_len, qual_len) = (
+            self.inner.sequence().len(),
+            self.inner.quality_scores().as_ref().len(),
+        );
+        if qual_len != 0 && qual_len != seq_len {
+            let name = self.inner.name().map(|n| n.to_string());
+            anyhow::bail!(
+                "SAM record {} has {seq_len} bases in SEQ but {qual_len} in QUAL",
+                name.as_deref().unwrap_or("*"),
+            );
+        }
         pack_ascii_sequence_into(self.inner.sequence().as_ref(), &mut self.seq_packed);
         self.refresh_caches();
         Ok(())

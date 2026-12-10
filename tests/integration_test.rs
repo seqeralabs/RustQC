@@ -2326,6 +2326,46 @@ fn test_reads_without_qualities_match_samtools_stats() {
     fs::remove_dir_all(dir).unwrap();
 }
 
+/// A SAM record whose QUAL is shorter than its SEQ (but not `*`) is an error
+/// naming the record, as in htslib, not an index panic in samtools stats.
+#[test]
+fn test_sam_record_with_short_qual_is_an_error() {
+    let src = fs::read_to_string("tests/data/test.sam").unwrap();
+    let mut sam = String::new();
+    let mut truncated = None;
+    for line in src.lines() {
+        let mut cols: Vec<&str> = line.split('\t').collect();
+        if truncated.is_none() && !line.starts_with('@') && cols[10] != "*" {
+            cols[10] = &cols[10][..4];
+            truncated = Some(cols[0].to_string());
+        }
+        sam.push_str(&cols.join("\t"));
+        sam.push('\n');
+    }
+    let name = truncated.expect("test.sam has a record with qualities");
+    let input_dir = unique_test_dir("short-qual-input");
+    let input = input_dir.join("short_qual.sam");
+    fs::write(&input, sam).unwrap();
+
+    let (dir, out) = run_tools(
+        "short-qual",
+        input.to_str().unwrap(),
+        &["--gtf", "tests/data/test.gtf"],
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success(),
+        "a malformed record must fail the run"
+    );
+    assert!(
+        stderr.contains(&format!("SAM record {name} has")) && stderr.contains("but 4 in QUAL"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("panicked"), "{stderr}");
+    let _ = fs::remove_dir_all(dir);
+    fs::remove_dir_all(input_dir).unwrap();
+}
+
 #[test]
 fn test_read_gc_table_matches_rseqc() {
     let root = unique_test_dir("readgc");
