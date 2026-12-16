@@ -301,6 +301,7 @@ impl SplitBamCounts {
 
 /// Single-pass split_bam accumulator; one per worker, merged afterwards.
 #[derive(Debug, Default)]
+#[doc(hidden)]
 pub struct SplitBamAccum {
     counts: SplitBamCounts,
 }

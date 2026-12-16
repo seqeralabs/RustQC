@@ -19,10 +19,8 @@
 //! # Modules
 //!
 //! - [`gtf`] — GTF gene-annotation parsing into [`gtf::Gene`] / [`gtf::Transcript`] / [`gtf::Exon`].
-//! - [`io`] — shared I/O helpers (transparent gzip decompression, FNV-1a, number formatting).
 //! - [`config`] — configuration types that mirror the CLI's YAML config file.
 //! - [`summary`] — serializable types for the JSON run summary.
-//! - [`cpu`] — CPU feature detection and binary-target identification.
 //! - [`rna`] — the RNA-Seq analysis modules:
 //!   - [`rna::dupradar`], [`rna::featurecounts`], [`rna::qualimap`],
 //!     [`rna::bigwig`], [`rna::preseq`], [`rna::rseqc`].
@@ -32,12 +30,22 @@
 //!
 //! # Stability
 //!
-//! The library is at `0.2.x` and the public surface is intentionally small
-//! at this stage. Expect breaking changes in minor releases until `1.0`.
+//! Everything shown in these docs follows semantic versioning. The config
+//! and GTF types are `#[non_exhaustive]`, so new fields and enum variants
+//! can be added in minor releases: build them through `serde` or the
+//! library's own parsers rather than struct literals, and match their
+//! enums with a wildcard arm.
+//!
+//! Some items are `pub` only so the `rustqc` binary and the integration
+//! tests can reach them, and are hidden from these docs: the BAM
+//! compatibility layer (`rna::bam`), the single-pass counting loop and the
+//! per-read accumulators that feed it, and the `io` and `cpu` helpers.
+//! Hidden items are **not** covered by semver and can change in any
+//! release.
+//!
 //! The full single-pass RNA-Seq pipeline (the `run_rna` orchestrator that
-//! the binary uses) is not yet exposed as a library entry point — for now
-//! library consumers drive individual analyses themselves. Pipeline-level
-//! orchestration may be exposed in a future release; see issue
+//! the binary uses) is not exposed as a library entry point; library
+//! consumers drive individual analyses themselves. See issue
 //! [#72](https://github.com/seqeralabs/RustQC/issues/72).
 //!
 //! # Examples
@@ -66,8 +74,10 @@ use clap::ValueEnum;
 use serde::Deserialize;
 
 pub mod config;
+#[doc(hidden)]
 pub mod cpu;
 pub mod gtf;
+#[doc(hidden)]
 pub mod io;
 pub mod rna;
 pub mod summary;

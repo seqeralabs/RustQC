@@ -28,6 +28,7 @@ use crate::rna::bam_flags::{BAM_FQCFAIL, BAM_FUNMAP};
 /// Secondary alignments and duplicates are deliberately *not* filtered —
 /// upstream does not filter them either.
 #[derive(Debug, Clone)]
+#[doc(hidden)]
 pub struct ReadGcAccum {
     /// Read counts keyed by `(G+C bases, sequence length)`. Binning waits for
     /// [`Self::into_result`], so the percentage is formatted once per distinct
