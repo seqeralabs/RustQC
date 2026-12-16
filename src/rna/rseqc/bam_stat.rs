@@ -155,12 +155,6 @@ pub struct BamStatResult {
     pub gcf: [u64; 200],
     /// GC content step-function for last fragments, 200 bins (samtools ngc=200).
     pub gcl: [u64; 200],
-    /// Per-cycle base composition for first fragments: [A, C, G, T, N, Other] per cycle.
-    #[allow(dead_code)]
-    pub fbc: Vec<[u64; 6]>,
-    /// Per-cycle base composition for last fragments: [A, C, G, T, N, Other] per cycle.
-    #[allow(dead_code)]
-    pub lbc: Vec<[u64; 6]>,
     /// Per-cycle base composition (read-oriented) for first fragments.
     pub fbc_ro: Vec<[u64; 6]>,
     /// Per-cycle base composition (read-oriented) for last fragments.
@@ -279,8 +273,6 @@ impl Default for BamStatResult {
             lfq: Vec::new(),
             gcf: [0u64; 200],
             gcl: [0u64; 200],
-            fbc: Vec::new(),
-            lbc: Vec::new(),
             fbc_ro: Vec::new(),
             lbc_ro: Vec::new(),
             gcc_rc: Vec::new(),

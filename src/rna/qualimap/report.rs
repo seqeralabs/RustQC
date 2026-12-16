@@ -201,7 +201,7 @@ fn render_report(data: &ReportData) -> Result<String> {
     html.push_str("<meta charset=\"utf-8\" />\n");
     html.push_str(&format!(
         "<title>Qualimap report: RNA Seq QC - {}</title>\n",
-        data.sample_name
+        html_escape(data.sample_name)
     ));
     html.push_str("<style>\n");
     html.push_str(&css);
@@ -295,9 +295,9 @@ fn write_input_section(html: &mut String, data: &ReportData) {
 
     let rows = [
         ("Analysis date: ", date_str),
-        ("BAM file: ", data.bam_path.to_string()),
+        ("BAM file: ", html_escape(data.bam_path).into_owned()),
         ("Counting algorithm:", "uniquely-mapped-reads".to_string()),
-        ("GTF file: ", data.gtf_path.to_string()),
+        ("GTF file: ", html_escape(data.gtf_path).into_owned()),
         (
             "Number of bases for 5'-3' bias computation:",
             format_long(NUM_PRIME_BASES as u64),
@@ -562,48 +562,34 @@ fn table_row(html: &mut String, label: &str, value: &str) {
 
 /// Format the current local date/time as `YYYY/MM/DD HH:MM:SS`.
 ///
-/// Uses `time` crate's `OffsetDateTime` (already an indirect dependency via `env_logger`).
+/// Local time follows `TZ`, else the system time zone, so it matches
+/// `date +'%Y/%m/%d %H:%M:%S'`.
 fn format_local_datetime() -> String {
-    // Fallback: shell out to `date` command for reliable local time formatting
-    // without adding a new dependency.
-    if let Ok(output) = std::process::Command::new("date")
-        .arg("+%Y/%m/%d %H:%M:%S")
-        .output()
-    {
-        if output.status.success() {
-            return String::from_utf8_lossy(&output.stdout).trim().to_string();
-        }
-    }
-    // Ultimate fallback: UTC via std
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
-    // Simple UTC breakdown (no timezone offset)
-    let days = secs / 86400;
-    let time_of_day = secs % 86400;
-    let h = time_of_day / 3600;
-    let m = (time_of_day % 3600) / 60;
-    let s = time_of_day % 60;
-    // Compute date from days since epoch (1970-01-01)
-    let (y, mo, d) = days_to_ymd(days);
-    format!("{y:04}/{mo:02}/{d:02} {h:02}:{m:02}:{s:02}")
+    jiff::ZonedDateTime::now()
+        .strftime("%Y/%m/%d %H:%M:%S")
+        .to_string()
 }
 
-/// Convert days since Unix epoch to (year, month, day).
-fn days_to_ymd(days: u64) -> (u64, u64, u64) {
-    // Civil calendar algorithm from Howard Hinnant
-    let z = days + 719468;
-    let era = z / 146097;
-    let doe = z - era * 146097;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let mo = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = if mo <= 2 { y + 1 } else { y };
-    (y, mo, d)
+/// Escape `&`, `<`, `>`, `"` and `'` for HTML text and attribute values.
+///
+/// Other text is returned unchanged, so reports for typical names stay
+/// byte-identical.
+fn html_escape(s: &str) -> std::borrow::Cow<'_, str> {
+    if !s.contains(['&', '<', '>', '"', '\'']) {
+        return s.into();
+    }
+    let mut out = String::with_capacity(s.len() + 16);
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(c),
+        }
+    }
+    out.into()
 }
 
 // ===================================================================
@@ -622,5 +608,32 @@ mod tests {
         assert!(html.contains("Test Value"));
         assert!(html.contains("onmouseover"));
         assert!(html.contains("#EEEEEC")); // Qualimap hover color
+    }
+
+    #[test]
+    fn test_html_escape_only_touches_markup_characters() {
+        for name in ["sample", "/data/WT_REP1.sorted-dup.bam", "genes v2.gtf"] {
+            assert!(matches!(html_escape(name), std::borrow::Cow::Borrowed(n) if n == name));
+        }
+        assert_eq!(html_escape(r#"a<b>&"c'"#), "a&lt;b&gt;&amp;&quot;c&#39;");
+    }
+
+    /// The report date is local time without running `date`: it must agree
+    /// with `date +%z` for the same time zone.
+    #[test]
+    fn test_local_offset_matches_date() {
+        let out = std::process::Command::new("date")
+            .arg("+%z")
+            .output()
+            .unwrap();
+        let z = String::from_utf8(out.stdout).unwrap();
+        let z = z.trim();
+        let sign = if z.starts_with('-') { -1 } else { 1 };
+        let hours: i64 = z[1..3].parse().unwrap();
+        let minutes: i64 = z[3..5].parse().unwrap();
+        assert_eq!(
+            i64::from(jiff::ZonedDateTime::now().offset().seconds()),
+            sign * (hours * 3600 + minutes * 60)
+        );
     }
 }

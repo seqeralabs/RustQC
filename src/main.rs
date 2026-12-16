@@ -22,7 +22,7 @@ use log::debug;
 use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::Instant;
 
 use rustqc::config::Tool;
 use rustqc::io::{format_count, format_duration, format_pct};
@@ -32,39 +32,12 @@ use ui::{Ui, Verbosity};
 
 use rna::rseqc::accumulators::{RseqcAccumulators, RseqcAnnotations, RseqcConfig};
 
-/// Common BAM filename suffixes added by alignment and duplicate-marking tools.
-///
 /// Return the current UTC time formatted as ISO-8601 (e.g. `2026-03-07T12:34:56Z`).
 ///
-/// Uses only `std::time` — no external chrono dependency.
 fn format_utc_now() -> String {
-    let secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
-
-    // Convert epoch seconds to a UTC date-time the hard way.
-    let days = (secs / 86400) as i64;
-    let time_of_day = secs % 86400;
-    let hh = time_of_day / 3600;
-    let mm = (time_of_day % 3600) / 60;
-    let ss = time_of_day % 60;
-
-    // Days since 1970-01-01 → (year, month, day) using the civil-from-days algorithm.
-    // Ref: Howard Hinnant, chrono-Compatible Low-Level Date Algorithms
-    // <http://howardhinnant.github.io/date_algorithms.html>
-    let z = days + 719468;
-    let era = (if z >= 0 { z } else { z - 146096 }) / 146097;
-    let doe = z - era * 146097;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = if m <= 2 { y + 1 } else { y };
-
-    format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z", y, m, d, hh, mm, ss)
+    jiff::Timestamp::now()
+        .strftime("%Y-%m-%dT%H:%M:%SZ")
+        .to_string()
 }
 
 fn main() -> Result<()> {
@@ -319,6 +292,9 @@ fn run_rna(args: cli::RnaArgs, ui: &Ui) -> Result<()> {
     if args.skip_bigwig {
         config.bigwig.enabled = false;
     }
+    // Check tool parameters now that CLI overrides and tool selection are in,
+    // before any GTF or BAM work.
+    config.validate()?;
 
     if selected_tools
         .as_ref()
@@ -387,6 +363,14 @@ fn run_rna(args: cli::RnaArgs, ui: &Ui) -> Result<()> {
         .sample_name
         .as_deref()
         .or(config.sample_name.as_deref());
+    // The sample name becomes part of output file and directory names.
+    if let Some(name) = effective_sample_name {
+        ensure!(
+            !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\']),
+            "Invalid sample name '{name}': it is used in output file names, so it must not \
+             be empty, '.' or '..', or contain '/' or '\\'"
+        );
+    }
     if n_bams > 1 && effective_sample_name.is_some() {
         let source = if args.sample_name.is_some() {
             "--sample-name flag"
@@ -580,7 +564,7 @@ fn run_rna(args: cli::RnaArgs, ui: &Ui) -> Result<()> {
     };
 
     let tin_sample_size = config.tin.sample_size.unwrap_or(100) as usize;
-    let tin_index = if config.tin.enabled {
+    let mut tin_index = if config.tin.enabled {
         ui.detail("Building TIN index...");
         Some(rna::rseqc::tin::TinIndex::from_genes(
             &genes,
@@ -617,7 +601,7 @@ fn run_rna(args: cli::RnaArgs, ui: &Ui) -> Result<()> {
         }
     };
 
-    let gene_body_index = if config.gene_body_coverage.enabled {
+    let mut gene_body_index = if config.gene_body_coverage.enabled {
         ui.detail("Building gene body coverage index...");
         Some(rna::rseqc::gene_body_coverage::GeneBodyIndex::from_genes(
             &genes,
@@ -625,6 +609,11 @@ fn run_rna(args: cli::RnaArgs, ui: &Ui) -> Result<()> {
     } else {
         None
     };
+    // TIN and geneBody_coverage count coverage the same way, so when both run
+    // they share one pileup pass over TIN's index.
+    if let (Some(tin), Some(gene_body)) = (&mut tin_index, &mut gene_body_index) {
+        tin.share_pileup_with(gene_body);
+    }
 
     let chrom_mapping = config.alignment_to_gtf_mapping();
     let chrom_prefix = config.chromosome_prefix().map(|s| s.to_owned());
@@ -687,6 +676,7 @@ fn run_rna(args: cli::RnaArgs, ui: &Ui) -> Result<()> {
         chrom_prefix: chrom_prefix.as_deref(),
         outdir,
         flat_output,
+        multiple_inputs: n_bams > 1,
         reference: args.reference.as_deref(),
         skip_dup_check: args.skip_dup_check,
         config: &config,
@@ -913,8 +903,10 @@ struct SharedParams<'a> {
     chrom_prefix: Option<&'a str>,
     /// Output directory for results.
     outdir: &'a Path,
-    /// When true, write all files directly to outdir (no subdirectories).
+    /// When true, skip tool subdirectories under outdir.
     flat_output: bool,
+    /// Whether this invocation processes more than one input.
+    multiple_inputs: bool,
     /// Optional override for the sample name used in output filenames.
     sample_name_override: Option<&'a str>,
     /// Optional reference FASTA for CRAM files.
@@ -1261,6 +1253,15 @@ fn process_single_bam(
     )?;
     let count_duration = count_start.elapsed();
     ui.finish_progress(&pb, count_result.stat_total_reads, count_duration);
+    if count_result.stat_unpaired_skipped > 0 {
+        ui.warn(&format!(
+            "{} records lack the paired flag (FLAG 0x1) and were not counted by \
+             featureCounts or dupRadar, because paired-end mode is on (--paired or \
+             config paired: true). Is {} single-end?",
+            format_count(count_result.stat_unpaired_skipped),
+            bam_path
+        ));
+    }
 
     // Extract RSeQC accumulators from count_result.
     let rseqc_accums = count_result.rseqc.take();
@@ -1628,6 +1629,12 @@ fn process_single_bam(
         } else {
             outdir.join("qualimap")
         };
+        // Qualimap uses fixed filenames within the report directory.
+        let qm_dir = if params.multiple_inputs {
+            qm_dir.join(format!("{sample_name}.qualimap"))
+        } else {
+            qm_dir
+        };
 
         rna::qualimap::output::write_qualimap_results(
             qm_result,
@@ -1807,7 +1814,7 @@ fn write_rseqc_outputs(
 
         // --- flagstat ---
         if params.config.flagstat.enabled {
-            std::fs::create_dir_all(&samtools_dir)?;
+            create_out_dir(&samtools_dir)?;
             let flagstat_path = samtools_dir.join(format!("{}.flagstat", sample_name));
             rna::rseqc::flagstat::write_flagstat(result, &flagstat_path)?;
             let p = flagstat_path.display().to_string();
@@ -1817,7 +1824,7 @@ fn write_rseqc_outputs(
 
         // --- idxstats ---
         if params.config.idxstats.enabled {
-            std::fs::create_dir_all(&samtools_dir)?;
+            create_out_dir(&samtools_dir)?;
             let idxstats_path = samtools_dir.join(format!("{}.idxstats", sample_name));
             rna::rseqc::idxstats::write_idxstats(result, bam_header_refs, &idxstats_path)?;
             let p = idxstats_path.display().to_string();
@@ -1827,7 +1834,7 @@ fn write_rseqc_outputs(
 
         // --- samtools stats SN ---
         if params.config.samtools_stats.enabled {
-            std::fs::create_dir_all(&samtools_dir)?;
+            create_out_dir(&samtools_dir)?;
             let stats_path = samtools_dir.join(format!("{}.stats", sample_name));
             rna::rseqc::stats::write_stats(result, &stats_path)?;
             let p = stats_path.display().to_string();
@@ -1855,7 +1862,7 @@ fn write_rseqc_outputs(
     // --- bam_stat ---
     if let Some(ref result) = bam_stat_result {
         if params.config.bam_stat.enabled {
-            std::fs::create_dir_all(&rseqc_bam_stat_dir)?;
+            create_out_dir(&rseqc_bam_stat_dir)?;
             let output_path = rseqc_bam_stat_dir.join(format!("{}.bam_stat.txt", sample_name));
             rna::rseqc::bam_stat::write_bam_stat(result, &output_path)?;
             let p = output_path.display().to_string();
@@ -1866,7 +1873,7 @@ fn write_rseqc_outputs(
 
     // --- read_duplication ---
     if let Some(accum) = accums.read_dup {
-        std::fs::create_dir_all(&rseqc_read_dup_dir)?;
+        create_out_dir(&rseqc_read_dup_dir)?;
         let result = accum.into_result();
         rna::rseqc::read_duplication::write_read_duplication(
             &result,
@@ -1882,7 +1889,7 @@ fn write_rseqc_outputs(
 
     // --- infer_experiment ---
     if let Some(accum) = accums.infer_exp {
-        std::fs::create_dir_all(&rseqc_infer_exp_dir)?;
+        create_out_dir(&rseqc_infer_exp_dir)?;
         let result = accum.into_result();
         let output_path = rseqc_infer_exp_dir.join(format!("{}.infer_experiment.txt", sample_name));
         rna::rseqc::infer_experiment::write_infer_experiment(&result, &output_path)?;
@@ -1898,7 +1905,7 @@ fn write_rseqc_outputs(
 
     // --- read_distribution ---
     if let Some(accum) = accums.read_dist {
-        std::fs::create_dir_all(&rseqc_read_dist_dir)?;
+        create_out_dir(&rseqc_read_dist_dir)?;
         let rd_regions = params
             .rd_regions
             .context("rd_regions must be Some when read_distribution accumulator exists")?;
@@ -1919,7 +1926,7 @@ fn write_rseqc_outputs(
 
     // --- junction_annotation ---
     if let Some(accum) = accums.junc_annot {
-        std::fs::create_dir_all(&rseqc_junc_annot_dir)?;
+        create_out_dir(&rseqc_junc_annot_dir)?;
         let prefix = rseqc_junc_annot_dir
             .join(sample_name)
             .to_string_lossy()
@@ -1961,7 +1968,7 @@ fn write_rseqc_outputs(
 
     // --- junction_saturation ---
     if let Some(accum) = accums.junc_sat {
-        std::fs::create_dir_all(&rseqc_junc_sat_dir)?;
+        create_out_dir(&rseqc_junc_sat_dir)?;
         let prefix = rseqc_junc_sat_dir
             .join(sample_name)
             .to_string_lossy()
@@ -1994,7 +2001,7 @@ fn write_rseqc_outputs(
 
     // --- inner_distance ---
     if let Some(accum) = accums.inner_dist {
-        std::fs::create_dir_all(&rseqc_inner_dist_dir)?;
+        create_out_dir(&rseqc_inner_dist_dir)?;
         let prefix = rseqc_inner_dist_dir
             .join(sample_name)
             .to_string_lossy()
@@ -2052,7 +2059,7 @@ fn write_rseqc_outputs(
         } else {
             outdir.join("rseqc").join("tin")
         };
-        std::fs::create_dir_all(&rseqc_tin_dir)?;
+        create_out_dir(&rseqc_tin_dir)?;
         let prefix = rseqc_tin_dir
             .join(sample_name)
             .to_string_lossy()
@@ -2084,7 +2091,7 @@ fn write_rseqc_outputs(
         } else {
             outdir.join("rseqc").join("split_bam")
         };
-        std::fs::create_dir_all(&split_dir)?;
+        create_out_dir(&split_dir)?;
         let counts = accum.into_result();
         if params.config.split_bam.write_bams {
             let bam_counts = rna::rseqc::split_bam::write_split_bams(
@@ -2132,7 +2139,7 @@ fn write_rseqc_outputs(
         } else {
             outdir.join("preseq")
         };
-        std::fs::create_dir_all(&preseq_dir)?;
+        create_out_dir(&preseq_dir)?;
         let output_path = preseq_dir.join(format!("{}.lc_extrap.txt", sample_name));
         let skipped_path = preseq_dir.join(format!("{}.preseq_skipped.txt", sample_name));
         accum.finalize();
@@ -2181,7 +2188,7 @@ fn write_rseqc_outputs(
         } else {
             outdir.join("rseqc").join("gene_body_coverage")
         };
-        std::fs::create_dir_all(&gbc_dir)?;
+        create_out_dir(&gbc_dir)?;
         let result = accum.into_result(index);
 
         let txt_path = gbc_dir.join(format!("{}.geneBodyCoverage.txt", sample_name));
@@ -2215,7 +2222,7 @@ fn write_rseqc_outputs(
         } else {
             outdir.join("rseqc").join("read_gc")
         };
-        std::fs::create_dir_all(&gc_dir)?;
+        create_out_dir(&gc_dir)?;
         let result = accum.into_result();
 
         let xls_path = gc_dir.join(format!("{}.GC.xls", sample_name));
@@ -2247,6 +2254,12 @@ fn write_rseqc_outputs(
         written,
         infer_experiment: infer_experiment_result,
     })
+}
+
+/// Create an output directory, naming it in the error.
+fn create_out_dir(dir: &Path) -> Result<()> {
+    std::fs::create_dir_all(dir)
+        .with_context(|| format!("Failed to create output directory: {}", dir.display()))
 }
 
 fn remove_stale_preseq_output(path: &Path) -> Result<()> {

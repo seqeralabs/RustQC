@@ -472,6 +472,9 @@ fn empty_gtf_error(path: &str, diag: &GtfParseDiagnostics) -> anyhow::Error {
     )
 }
 
+/// Largest coordinate a BAM file can address (positions are signed 32-bit).
+const MAX_GTF_COORDINATE: u64 = i32::MAX as u64;
+
 /// Parse a GTF file and return a map of gene_id -> Gene.
 ///
 /// Extracts all exon and CDS features, groups them by gene_id, and builds
@@ -505,6 +508,7 @@ pub fn parse_gtf(path: &str, extra_attributes: &[String]) -> Result<IndexMap<Str
     // Reused for every line so the parser does not allocate a String per line.
     // Annotation files run to millions of lines, so that adds up.
     let mut buf: Vec<u8> = Vec::with_capacity(4096);
+    let mut line_number: u64 = 0;
 
     loop {
         buf.clear();
@@ -514,6 +518,7 @@ pub fn parse_gtf(path: &str, extra_attributes: &[String]) -> Result<IndexMap<Str
         if n == 0 {
             break;
         }
+        line_number += 1;
         // Validate every line, comments included, with the error `lines()` gave.
         let line = std::str::from_utf8(trim_line_end(&buf))
             .map_err(|_| {
@@ -566,6 +571,13 @@ pub fn parse_gtf(path: &str, extra_attributes: &[String]) -> Result<IndexMap<Str
             end,
             feature_type,
             fields[0]
+        );
+        // GTF is 1-based, and BAM positions are signed 32-bit, so anything
+        // outside 1..=i32::MAX cannot match a read (and start 0 would underflow).
+        anyhow::ensure!(
+            start >= 1 && end <= MAX_GTF_COORDINATE,
+            "Malformed GTF at line {line_number}: {feature_type} on {chrom} spans \
+             {start}-{end}, but coordinates must be between 1 and {MAX_GTF_COORDINATE}"
         );
         let strand = fields[6].chars().next().unwrap_or('.');
 
@@ -1169,6 +1181,32 @@ chr1\ttest\texon\t300\t400\n",
             msg.contains("9 mandatory tab-separated GTF columns"),
             "error should name the truncation as the cause: {msg}"
         );
+    }
+
+    #[test]
+    fn test_parse_gtf_rejects_coordinates_bam_cannot_address() {
+        let header = "#!genome-build test\n";
+        let ok =
+            "chr1\ttest\texon\t1\t2147483647\t.\t+\t.\tgene_id \"g1\"; transcript_id \"t1\";\n";
+        let (path, _f) = write_temp_gtf(&format!("{header}{ok}"));
+        assert!(parse_gtf(path.to_str().unwrap(), &[]).is_ok());
+
+        for (bad, span) in [
+            ("chr1\ttest\texon\t0\t200", "0-200"),
+            ("chr1\ttest\tCDS\t1\t2147483648", "1-2147483648"),
+            ("chr1\ttest\texon\t5\t1000000000000", "5-1000000000000"),
+        ] {
+            let content =
+                format!("{header}{ok}{bad}\t.\t+\t.\tgene_id \"g1\"; transcript_id \"t1\";\n");
+            let (path, _f) = write_temp_gtf(&content);
+            let msg = parse_gtf(path.to_str().unwrap(), &[])
+                .unwrap_err()
+                .to_string();
+            assert!(
+                msg.contains("line 3") && msg.contains(span),
+                "unexpected error: {msg}"
+            );
+        }
     }
 
     #[test]

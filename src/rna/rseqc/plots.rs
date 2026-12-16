@@ -4,6 +4,7 @@
 //! R script intermediate step. Visual output matches the original RSeQC Python
 //! tool plots as closely as possible.
 
+use crate::rna::fonts::TextBackend;
 use anyhow::{Context, Result};
 use log::debug;
 use plotters::prelude::*;
@@ -64,7 +65,8 @@ pub fn inner_distance_plot(
 ) -> Result<()> {
     // PNG (high-res)
     {
-        let root = BitMapBackend::new(output_path, (s(WIDTH), s(HEIGHT))).into_drawing_area();
+        let root = TextBackend::new(BitMapBackend::new(output_path, (s(WIDTH), s(HEIGHT))))
+            .into_drawing_area();
         render_inner_distance(
             &root,
             result,
@@ -204,11 +206,18 @@ where
 
     // --- Build chart ---
     // No secondary x-axis at the top (upstream R only has a bottom x-axis).
+    // R pads the x range by 4% on each side, so the first and last tick
+    // labels are not cut off at the plot edges.
+    let x_pad = (x_max - x_min) * 0.04;
+    let (x_lo, x_hi) = (x_min - x_pad, x_max + x_pad);
     let mut chart = ChartBuilder::on(&plot_area)
         .margin(ps(10.0))
         .x_label_area_size(ps(35.0))
         .y_label_area_size(ps(50.0))
-        .build_cartesian_2d(x_min..x_max, 0.0..y_max)?;
+        .build_cartesian_2d(x_lo..x_hi, 0.0..y_max)?;
+
+    // Like R, give every y label the same number of decimals.
+    let y_decimals = tick_decimals(y_max, Y_LABELS);
 
     // Configure mesh: no gridlines, integer axis labels (matching upstream R defaults)
     chart
@@ -218,12 +227,14 @@ where
         .label_style(("sans-serif", ps(11.0)))
         .axis_desc_style(("sans-serif", ps(12.0)))
         .x_label_formatter(&|v| format!("{}", *v as i64))
+        .y_labels(Y_LABELS)
+        .y_label_formatter(&|v| format!("{v:.y_decimals$}"))
         .disable_mesh() // no gridlines (matching upstream R default)
         .draw()?;
 
     // Draw a black border around the plot area (matching R's default box())
     chart.draw_series(std::iter::once(Rectangle::new(
-        [(x_min, 0.0), (x_max, y_max)],
+        [(x_lo, 0.0), (x_hi, y_max)],
         ShapeStyle {
             color: BLACK.mix(1.0),
             filled: false,
@@ -386,7 +397,8 @@ pub fn junction_annotation_plot(
 
         // PNG
         {
-            let root = BitMapBackend::new(events_path, (s(WIDTH), s(HEIGHT))).into_drawing_area();
+            let root = TextBackend::new(BitMapBackend::new(events_path, (s(WIDTH), s(HEIGHT))))
+                .into_drawing_area();
             render_pie_chart(
                 &root,
                 "Splicing Events",
@@ -434,8 +446,8 @@ pub fn junction_annotation_plot(
 
         // PNG
         {
-            let root =
-                BitMapBackend::new(junctions_path, (s(WIDTH), s(HEIGHT))).into_drawing_area();
+            let root = TextBackend::new(BitMapBackend::new(junctions_path, (s(WIDTH), s(HEIGHT))))
+                .into_drawing_area();
             render_pie_chart(
                 &root,
                 "Splicing Junctions",
@@ -525,6 +537,18 @@ where
     let init_angle: f64 = 30.0_f64.to_radians();
     let mut current_angle = init_angle;
 
+    // Label anchors, placed after all slices are drawn so that labels of small
+    // neighbouring slices can be spread apart.
+    struct Label {
+        text: String,
+        left_side: bool,
+        edge: (f64, f64),
+        tip: (f64, f64),
+        anchor: (f64, f64),
+        moved: bool,
+    }
+    let mut labels: Vec<Label> = Vec::new();
+
     for &(label, pct, color) in slices {
         if pct <= 0.0 {
             continue;
@@ -558,44 +582,66 @@ where
         //   text at 1.1× radius
         //   adj = ifelse(P$x < 0, 1, 0) — right-align on left side
         let mid_angle = current_angle + sweep / 2.0;
-        let cos_mid = mid_angle.cos();
-        let sin_mid = mid_angle.sin();
+        let (cos_mid, sin_mid) = (mid_angle.cos(), mid_angle.sin());
+        let at = |r: f64| (cx as f64 + r * cos_mid, cy as f64 - r * sin_mid);
+        labels.push(Label {
+            // Rounded like the labels in the R script written alongside.
+            text: format!("{} {}%", label, pct.round() as u64),
+            left_side: cos_mid < 0.0,
+            edge: at(radius as f64),
+            tip: at(radius as f64 * 1.05),
+            anchor: at(radius as f64 * 1.1),
+            moved: false,
+        });
 
-        // Leader line: from pie edge (1.0r) to 1.05r
-        let line_start_x = cx as f64 + radius as f64 * cos_mid;
-        let line_start_y = cy as f64 - radius as f64 * sin_mid;
-        let line_end_x = cx as f64 + radius as f64 * 1.05 * cos_mid;
-        let line_end_y = cy as f64 - radius as f64 * 1.05 * sin_mid;
-        root.draw(&PathElement::new(
-            vec![
-                (line_start_x as i32, line_start_y as i32),
-                (line_end_x as i32, line_end_y as i32),
-            ],
-            BLACK.stroke_width(ps(1.0) as u32),
-        ))?;
+        current_angle = end_angle;
+    }
 
-        // Text at 1.1× radius, anchored like R's adj parameter
-        let label_r = radius as f64 * 1.1;
-        let lx = cx as f64 + label_r * cos_mid;
-        let ly = cy as f64 - label_r * sin_mid;
+    // Spread labels on the same side that would overlap, keeping their order.
+    let font_px = ps(10.0) as f64;
+    let min_gap = font_px * 1.2;
+    for left_side in [true, false] {
+        let mut side: Vec<&mut Label> = labels
+            .iter_mut()
+            .filter(|l| l.left_side == left_side)
+            .collect();
+        side.sort_by(|a, b| a.anchor.1.total_cmp(&b.anchor.1));
+        for i in 1..side.len() {
+            let floor = side[i - 1].anchor.1 + min_gap;
+            if side[i].anchor.1 < floor {
+                side[i].anchor.1 = floor;
+                side[i].moved = true;
+            }
+        }
+    }
 
-        let label_text = format!("{} {}%", label, pct as u64);
+    for label in &labels {
+        // Leader line from the pie edge to 1.05×, then on to a moved label.
+        let mut path = vec![
+            (label.edge.0 as i32, label.edge.1 as i32),
+            (label.tip.0 as i32, label.tip.1 as i32),
+        ];
+        if label.moved {
+            path.push((label.anchor.0 as i32, label.anchor.1 as i32));
+        }
+        root.draw(&PathElement::new(path, BLACK.stroke_width(ps(1.0) as u32)))?;
 
         // R: adj = ifelse(P$x < 0, 1, 0)
         //   P$x < 0 ⟹ left side ⟹ adj=1 ⟹ right-aligned
         //   P$x >= 0 ⟹ right side ⟹ adj=0 ⟹ left-aligned
-        let h_anchor = if cos_mid < 0.0 {
+        let h_anchor = if label.left_side {
             HPos::Right
         } else {
             HPos::Left
         };
-        let label_style = TextStyle::from(("sans-serif", ps(10.0) as f64).into_font())
+        let label_style = TextStyle::from(("sans-serif", font_px).into_font())
             .color(&BLACK)
             .pos(Pos::new(h_anchor, VPos::Center));
-
-        root.draw_text(&label_text, &label_style, (lx as i32, ly as i32))?;
-
-        current_angle = end_angle;
+        root.draw_text(
+            &label.text,
+            &label_style,
+            (label.anchor.0 as i32, label.anchor.1 as i32),
+        )?;
     }
 
     Ok(())
@@ -626,7 +672,8 @@ pub fn junction_saturation_plot(
 ) -> Result<()> {
     // PNG (high-res)
     {
-        let root = BitMapBackend::new(output_path, (s(WIDTH), s(HEIGHT))).into_drawing_area();
+        let root = TextBackend::new(BitMapBackend::new(output_path, (s(WIDTH), s(HEIGHT))))
+            .into_drawing_area();
         render_junction_saturation(&root, result, sample_name, SCALE as f64)?;
         root.present()
             .context("Failed to write junction saturation PNG")?;
@@ -671,6 +718,9 @@ where
 {
     crate::rna::fonts::ensure_registered();
     let ps = |v: f64| (v * pxs) as u32;
+    // Legend line samples, scaled like the rest of the plot.
+    let legend_len = ps(20.0) as i32;
+    let legend_sw = ps(2.0).max(1);
 
     root.fill(&WHITE)?;
 
@@ -775,11 +825,11 @@ where
         .label("All junctions")
         .legend(move |(x, y)| {
             PathElement::new(
-                vec![(x, y), (x + 20, y)],
+                vec![(x, y), (x + legend_len, y)],
                 ShapeStyle {
                     color: BLUE.mix(1.0),
                     filled: false,
-                    stroke_width: 2,
+                    stroke_width: legend_sw,
                 },
             )
         });
@@ -804,11 +854,11 @@ where
         .label("known junctions")
         .legend(move |(x, y)| {
             PathElement::new(
-                vec![(x, y), (x + 20, y)],
+                vec![(x, y), (x + legend_len, y)],
                 ShapeStyle {
                     color: RED.mix(1.0),
                     filled: false,
-                    stroke_width: 2,
+                    stroke_width: legend_sw,
                 },
             )
         });
@@ -833,11 +883,11 @@ where
         .label("novel junctions")
         .legend(move |(x, y)| {
             PathElement::new(
-                vec![(x, y), (x + 20, y)],
+                vec![(x, y), (x + legend_len, y)],
                 ShapeStyle {
                     color: GREEN.mix(1.0),
                     filled: false,
-                    stroke_width: 2,
+                    stroke_width: legend_sw,
                 },
             )
         });
@@ -852,6 +902,7 @@ where
     // --- Draw legend ---
     chart
         .configure_series_labels()
+        .legend_area_size(ps(30.0))
         .position(SeriesLabelPosition::UpperLeft)
         .background_style(WHITE.mix(0.8))
         .border_style(BLACK.mix(0.5))
@@ -890,7 +941,8 @@ pub fn read_duplication_plot(
 ) -> Result<()> {
     // PNG (high-res)
     {
-        let root = BitMapBackend::new(output_path, (s(WIDTH), s(HEIGHT))).into_drawing_area();
+        let root = TextBackend::new(BitMapBackend::new(output_path, (s(WIDTH), s(HEIGHT))))
+            .into_drawing_area();
         render_read_duplication(&root, result, sample_name, SCALE as f64)?;
         root.present()
             .context("Failed to write read duplication PNG")?;
@@ -943,6 +995,9 @@ where
     use plotters::style::text_anchor::{HPos, Pos, VPos};
 
     let ps = |v: f64| (v * pxs) as u32;
+    // Legend line samples, scaled like the rest of the plot.
+    let legend_len = ps(20.0) as i32;
+    let legend_sw = ps(2.0).max(1);
 
     root.fill(&WHITE)?;
 
@@ -1044,11 +1099,11 @@ where
             .label("Mapping-based")
             .legend(move |(x, y)| {
                 PathElement::new(
-                    vec![(x, y), (x + 20, y)],
+                    vec![(x, y), (x + legend_len, y)],
                     ShapeStyle {
                         color: BLUE.mix(1.0),
                         filled: false,
-                        stroke_width: 2,
+                        stroke_width: legend_sw,
                     },
                 )
             });
@@ -1076,11 +1131,11 @@ where
             .label("Sequence-based")
             .legend(move |(x, y)| {
                 PathElement::new(
-                    vec![(x, y), (x + 20, y)],
+                    vec![(x, y), (x + legend_len, y)],
                     ShapeStyle {
                         color: RED.mix(1.0),
                         filled: false,
-                        stroke_width: 2,
+                        stroke_width: legend_sw,
                     },
                 )
             });
@@ -1095,6 +1150,7 @@ where
     // --- Draw legend inside the plot area (matching upstream's legend(300, ym, ...)) ---
     chart
         .configure_series_labels()
+        .legend_area_size(ps(30.0))
         .position(SeriesLabelPosition::UpperRight)
         .margin(ps(10.0) as i32)
         .background_style(WHITE.mix(0.8))
@@ -1201,6 +1257,35 @@ where
     Ok(())
 }
 
+/// Number of y labels plotters is asked for where [`tick_decimals`] is used.
+const Y_LABELS: usize = 10;
+
+/// Decimals needed for the y labels plotters draws over `0..range` with at most
+/// `n` labels.
+///
+/// R prints all labels of an axis with the same number of decimals; plotters
+/// formats each one on its own ("0.01" next to "0.012"). plotters picks the
+/// smallest step of 5, 2 or 1 times a power of ten that gives at most `n`
+/// labels; this returns the decimals that step needs.
+fn tick_decimals(range: f64, n: usize) -> usize {
+    if range.is_nan() || range <= 0.0 || n < 2 {
+        return 0;
+    }
+    let decimals = |step: f64| (-(step.log10() + 1e-9).floor()).max(0.0) as usize;
+    let top = range.log10().ceil() as i32;
+    let mut best = 10f64.powi(top);
+    for k in (top - 15..top).rev() {
+        for m in [5.0, 2.0, 1.0] {
+            let step = m * 10f64.powi(k);
+            if 1 + (range / step + 1e-9).floor() as usize > n {
+                return decimals(best);
+            }
+            best = step;
+        }
+    }
+    decimals(best)
+}
+
 /// Format an axis tick value without trailing zeros: 3.0 → "3", 2.5 → "2.5".
 ///
 /// Rounds to six decimals first, so floating-point noise in tick positions
@@ -1231,7 +1316,8 @@ pub fn gene_body_coverage_plot(
     output_path: &Path,
 ) -> Result<()> {
     {
-        let root = BitMapBackend::new(output_path, (s(WIDTH), s(HEIGHT))).into_drawing_area();
+        let root = TextBackend::new(BitMapBackend::new(output_path, (s(WIDTH), s(HEIGHT))))
+            .into_drawing_area();
         render_gene_body_coverage(&root, result, sample_name, SCALE as f64)?;
         root.present()
             .context("Failed to write gene body coverage PNG")?;
@@ -1275,12 +1361,15 @@ where
         return Ok(());
     }
 
+    // R's plot() pads the x range (1..100) by 4% on each side, which is what
+    // gives it a 0 tick and room for the "100" label.
+    let x_pad = (100.0 - 1.0) * 0.04;
     let mut chart = ChartBuilder::on(root)
         .margin(ps(10.0))
         .x_label_area_size(ps(35.0))
         .y_label_area_size(ps(50.0))
         .caption(sample_name, ("sans-serif", ps(14.0)))
-        .build_cartesian_2d(1.0_f64..100.0_f64, 0.0_f64..1.05_f64)?;
+        .build_cartesian_2d((1.0 - x_pad)..(100.0 + x_pad), 0.0_f64..1.05_f64)?;
 
     chart
         .configure_mesh()
@@ -1289,6 +1378,10 @@ where
         .y_desc("Coverage")
         .axis_style(BLACK.stroke_width(ps(1.0).max(1)))
         .label_style(("sans-serif", ps(11.0)))
+        .set_all_tick_mark_size(ps(4.0))
+        .x_labels(6) // 0, 20, 40, 60, 80, 100
+        .x_label_formatter(&|v| format_tick(*v))
+        .y_label_formatter(&|v| format!("{v:.1}"))
         .draw()?;
 
     chart.draw_series(LineSeries::new(
@@ -1311,7 +1404,8 @@ where
 /// * `output_path` - PNG output path (the SVG uses the same stem)
 pub fn read_gc_plot(result: &ReadGcResult, sample_name: &str, output_path: &Path) -> Result<()> {
     {
-        let root = BitMapBackend::new(output_path, (s(WIDTH), s(HEIGHT))).into_drawing_area();
+        let root = TextBackend::new(BitMapBackend::new(output_path, (s(WIDTH), s(HEIGHT))))
+            .into_drawing_area();
         render_read_gc(&root, result, sample_name, SCALE as f64)?;
         root.present().context("Failed to write read GC PNG")?;
     }
@@ -1327,11 +1421,12 @@ pub fn read_gc_plot(result: &ReadGcResult, sample_name: &str, output_path: &Path
     Ok(())
 }
 
-/// Render the GC distribution as reads-per-GC-percent, binned to 1% steps.
+/// Render the GC distribution as a density histogram.
 ///
-/// Upstream plots a density histogram over the per-read GC values; binning the
-/// sparse distribution to 1% steps gives the same shape without needing to
-/// materialise one value per read.
+/// Draws what the `GC_plot.r` script written alongside draws, like RSeQC's
+/// `hist(gc, probability=T, breaks=100)`: right-closed bins over the GC range,
+/// with bar heights scaled to a density. The GC values are rounded to two
+/// decimals first, as they are written into that script.
 fn render_read_gc<DB: DrawingBackend>(
     root: &DrawingArea<DB, plotters::coord::Shift>,
     result: &ReadGcResult,
@@ -1346,40 +1441,90 @@ where
 
     root.fill(&WHITE)?;
 
-    if result.distribution.is_empty() {
+    let Some((breaks, density)) = gc_histogram(&result.distribution) else {
         return Ok(());
-    }
-
-    // Bin to whole-percent buckets for plotting
-    let mut bins = [0u64; 101];
-    for &(pct, count) in &result.distribution {
-        let idx = (pct.round() as usize).min(100);
-        bins[idx] += count;
-    }
-    let y_max = bins.iter().copied().max().unwrap_or(1) as f64;
+    };
+    let (x_lo, x_hi) = (breaks[0], breaks[breaks.len() - 1]);
+    let x_pad = (x_hi - x_lo) * 0.04;
+    let y_max = density
+        .iter()
+        .copied()
+        .fold(0.0, f64::max)
+        .max(f64::MIN_POSITIVE);
 
     let mut chart = ChartBuilder::on(root)
         .margin(ps(10.0))
         .x_label_area_size(ps(35.0))
         .y_label_area_size(ps(60.0))
         .caption(sample_name, ("sans-serif", ps(14.0)))
-        .build_cartesian_2d(0.0_f64..100.0_f64, 0.0_f64..(y_max * 1.05))?;
+        .build_cartesian_2d((x_lo - x_pad)..(x_hi + x_pad), 0.0..(y_max * 1.04))?;
+
+    // Like R, give every y label the same number of decimals.
+    let y_decimals = tick_decimals(y_max * 1.04, Y_LABELS);
 
     chart
         .configure_mesh()
         .disable_mesh()
         .x_desc("GC content (%)")
-        .y_desc("Number of reads")
+        .y_desc("Density of Reads")
         .axis_style(BLACK.stroke_width(ps(1.0).max(1)))
         .label_style(("sans-serif", ps(11.0)))
+        .set_all_tick_mark_size(ps(4.0))
+        .x_label_formatter(&|v| format_tick(*v))
+        .y_labels(Y_LABELS)
+        .y_label_formatter(&|v| format!("{v:.y_decimals$}"))
         .draw()?;
 
-    chart.draw_series(LineSeries::new(
-        bins.iter().enumerate().map(|(i, &c)| (i as f64, c as f64)),
-        BLUE.stroke_width(ps(1.5).max(1)),
-    ))?;
+    chart.draw_series(density.iter().enumerate().map(|(i, &d)| {
+        Rectangle::new(
+            [(breaks[i], 0.0), (breaks[i + 1], d)],
+            BLUE.stroke_width(ps(1.0).max(1)),
+        )
+    }))?;
 
     Ok(())
+}
+
+/// Bin GC values like R's `hist(gc, probability=T, breaks=100)`.
+///
+/// Returns the breakpoints and the density of each bin, or `None` when there
+/// are no reads. Bins are right-closed, `(b[i], b[i+1]]`, with the first one
+/// closed on both ends, and use R's small fuzz so values on a break stay in the
+/// lower bin. The breaks come from [`r_pretty_breaks`], as for the dupRadar
+/// histogram; they match R's `pretty()` when the GC values span most of 0–100,
+/// as they do for real libraries (R can pick finer bins for narrow ranges).
+///
+/// [`r_pretty_breaks`]: crate::rna::dupradar::plots::r_pretty_breaks
+fn gc_histogram(distribution: &[(f64, u64)]) -> Option<(Vec<f64>, Vec<f64>)> {
+    let values: Vec<(f64, u64)> = distribution
+        .iter()
+        .filter(|&&(_, count)| count > 0)
+        .map(|&(pct, count)| ((pct * 100.0).round() / 100.0, count))
+        .collect();
+    let total: u64 = values.iter().map(|&(_, count)| count).sum();
+    if total == 0 {
+        return None;
+    }
+    let lo = values.iter().map(|&(v, _)| v).fold(f64::INFINITY, f64::min);
+    let hi = values
+        .iter()
+        .map(|&(v, _)| v)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let breaks = crate::rna::dupradar::plots::r_pretty_breaks(lo, hi, 100);
+    let n_bins = breaks.len() - 1;
+    let fuzz = 1e-7 * (breaks[1] - breaks[0]);
+
+    let mut counts = vec![0u64; n_bins];
+    for &(v, count) in &values {
+        let bin = breaks[1..].partition_point(|&upper| upper + fuzz < v);
+        counts[bin.min(n_bins - 1)] += count;
+    }
+    let density = counts
+        .iter()
+        .zip(breaks.windows(2))
+        .map(|(&c, w)| c as f64 / (total as f64 * (w[1] - w[0])))
+        .collect();
+    Some((breaks, density))
 }
 
 // ============================================================================
@@ -1389,6 +1534,41 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gc_histogram_bins_like_r_hist() {
+        // 50.00 sits on a break, so it belongs to the (49, 50] bin; 50.004
+        // rounds to 50.00 as written into the R script.
+        let dist = [
+            (0.0, 1),
+            (49.5, 2),
+            (50.0, 3),
+            (50.004, 1),
+            (50.5, 4),
+            (100.0, 1),
+        ];
+        let (breaks, density) = gc_histogram(&dist).unwrap();
+        assert_eq!(breaks.len(), 101);
+        assert_eq!((breaks[0], breaks[100]), (0.0, 100.0));
+        let total = 12.0;
+        assert_eq!(density[0], 1.0 / total); // [0, 1], closed on both ends
+        assert_eq!(density[49], 6.0 / total); // (49, 50]: 49.5, 50.0 x3, 50.004
+        assert_eq!(density[50], 4.0 / total); // (50, 51]: 50.5
+        assert_eq!(density[99], 1.0 / total); // (99, 100]: 100.0
+        let area: f64 = density.iter().sum();
+        assert!((area - 1.0).abs() < 1e-12);
+        assert!(gc_histogram(&[]).is_none());
+    }
+
+    #[test]
+    fn test_tick_decimals() {
+        assert_eq!(tick_decimals(0.013, 10), 3); // step 0.002: 0.000 .. 0.012
+        assert_eq!(tick_decimals(0.0368, 10), 3); // step 0.005: 0.000 .. 0.035
+        assert_eq!(tick_decimals(0.52, 10), 1); // step 0.1: 0.0 .. 0.5
+        assert_eq!(tick_decimals(0.5, 10), 1);
+        assert_eq!(tick_decimals(250.0, 10), 0); // step 50
+        assert_eq!(tick_decimals(0.0, 10), 0);
+    }
 
     #[test]
     fn test_format_tick() {
