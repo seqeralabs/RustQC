@@ -1113,6 +1113,9 @@ fn process_chromosome_batch(
     let tid_to_rseqc_chrom = &tid_to_gtf_chrom;
     let tid_to_rseqc_chrom_upper: Vec<String> =
         tid_to_gtf_chrom.iter().map(|s| s.to_uppercase()).collect();
+    // BAM reference names, uppercased: junction_annotation writes these (as RSeQC does).
+    let tid_to_bam_chrom_upper: Vec<String> =
+        tid_to_name.iter().map(|s| s.to_uppercase()).collect();
 
     // Open an indexed reader for this thread (supports BAM with .bai/.csi and CRAM with .crai)
     let mut bam = bam::IndexedReader::from_path(bam_path)
@@ -1158,16 +1161,17 @@ fn process_chromosome_batch(
                 (&mut rseqc_accums, rseqc_annotations, rseqc_config)
             {
                 let rec_tid = record.tid();
-                let (chrom, chrom_upper) =
+                let (chrom, chrom_upper, bam_chrom_upper) =
                     if rec_tid >= 0 && (rec_tid as usize) < tid_to_rseqc_chrom.len() {
                         (
                             tid_to_rseqc_chrom[rec_tid as usize].as_str(),
                             tid_to_rseqc_chrom_upper[rec_tid as usize].as_str(),
+                            tid_to_bam_chrom_upper[rec_tid as usize].as_str(),
                         )
                     } else {
-                        ("", "")
+                        ("", "", "")
                     };
-                accums.process_read(&record, chrom, chrom_upper, annots, cfg);
+                accums.process_read(&record, chrom, chrom_upper, bam_chrom_upper, annots, cfg);
             }
 
             // --- Qualimap per-read dispatch (before counting filters) ---
@@ -1273,7 +1277,7 @@ fn sweep_unmapped_reads(
         if let (Some(ref mut accums), Some(annots), Some(cfg)) =
             (&mut *rseqc_accums, rseqc_annotations, rseqc_config)
         {
-            accums.process_read(&record, "", "", annots, cfg);
+            accums.process_read(&record, "", "", "", annots, cfg);
         }
 
         // Qualimap dispatch — count unmapped reads for not_aligned
@@ -1704,6 +1708,8 @@ pub fn count_reads(
             .iter()
             .map(|s| s.to_uppercase())
             .collect();
+        let tid_to_bam_chrom_upper: Vec<String> =
+            tid_to_name.iter().map(|s| s.to_uppercase()).collect();
 
         let mut bam = bam::Reader::from_path(bam_path)
             .with_context(|| format!("Failed to open alignment file: {}", bam_path))?;
@@ -1743,16 +1749,17 @@ pub fn count_reads(
                 (&mut rseqc_accums, rseqc_annotations, rseqc_config)
             {
                 let tid = record.tid();
-                let (chrom, chrom_upper) = if tid >= 0 && (tid as usize) < tid_to_rseqc_chrom.len()
-                {
-                    (
-                        tid_to_rseqc_chrom[tid as usize].as_str(),
-                        tid_to_rseqc_chrom_upper[tid as usize].as_str(),
-                    )
-                } else {
-                    ("", "")
-                };
-                accums.process_read(&record, chrom, chrom_upper, annots, cfg);
+                let (chrom, chrom_upper, bam_chrom_upper) =
+                    if tid >= 0 && (tid as usize) < tid_to_rseqc_chrom.len() {
+                        (
+                            tid_to_rseqc_chrom[tid as usize].as_str(),
+                            tid_to_rseqc_chrom_upper[tid as usize].as_str(),
+                            tid_to_bam_chrom_upper[tid as usize].as_str(),
+                        )
+                    } else {
+                        ("", "", "")
+                    };
+                accums.process_read(&record, chrom, chrom_upper, bam_chrom_upper, annots, cfg);
             }
 
             // --- Qualimap per-read dispatch (before counting filters) ---

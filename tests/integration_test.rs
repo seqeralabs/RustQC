@@ -3311,3 +3311,140 @@ fn test_paired_mode_on_single_end_bam_warns() {
     );
     fs::remove_dir_all(dir).unwrap();
 }
+
+// ===================================================================
+// junction_annotation names junctions after the BAM reference, like RSeQC
+// (`samfile.get_reference_name(read.tid).upper()`), even when
+// chromosome_mapping renames the contig for GTF lookups.
+// ===================================================================
+
+/// Run junction_annotation on a fixture whose BAM contig is `bam_chrom` and
+/// whose GTF contig is `chr6`. Returns the junction_annotation output dir.
+fn run_junction_annotation_fixture(
+    label: &str,
+    bam_chrom: &str,
+    mapping: bool,
+    threads: usize,
+) -> PathBuf {
+    let root = unique_test_dir(label);
+    let gtf_path = root.join("a.gtf");
+    write_test_gtf_two_exon(&gtf_path, "chr6");
+    let bam_path = root.join("s.bam");
+    let seq = "ACGT".repeat(10);
+    let qual = "I".repeat(40);
+    let lines: Vec<String> = [
+        // known junction (exon 1 end -> exon 2 start), twice
+        ("k1", 81, "20M100N20M"),
+        ("k2", 81, "20M100N20M"),
+        // partial novel: known donor, novel acceptor
+        ("p1", 81, "20M150N20M"),
+        // complete novel
+        ("n1", 11, "20M120N20M"),
+    ]
+    .iter()
+    .map(|(name, pos, cigar)| {
+        format!("{name}\t0\t{bam_chrom}\t{pos}\t60\t{cigar}\t*\t0\t0\t{seq}\t{qual}")
+    })
+    .collect();
+    let line_refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+    // Coordinate order: pos 11 first.
+    let mut sorted = line_refs.clone();
+    sorted.sort_by_key(|l| l.split('\t').nth(3).unwrap().parse::<u64>().unwrap());
+    write_bam_fixture(&bam_path, &[(bam_chrom, 1000)], &sorted);
+
+    let outdir = root.join("out");
+    let mut cmd = Command::new(rustqc_binary());
+    cmd.args(["rna", "--skip-dup-check", "--threads", &threads.to_string()])
+        .arg("--gtf")
+        .arg(&gtf_path)
+        .arg("--outdir")
+        .arg(&outdir);
+    if mapping {
+        let config_path = root.join("rustqc.yml");
+        fs::write(
+            &config_path,
+            format!("rna:\n  chromosome_mapping:\n    chr6: \"{bam_chrom}\"\n"),
+        )
+        .unwrap();
+        cmd.arg("-c").arg(&config_path);
+    }
+    let output = cmd
+        .arg(&bam_path)
+        .output()
+        .expect("Failed to execute rustqc");
+    assert!(
+        output.status.success(),
+        "rustqc failed:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    outdir.join("rseqc").join("junction_annotation")
+}
+
+/// A gene with two exons (1-100 and 201-300), so 101-200 is a known intron.
+fn write_test_gtf_two_exon(path: &Path, chrom: &str) {
+    let attrs = "gene_id \"G1\"; gene_name \"G1\";";
+    fs::write(
+        path,
+        format!(
+            "{chrom}\ttest\tgene\t1\t300\t.\t+\t.\t{attrs}\n\
+             {chrom}\ttest\texon\t1\t100\t.\t+\t.\t{attrs} exon_number \"1\";\n\
+             {chrom}\ttest\texon\t201\t300\t.\t+\t.\t{attrs} exon_number \"2\";\n"
+        ),
+    )
+    .unwrap();
+}
+
+/// Junction rows (start, end, count, class) of the .junction.xls, without the
+/// chromosome column, plus the chromosome names seen.
+fn junction_xls_rows(dir: &Path) -> (Vec<String>, Vec<String>) {
+    let text = fs::read_to_string(dir.join("s.junction.xls")).unwrap();
+    let mut rows = Vec::new();
+    let mut chroms = Vec::new();
+    for line in text.lines().skip(1).filter(|l| !l.is_empty()) {
+        let (chrom, rest) = line.split_once('\t').unwrap();
+        chroms.push(chrom.to_string());
+        rows.push(rest.to_string());
+    }
+    (rows, chroms)
+}
+
+#[test]
+fn test_junction_annotation_uses_bam_chromosome_name() {
+    // Baseline: BAM and GTF both say chr6, no mapping.
+    let plain = run_junction_annotation_fixture("junc-plain", "chr6", false, 1);
+    let (plain_rows, plain_chroms) = junction_xls_rows(&plain);
+    assert_eq!(plain_rows.len(), 3, "expected 3 junctions: {plain_rows:?}");
+    assert!(plain_chroms.iter().all(|c| c == "chr6"));
+    let plain_bed = fs::read_to_string(plain.join("s.junction.bed")).unwrap();
+    assert!(plain_bed.lines().all(|l| l.starts_with("chr6\t")));
+
+    // Renamed: BAM contig "6", GTF contig chr6, mapped in the config.
+    for threads in [1, 4] {
+        let renamed = run_junction_annotation_fixture("junc-renamed", "6", true, threads);
+        let (rows, chroms) = junction_xls_rows(&renamed);
+        // Same classification (annotation column) and counts as without the rename.
+        assert_eq!(rows, plain_rows, "threads={threads}");
+        assert!(chroms.iter().all(|c| c == "6"), "xls chroms: {chroms:?}");
+        let classes: Vec<&str> = rows
+            .iter()
+            .map(|r| r.rsplit('\t').next().unwrap().trim())
+            .collect();
+        for class in ["annotated", "partial_novel", "complete_novel"] {
+            assert!(classes.contains(&class), "missing {class}: {classes:?}");
+        }
+
+        let bed = fs::read_to_string(renamed.join("s.junction.bed")).unwrap();
+        assert!(bed.lines().all(|l| l.starts_with("6\t")), "bed:\n{bed}");
+        for file in [
+            "s.junction.bed",
+            "s.junction.Interact.bed",
+            "s.junction.xls",
+        ] {
+            let text = fs::read_to_string(renamed.join(file)).unwrap();
+            assert!(!text.contains("chr6"), "{file} leaks the GTF name:\n{text}");
+        }
+        // The classification summary does not depend on the chromosome name.
+        let log = |d: &Path| fs::read_to_string(d.join("s.junction_annotation.log")).unwrap();
+        assert_eq!(log(&renamed), log(&plain), "threads={threads}");
+    }
+}
