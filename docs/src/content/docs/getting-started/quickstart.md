@@ -38,7 +38,7 @@ A `CITATIONS.md` file is written to the output directory with each run,
 listing the upstream tools that were used along with their validated versions
 and publication references. See [Credits & Citation](../../about/credits/) for details.
 
-Use `--flat-output` to write all files directly to the output directory without subdirectories.
+Use `--flat-output` to write all files directly to the output directory without subdirectories. With several input files, each Qualimap report still goes in its own `<sample>.qualimap/` folder.
 
 ## Multiple BAM files
 

@@ -53,6 +53,9 @@ output of most aligners), so you can skip this sorting step entirely.
 
 All Qualimap output files are written to a `qualimap/` subdirectory under the
 output directory, matching the directory structure that MultiQC expects.
+With multiple input alignments, each report is written under
+`qualimap/<sample>.qualimap/`. With `--flat-output`, those sample directories
+are placed directly under the output directory.
 
 <FileTree>
 - qualimap/
@@ -69,6 +72,22 @@ output directory, matching the directory structure that MultiQC expects.
     - `Transcript coverage histogram.png` Coverage depth histogram (0-50X)
     - `Reads Genomic Origin.png` Exonic/intronic/intergenic pie chart
     - `Junction Analysis.png` Known/novel junction pie chart
+</FileTree>
+
+With multiple input alignments, each sample gets its own folder:
+
+<FileTree>
+- qualimap/
+  - sample1.qualimap/
+    - qualimapReport.html
+    - `rnaseq_qc_results.txt`
+    - `raw_data_qualimapReport/`
+    - `images_qualimapReport/`
+  - sample2.qualimap/
+    - qualimapReport.html
+    - `rnaseq_qc_results.txt`
+    - `raw_data_qualimapReport/`
+    - `images_qualimapReport/`
 </FileTree>
 
 ### QC results

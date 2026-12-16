@@ -10,6 +10,10 @@
 //! coverage RustQC also produces: Qualimap bins each transcript into fixed
 //! relative windows, while RSeQC samples percentile *positions* and pools the
 //! raw depth across transcripts.
+//!
+//! Coverage is counted as upstream's `pysam` pileup counts it, through the
+//! same [`Pileup`] as TIN: one pileup per transcript, over the region from its
+//! first to its last percentile position.
 
 use std::collections::HashMap;
 use std::io::Write;
@@ -20,8 +24,8 @@ use anyhow::{Context, Result};
 use indexmap::IndexMap;
 use log::debug;
 
+use super::pileup::{Pileup, PileupRegions};
 use crate::gtf::Gene;
-use crate::rna::bam_flags::{BAM_FDUP, BAM_FQCFAIL, BAM_FSECONDARY, BAM_FUNMAP};
 
 /// Number of percentile bins along the gene body.
 pub const NUM_BINS: usize = 100;
@@ -40,8 +44,10 @@ pub const MIN_MRNA_LENGTH: usize = 100;
 struct GbcTranscript {
     /// Whether the transcript is on the reverse strand (profile is flipped).
     is_reverse: bool,
-    /// Offset of this transcript's first coverage slot.
-    slot_offset: usize,
+    /// Start of the transcript's pileup region (0-based): upstream piles up
+    /// from one base before the first percentile position, not from the
+    /// transcript start.
+    region_start: u64,
     /// Number of coverage slots (unique percentile positions, ≤ [`NUM_BINS`]).
     num_slots: usize,
 }
@@ -51,10 +57,11 @@ struct GbcTranscript {
 pub struct GeneBodyIndex {
     /// Per-transcript metadata, in construction order.
     transcripts: Vec<GbcTranscript>,
-    /// Uppercased chromosome → sorted `(position_1based, slot)` entries.
-    chrom_positions: HashMap<String, Vec<(u64, u32)>>,
-    /// Total number of coverage slots across all transcripts.
-    total_slots: usize,
+    /// Uppercased chromosome → sorted `(position_1based, transcript, slot)` entries.
+    chrom_positions: HashMap<String, Vec<(u64, u32, u32)>>,
+    /// Uppercased chromosome → pileup regions `(start, end, transcript)`,
+    /// sorted by start.
+    chrom_spans: HashMap<String, Vec<(u64, u64, u32)>>,
 }
 
 impl GeneBodyIndex {
@@ -76,8 +83,8 @@ impl GeneBodyIndex {
     /// (typically a housekeeping-gene set).
     pub fn from_genes(genes: &IndexMap<String, Gene>) -> Self {
         let mut transcripts = Vec::new();
-        let mut chrom_positions: HashMap<String, Vec<(u64, u32)>> = HashMap::new();
-        let mut total_slots = 0usize;
+        let mut chrom_positions: HashMap<String, Vec<(u64, u32, u32)>> = HashMap::new();
+        let mut chrom_spans: HashMap<String, Vec<(u64, u64, u32)>> = HashMap::new();
 
         for gene in genes.values() {
             // Representative transcript: most exonic bases. Genes without
@@ -115,38 +122,60 @@ impl GeneBodyIndex {
                 continue;
             }
 
-            let slot_offset = total_slots;
-            let num_slots = positions.len();
-            total_slots += num_slots;
-
+            // geneBody_coverage.py: pileup(chrom, positions[0] - 1, positions[-1])
+            let tx_idx = transcripts.len() as u32;
+            let region_start = positions[0] - 1;
+            let region_end = positions[positions.len() - 1];
             let chrom_upper = gene.chrom.to_uppercase();
+            chrom_spans.entry(chrom_upper.clone()).or_default().push((
+                region_start,
+                region_end,
+                tx_idx,
+            ));
             let entries = chrom_positions.entry(chrom_upper).or_default();
-            for (i, pos) in positions.into_iter().enumerate() {
-                entries.push((pos, (slot_offset + i) as u32));
+            for (slot, &pos) in positions.iter().enumerate() {
+                entries.push((pos, tx_idx, slot as u32));
             }
 
             transcripts.push(GbcTranscript {
                 is_reverse: gene.strand == '-',
-                slot_offset,
-                num_slots,
+                region_start,
+                num_slots: positions.len(),
             });
         }
 
         for entries in chrom_positions.values_mut() {
             entries.sort_unstable();
         }
+        for spans in chrom_spans.values_mut() {
+            spans.sort_unstable();
+        }
 
         debug!(
             "Built gene body coverage index: {} transcripts, {} sampled positions",
             transcripts.len(),
-            total_slots
+            transcripts.iter().map(|t| t.num_slots).sum::<usize>()
         );
 
         GeneBodyIndex {
             transcripts,
             chrom_positions,
-            total_slots,
+            chrom_spans,
         }
+    }
+}
+
+impl PileupRegions for GeneBodyIndex {
+    fn positions(&self, chrom_upper: &str) -> Option<&[(u64, u32, u32)]> {
+        self.chrom_positions.get(chrom_upper).map(Vec::as_slice)
+    }
+
+    fn spans(&self, chrom_upper: &str) -> Option<&[(u64, u64, u32)]> {
+        self.chrom_spans.get(chrom_upper).map(Vec::as_slice)
+    }
+
+    fn region_start(&self, region: u32) -> u64 {
+        self.transcripts[region as usize].region_start
     }
 }
 
@@ -207,73 +236,48 @@ fn round_half_to_even(x: f64) -> f64 {
 /// Per-worker coverage counts at the sampled positions.
 #[derive(Debug, Clone)]
 pub struct GeneBodyCoverageAccum {
-    /// One counter per sampled position, indexed by slot.
-    counts: Vec<u32>,
+    /// Coverage per transcript and sampled position (`counts[transcript][slot]`).
+    counts: Vec<Vec<u32>>,
+    /// The transcripts' pileups.
+    pileup: Pileup,
 }
 
 impl GeneBodyCoverageAccum {
     /// Create an accumulator sized for the given index.
     pub fn new(index: &GeneBodyIndex) -> Self {
         Self {
-            counts: vec![0; index.total_slots],
+            counts: index
+                .transcripts
+                .iter()
+                .map(|tx| vec![0; tx.num_slots])
+                .collect(),
+            pileup: Pileup::new(index.transcripts.len()),
         }
     }
 
     /// Add a single alignment record's coverage.
     ///
-    /// Filters match the ones RSeQC applies inside its pileup loop: unmapped,
-    /// QC-failed, secondary and duplicate records are ignored, and positions
-    /// falling in a deletion or a skipped (`N`) region are not counted.
+    /// Counts what RSeQC's `pysam` pileup yields with its defaults: unmapped,
+    /// QC-failed, secondary and duplicate records and orphans are ignored,
+    /// overlapping mates are counted once, bases below quality 13 are not
+    /// counted, the depth is capped at 8000 reads, and positions falling in a
+    /// deletion or a skipped (`N`) region are not counted (see [`Pileup`]).
     ///
     /// # Arguments
     /// * `record` - The alignment record
     /// * `chrom_upper` - Uppercased chromosome name for this record
     /// * `index` - The sampled-position index
     pub fn process_read(&mut self, record: &bam::Record, chrom_upper: &str, index: &GeneBodyIndex) {
-        let flags = record.flags();
-        if flags & (BAM_FUNMAP | BAM_FQCFAIL | BAM_FSECONDARY | BAM_FDUP) != 0 {
-            return;
-        }
-
-        let Some(entries) = index.chrom_positions.get(chrom_upper) else {
-            return;
-        };
-
-        // Walk the CIGAR, counting only reference-consuming aligned blocks
-        // (M/=/X). htslib's pileup sets `is_del` for `N` as well as `D`, so
-        // RSeQC's `is_del` skip drops reads across an intron too.
-        let mut ref_pos = record.pos() as u64; // 0-based
-        for op in record.cigar().iter() {
-            use crate::rna::bam::record::Cigar;
-            match *op {
-                Cigar::Match(len) | Cigar::Equal(len) | Cigar::Diff(len) => {
-                    // Convert to 1-based inclusive [start, end]
-                    let start = ref_pos + 1;
-                    let end = ref_pos + len as u64;
-                    self.add_block(entries, start, end);
-                    ref_pos += len as u64;
-                }
-                Cigar::Del(len) | Cigar::RefSkip(len) => ref_pos += len as u64,
-                _ => {}
-            }
-        }
-    }
-
-    /// Increment every sampled position inside the 1-based inclusive block.
-    fn add_block(&mut self, entries: &[(u64, u32)], start: u64, end: u64) {
-        let lo = entries.partition_point(|&(pos, _)| pos < start);
-        for &(pos, slot) in &entries[lo..] {
-            if pos > end {
-                break;
-            }
-            self.counts[slot as usize] += 1;
-        }
+        self.pileup
+            .process_read(record, chrom_upper, index, &mut self.counts, |_| {});
     }
 
     /// Merge another worker's counts into this accumulator.
     pub fn merge(&mut self, other: GeneBodyCoverageAccum) {
         for (a, b) in self.counts.iter_mut().zip(other.counts.iter()) {
-            *a += b;
+            for (x, y) in a.iter_mut().zip(b) {
+                *x += y;
+            }
         }
     }
 
@@ -285,8 +289,7 @@ impl GeneBodyCoverageAccum {
         let mut coverage = vec![0u64; NUM_BINS];
         let mut touched = vec![false; NUM_BINS];
 
-        for tx in &index.transcripts {
-            let slots = &self.counts[tx.slot_offset..tx.slot_offset + tx.num_slots];
+        for (tx, slots) in index.transcripts.iter().zip(&self.counts) {
             for (i, &count) in slots.iter().enumerate() {
                 let bin = if tx.is_reverse {
                     tx.num_slots - 1 - i
@@ -511,6 +514,17 @@ mod tests {
         (genes, index)
     }
 
+    /// One 50M read at chr1:1 with Q40 bases. (pysam's pileup counts no base
+    /// of a read without a sequence.)
+    fn single_read_sam() -> String {
+        format!(
+            "@HD\tVN:1.6\tSO:coordinate\n@SQ\tSN:chr1\tLN:20000\n\
+             r1\t0\tchr1\t1\t60\t50M\t*\t0\t0\t{}\t{}\n",
+            "A".repeat(50),
+            "I".repeat(50)
+        )
+    }
+
     #[test]
     fn test_coverage_profile_forward_strand() {
         use crate::rna::bam::Read as BamRead;
@@ -518,10 +532,7 @@ mod tests {
         assert_eq!(index.num_transcripts(), 1);
 
         // One read covering positions 1..=50 (the 5' end of the transcript)
-        let sam = "\
-@HD\tVN:1.6\tSO:coordinate\n\
-@SQ\tSN:chr1\tLN:20000\n\
-r1\t0\tchr1\t1\t60\t50M\t*\t0\t0\t*\t*\n";
+        let sam = single_read_sam();
         let path = std::env::temp_dir().join(format!(
             "rustqc_gbc_fwd_{:?}.sam",
             std::thread::current().id()
@@ -554,10 +565,7 @@ r1\t0\tchr1\t1\t60\t50M\t*\t0\t0\t*\t*\n";
 
         // Same read at the low-coordinate end; on a - strand transcript that is
         // the 3' end, so coverage must land in the high bins.
-        let sam = "\
-@HD\tVN:1.6\tSO:coordinate\n\
-@SQ\tSN:chr1\tLN:20000\n\
-r1\t0\tchr1\t1\t60\t50M\t*\t0\t0\t*\t*\n";
+        let sam = single_read_sam();
         let path = std::env::temp_dir().join(format!(
             "rustqc_gbc_rev_{:?}.sam",
             std::thread::current().id()
@@ -608,16 +616,14 @@ r1\t0\tchr1\t1\t60\t50M\t*\t0\t0\t*\t*\n";
         );
     }
 
-    /// The aggregated curve must equal RSeQC 5.0.4's `geneBody_coverage.py`
-    /// output for `tests/data/test_genes.bed` over `tests/data/test.bam`.
-    /// GENE_OVERLAP has overlapping BED blocks; GENE_SMALL is 101 bp.
-    #[test]
-    fn test_matches_rseqc_on_bed_fixture() {
+    /// Profile every BED12 entry over a BAM, as `geneBody_coverage.py -r BED`
+    /// does, and compare the curve with RSeQC's `geneBodyCoverage.txt`.
+    fn assert_matches_rseqc(bed_path: &str, bam_path: &str, expected_path: &str) {
         use crate::gtf::{Exon, Transcript};
         use crate::rna::bam::Read as BamRead;
 
         let mut genes = IndexMap::new();
-        let bed = std::fs::read_to_string("tests/data/test_genes.bed").unwrap();
+        let bed = std::fs::read_to_string(bed_path).unwrap();
         for line in bed.lines().filter(|l| !l.is_empty()) {
             let f: Vec<&str> = line.split('\t').collect();
             let start: u64 = f[1].parse().unwrap();
@@ -668,7 +674,7 @@ r1\t0\tchr1\t1\t60\t50M\t*\t0\t0\t*\t*\n";
         }
         let index = GeneBodyIndex::from_genes(&genes);
 
-        let mut reader = bam::Reader::from_path("tests/data/test.bam").unwrap();
+        let mut reader = bam::Reader::from_path(bam_path).unwrap();
         let names: Vec<String> = (0..reader.header().target_count())
             .map(|tid| String::from_utf8_lossy(reader.header().tid2name(tid)).to_uppercase())
             .collect();
@@ -682,8 +688,7 @@ r1\t0\tchr1\t1\t60\t50M\t*\t0\t0\t*\t*\n";
         }
         let got = accum.into_result(&index).coverage;
 
-        let expected =
-            std::fs::read_to_string("tests/expected/rseqc/geneBodyCoverage.txt").unwrap();
+        let expected = std::fs::read_to_string(expected_path).unwrap();
         let want: Vec<u64> = expected
             .lines()
             .nth(1)
@@ -701,6 +706,31 @@ r1\t0\tchr1\t1\t60\t50M\t*\t0\t0\t*\t*\n";
             diffs.is_empty(),
             "differs from RSeQC:\n{}",
             diffs.join("\n")
+        );
+    }
+
+    /// The aggregated curve must equal RSeQC 5.0.4's `geneBody_coverage.py`
+    /// output for `tests/data/test_genes.bed` over `tests/data/test.bam`.
+    /// GENE_OVERLAP has overlapping BED blocks; GENE_SMALL is 101 bp.
+    #[test]
+    fn test_matches_rseqc_on_bed_fixture() {
+        assert_matches_rseqc(
+            "tests/data/test_genes.bed",
+            "tests/data/test.bam",
+            "tests/expected/rseqc/geneBodyCoverage.txt",
+        );
+    }
+
+    /// Same on the pileup fixture (`tests/data/gene_body_pileup/`): overlapping
+    /// mates, bases below Q13, reads without qualities, orphans, flagged reads,
+    /// a read name with three records near a region start, and more than
+    /// 8000 reads at one position. Counting every aligned base fails here.
+    #[test]
+    fn test_matches_rseqc_pileup_rules() {
+        assert_matches_rseqc(
+            "tests/data/gene_body_pileup/gene_body_pileup.bed",
+            "tests/data/gene_body_pileup/gene_body_pileup.bam",
+            "tests/expected/rseqc/gene_body_pileup/gene_body_pileup.geneBodyCoverage.txt",
         );
     }
 }

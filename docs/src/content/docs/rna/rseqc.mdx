@@ -643,15 +643,18 @@ RustQC reproduces what that pileup counts at each sampled position:
 
 - Reads flagged unmapped, secondary, QC-fail or duplicate are not counted, and
   neither are orphans (paired reads without the proper-pair flag).
-- Bases with a base quality below 13 are not counted.
+- Bases with a base quality below 13 are not counted. Reads stored without
+  base qualities (`*`) are counted, as htslib reads their qualities as 255.
 - Overlapping mates are counted once. RustQC replays htslib's overlap quality
   adjustment (`tweak_overlap_quality`, htslib 1.24 as bundled with pysam 0.24),
   including its quirks after deletions and reference skips.
 - Deleted and skipped (`N`) bases are not counted. A transcript that passes the
   minimum read check but has no counted base gets `100 / l` when some read spans
   a sampled position, and `0` otherwise, as in `tin.py`.
-- Like pysam's pileup, coverage is capped at 8,000 reads per position. This
-  only matters for very deep transcripts.
+- Where more than 8,000 reads start at one position (pysam's `max_depth`), the
+  reads beyond the cap are dropped, as htslib does.
+
+geneBody_coverage counts coverage with the same code.
 
 <details>
 <summary>Small dataset - Identical</summary>
@@ -806,8 +809,14 @@ Each transcript's exonic bases are reduced to 100 percentile positions using
 the same interpolation as RSeQC's `mystat.percentile_list`, coverage is counted
 at those positions, and reverse-strand transcripts are flipped so bin 1 is
 always the 5' end. Transcripts shorter than 100 bp are skipped, matching
-RSeQC's `--minimum_length` default. Reads are filtered on unmapped, QC-fail,
-secondary and duplicate flags.
+RSeQC's `--minimum_length` default.
+
+`geneBody_coverage.py` counts coverage with pysam's `pileup()`, like `tin.py`,
+and RustQC applies the same pileup rules as for [TIN](#compatibility): reads
+flagged unmapped, secondary, QC-fail or duplicate and orphans are not counted,
+bases below base quality 13 are not counted, overlapping mates are counted
+once, and the depth is capped at 8,000 reads. Each transcript's pileup runs
+from its first to its last percentile position, as in `geneBody_coverage.py`.
 
 <Aside type="note" title="Reference transcripts">
 RSeQC profiles every entry of a BED12 reference — usually a housekeeping-gene
@@ -815,8 +824,7 @@ set. RustQC has no separate BED input here and instead profiles one
 representative transcript per gene from the GTF (the one with the most exonic
 bases), the same choice its TIN analysis makes. The transcript set therefore
 depends on the annotation you pass. Given the same transcripts, RustQC matches
-RSeQC exactly on the test data, but not quite on a large paired-end BAM (see
-below).
+RSeQC exactly.
 </Aside>
 
 <Aside type="tip" title="Not the same as Qualimap gene body coverage">
@@ -827,13 +835,8 @@ interchangeable.
 </Aside>
 
 On the GM12878 benchmark BAM, with RSeQC given a BED of the same transcripts
-that RustQC profiles, the two profiles have the same shape: scaled to 0-1 as
-the plots are, the curves are at most 0.005 apart. RustQC's raw counts are
-1.3-2.3% higher in every bin, though. RSeQC counts coverage through pysam's
-pileup, which leaves out bases with a base quality below 13, counts the
-overlapping part of two mates once and stops at 8,000 reads per position.
-RustQC's geneBody_coverage does not apply those rules yet (its TIN does), which
-is the likely cause.
+that RustQC profiles (`scripts/gene_body_bed.py`), `geneBodyCoverage.txt` is
+identical to RSeQC's in all 100 bins.
 
 <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem; margin: 1rem 0;">
   <div style="text-align: center; font-weight: bold;">RSeQC</div>
