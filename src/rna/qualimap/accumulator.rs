@@ -1071,14 +1071,14 @@ mod tests {
     #[test]
     fn test_junction_motif_counts_merge() {
         let mut j1 = JunctionMotifCounts::default();
-        j1.counts.insert(([b'G', b'T'], [b'A', b'G']), 5);
+        j1.counts.insert((*b"GT", *b"AG"), 5);
 
         let mut j2 = JunctionMotifCounts::default();
-        j2.counts.insert(([b'G', b'T'], [b'A', b'G']), 3);
-        j2.counts.insert(([b'G', b'C'], [b'A', b'G']), 1);
+        j2.counts.insert((*b"GT", *b"AG"), 3);
+        j2.counts.insert((*b"GC", *b"AG"), 1);
 
         j1.merge(&j2);
-        assert_eq!(j1.counts[&([b'G', b'T'], [b'A', b'G'])], 8);
-        assert_eq!(j1.counts[&([b'G', b'C'], [b'A', b'G'])], 1);
+        assert_eq!(j1.counts[&(*b"GT", *b"AG")], 8);
+        assert_eq!(j1.counts[&(*b"GC", *b"AG")], 1);
     }
 }

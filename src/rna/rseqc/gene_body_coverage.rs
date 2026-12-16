@@ -12,7 +12,7 @@
 //! raw depth across transcripts.
 //!
 //! Coverage is counted as upstream's `pysam` pileup counts it, through the
-//! same [`Pileup`] as TIN: one pileup per transcript, over the region from its
+//! same pileup as TIN (`rseqc::pileup`): one pileup per transcript, over the region from its
 //! first to its last percentile position.
 
 use std::collections::HashMap;
@@ -261,7 +261,7 @@ impl GeneBodyCoverageAccum {
     /// QC-failed, secondary and duplicate records and orphans are ignored,
     /// overlapping mates are counted once, bases below quality 13 are not
     /// counted, the depth is capped at 8000 reads, and positions falling in a
-    /// deletion or a skipped (`N`) region are not counted (see [`Pileup`]).
+    /// deletion or a skipped (`N`) region are not counted (see `rseqc::pileup`).
     ///
     /// # Arguments
     /// * `record` - The alignment record
