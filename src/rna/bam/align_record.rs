@@ -1,5 +1,6 @@
 //! BAM record wrapper with a rust-htslib-compatible API backed by noodles.
 
+use std::borrow::Cow;
 use std::io;
 
 use anyhow::{Context, Result};
@@ -132,6 +133,21 @@ impl Record {
         self.inner
             .try_clone_from_alignment_record(header, alignment)
             .context("failed to clone alignment record")?;
+        // BAM stores one length for both fields, but SAM spells them out
+        // separately and noodles accepts a mismatch. htslib rejects it with
+        // "SEQ and QUAL are of different length"; do the same rather than
+        // index past the end of the qualities later on.
+        let (seq_len, qual_len) = (
+            self.inner.sequence().len(),
+            self.inner.quality_scores().as_ref().len(),
+        );
+        if qual_len != 0 && qual_len != seq_len {
+            let name = self.inner.name().map(|n| n.to_string());
+            anyhow::bail!(
+                "SAM record {} has {seq_len} bases in SEQ but {qual_len} in QUAL",
+                name.as_deref().unwrap_or("*"),
+            );
+        }
         pack_ascii_sequence_into(self.inner.sequence().as_ref(), &mut self.seq_packed);
         self.refresh_caches();
         Ok(())
@@ -217,6 +233,18 @@ impl Record {
 
     pub fn qual(&self) -> &[u8] {
         self.inner.quality_scores().as_ref()
+    }
+
+    /// Base qualities with one value per base. A record stored without
+    /// qualities (`*` in SAM) gets 0xFF for every base: that is what htslib
+    /// returns, and what samtools and pysam then count.
+    pub fn qual_or_missing(&self) -> Cow<'_, [u8]> {
+        let qual = self.qual();
+        if qual.is_empty() && self.seq_len() > 0 {
+            Cow::Owned(vec![0xFF; self.seq_len()])
+        } else {
+            Cow::Borrowed(qual)
+        }
     }
 
     pub fn aux(&self, tag: &[u8]) -> Result<Aux, io::Error> {

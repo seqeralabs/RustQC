@@ -2286,6 +2286,86 @@ fn test_gene_body_coverage_and_tin_match_rseqc_pileup() {
     }
 }
 
+/// Reads stored without qualities (`*`) used to panic samtools stats. htslib
+/// gives them 0xFF for every base, so samtools counts quality 255 and
+/// includes the 0xFF bytes in the CHK checksum. Values from `samtools stats`
+/// 1.24 and 1.25 on `tests/data/gene_body_pileup` (three 50 bp reads without
+/// qualities: one unpaired read and one pair).
+#[test]
+fn test_reads_without_qualities_match_samtools_stats() {
+    let (dir, out) = run_tools(
+        "no-quals",
+        "tests/data/gene_body_pileup/gene_body_pileup.bam",
+        &[
+            "--gtf",
+            "tests/data/gene_body_pileup/gene_body_pileup.gtf",
+            "-p",
+        ],
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stats = fs::read_to_string(dir.join("samtools/gene_body_pileup.stats")).unwrap();
+    assert!(stats.contains("\nCHK\tc0b37eec\t10fa52d7\t1a00fadc\n"));
+    assert!(stats.contains("\nSN\taverage quality:\t28.8\n"));
+    let q255 = |prefix: &str| -> u64 {
+        stats
+            .lines()
+            .filter(|l| l.starts_with(prefix))
+            .map(|l| {
+                let cols: Vec<&str> = l.split('\t').collect();
+                assert_eq!(cols.len(), 258, "{prefix} row must have cycle + Q0..=Q255");
+                cols[257].parse::<u64>().unwrap()
+            })
+            .sum()
+    };
+    assert_eq!(q255("FFQ\t"), 100);
+    assert_eq!(q255("LFQ\t"), 50);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// A SAM record whose QUAL is shorter than its SEQ (but not `*`) is an error
+/// naming the record, as in htslib, not an index panic in samtools stats.
+#[test]
+fn test_sam_record_with_short_qual_is_an_error() {
+    let src = fs::read_to_string("tests/data/test.sam").unwrap();
+    let mut sam = String::new();
+    let mut truncated = None;
+    for line in src.lines() {
+        let mut cols: Vec<&str> = line.split('\t').collect();
+        if truncated.is_none() && !line.starts_with('@') && cols[10] != "*" {
+            cols[10] = &cols[10][..4];
+            truncated = Some(cols[0].to_string());
+        }
+        sam.push_str(&cols.join("\t"));
+        sam.push('\n');
+    }
+    let name = truncated.expect("test.sam has a record with qualities");
+    let input_dir = unique_test_dir("short-qual-input");
+    let input = input_dir.join("short_qual.sam");
+    fs::write(&input, sam).unwrap();
+
+    let (dir, out) = run_tools(
+        "short-qual",
+        input.to_str().unwrap(),
+        &["--gtf", "tests/data/test.gtf"],
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success(),
+        "a malformed record must fail the run"
+    );
+    assert!(
+        stderr.contains(&format!("SAM record {name} has")) && stderr.contains("but 4 in QUAL"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("panicked"), "{stderr}");
+    let _ = fs::remove_dir_all(dir);
+    fs::remove_dir_all(input_dir).unwrap();
+}
+
 #[test]
 fn test_read_gc_table_matches_rseqc() {
     let root = unique_test_dir("readgc");
