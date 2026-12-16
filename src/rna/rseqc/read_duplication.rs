@@ -116,7 +116,8 @@ fn write_r_script(
     let f = std::fs::File::create(path)?;
     let mut f = std::io::BufWriter::new(f);
 
-    writeln!(f, "pdf('{stem}.DupRate_plot.pdf')")?;
+    let r_stem = super::common::r_string(stem);
+    writeln!(f, "pdf('{r_stem}.DupRate_plot.pdf')")?;
     writeln!(f, "par(mar=c(5,4,4,5),las=0)")?;
 
     // seq_occ and seq_uniqRead vectors

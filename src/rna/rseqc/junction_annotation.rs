@@ -279,7 +279,8 @@ pub fn write_junction_plot_r(results: &JunctionResults, prefix: &str, path: &Pat
     };
 
     // Events pie chart
-    writeln!(f, "pdf(\"{}.splice_events.pdf\")", prefix)?;
+    let r_prefix = super::common::r_string(prefix);
+    writeln!(f, "pdf(\"{}.splice_events.pdf\")", r_prefix)?;
     writeln!(
         f,
         "events=c({},{},{})",
@@ -295,7 +296,7 @@ pub fn write_junction_plot_r(results: &JunctionResults, prefix: &str, path: &Pat
     writeln!(f, "dev.off()")?;
 
     // Junctions pie chart
-    writeln!(f, "pdf(\"{}.splice_junction.pdf\")", prefix)?;
+    writeln!(f, "pdf(\"{}.splice_junction.pdf\")", r_prefix)?;
     writeln!(
         f,
         "junction=c({},{},{})",
