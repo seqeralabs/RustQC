@@ -43,6 +43,9 @@ from lower-priority files intact.
 | 4 | `-c` / `--config` flag | Path to any YAML file |
 | 5 | CLI flags / env vars | Override individual settings from any config source |
 
+On macOS, `~/Library/Application Support/rustqc/rustqc.yml` is also loaded,
+just below the user config in priority.
+
 Use `-v` (verbose mode) to see which config files were loaded:
 
 ```bash
