@@ -48,6 +48,9 @@ const LANCZOS_COEFFS: [f64; 9] = [
 /// Lanczos g parameter.
 const LANCZOS_G: f64 = 7.0;
 
+/// ln(sqrt(2π)), the literal preseq uses.
+const LN_SQRT_2PI: f64 = 0.918_938_533_204_672_7;
+
 /// Tolerance for numerical comparisons.
 const TOLERANCE: f64 = 1e-20;
 
@@ -346,6 +349,10 @@ fn fragment_hash_se(tid: i32, start: i64) -> u64 {
 ///
 /// Uses the Lanczos approximation with g=7, n=9 coefficients.
 /// Accurate to ~15 significant digits for positive arguments.
+///
+/// The terms are grouped as in preseq's `factorial()`. `interpolate` subtracts values of
+/// about 1e9 for large libraries, so a different grouping rounds differently and moves
+/// the interpolated counts by a few reads.
 fn ln_gamma(x: f64) -> f64 {
     if x <= 0.0 {
         return f64::INFINITY;
@@ -356,7 +363,7 @@ fn ln_gamma(x: f64) -> f64 {
         sum += coeff / (x + i as f64);
     }
     let t = x + LANCZOS_G + 0.5;
-    0.5 * (2.0 * std::f64::consts::PI).ln() + (t.ln() * (x + 0.5)) - t + sum.ln()
+    (x + 0.5) * (t / std::f64::consts::E).ln() + ((LN_SQRT_2PI + sum.ln()) - LANCZOS_G)
 }
 
 /// Log binomial coefficient: ln(C(n, k)).
