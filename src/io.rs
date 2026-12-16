@@ -5,7 +5,7 @@
 //! Also provides [`median`] for computing the median of an `f64` slice.
 
 use anyhow::{Context, Result};
-use flate2::read::GzDecoder;
+use flate2::read::MultiGzDecoder;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek};
 use std::path::Path;
@@ -42,7 +42,9 @@ pub fn open_reader<P: AsRef<Path>>(path: P) -> Result<Box<dyn BufRead>> {
 
     if bytes_read >= 2 && magic == GZIP_MAGIC {
         log::debug!("Detected gzip compression: {}", path.display());
-        let decoder = GzDecoder::new(file);
+        // Multi-member gzip (bgzip, or `cat a.gz b.gz`) is common for GTF and
+        // BED files; GzDecoder would stop after the first member.
+        let decoder = MultiGzDecoder::new(file);
         Ok(Box::new(BufReader::new(decoder)))
     } else {
         Ok(Box::new(BufReader::new(file)))
@@ -201,6 +203,29 @@ mod tests {
         encoder.write_all(content.as_bytes()).unwrap();
         encoder.finish().unwrap();
         path
+    }
+
+    #[test]
+    fn test_open_reader_reads_every_gzip_member() {
+        // bgzip writes many gzip members; all of them must be read.
+        let path = std::env::temp_dir().join(format!(
+            "rustqc_test_multi_member_{}.gz",
+            std::process::id()
+        ));
+        let mut bytes = Vec::new();
+        for part in ["line 1\nline 2\n", "line 3\n", "line 4\n"] {
+            let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+            encoder.write_all(part.as_bytes()).unwrap();
+            bytes.extend(encoder.finish().unwrap());
+        }
+        std::fs::write(&path, bytes).unwrap();
+        let lines: Vec<String> = open_reader(&path)
+            .unwrap()
+            .lines()
+            .map(|l| l.unwrap())
+            .collect();
+        std::fs::remove_file(&path).ok();
+        assert_eq!(lines, ["line 1", "line 2", "line 3", "line 4"]);
     }
 
     #[test]
