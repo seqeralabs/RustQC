@@ -1236,7 +1236,9 @@ impl InferExpAccum {
         // be excluded because they don't consume the reference — including them
         // would widen the query interval, causing more spurious overlaps with
         // genes on both strands and inflating the "failed to determine" fraction.
-        let read_start = record.pos() as u64;
+        let Ok(read_start) = u64::try_from(record.pos()) else {
+            return false;
+        };
         let qalen: u64 = record
             .cigar()
             .iter()
@@ -1587,7 +1589,9 @@ impl JuncAnnotAccum {
             return;
         }
 
-        let start_pos = record.pos() as u64;
+        let Ok(start_pos) = u64::try_from(record.pos()) else {
+            return;
+        };
         let cigar = record.cigar();
         let introns = common::fetch_introns(start_pos, cigar.as_ref());
 
@@ -1707,7 +1711,9 @@ impl JuncSatAccum {
             return;
         }
 
-        let start = record.pos() as u64;
+        let Ok(start) = u64::try_from(record.pos()) else {
+            return;
+        };
         let cigar = record.cigar();
         let introns = common::fetch_introns(start, cigar.as_ref());
 
@@ -1822,8 +1828,11 @@ impl InnerDistAccum {
             return;
         }
 
-        let read1_start = record.pos() as u64;
-        let read2_start = record.mpos() as u64;
+        let (Ok(read1_start), Ok(read2_start)) =
+            (u64::try_from(record.pos()), u64::try_from(record.mpos()))
+        else {
+            return;
+        };
 
         // Different chromosomes: only process from the lower-tid side to avoid
         // double-counting in parallel mode (each chromosome is a separate worker).
@@ -1992,7 +2001,10 @@ fn compute_qalen_and_intron_size(record: &bam::Record) -> (u64, u64) {
 /// =/X/I/H/P are ignored. The S-advances behavior is an RSeQC bug we replicate.
 fn fetch_exon_blocks_rseqc(record: &bam::Record) -> Vec<(u64, u64)> {
     let mut exons = Vec::new();
-    let mut chrom_st = record.pos() as u64;
+    // A record without a position (POS 0) has no blocks; don't wrap to u64::MAX.
+    let Ok(mut chrom_st) = u64::try_from(record.pos()) else {
+        return exons;
+    };
 
     for op in record.cigar().iter() {
         use crate::rna::bam::record::Cigar::*;
