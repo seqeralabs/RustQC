@@ -1532,10 +1532,15 @@ pub struct JuncAnnotAccum {
 
 impl JuncAnnotAccum {
     /// Process a single BAM record.
+    ///
+    /// `chrom_upper` is the GTF-resolved name, used to classify the junction
+    /// against the annotation. `bam_chrom_upper` is the BAM reference name,
+    /// stored in the `Junction` and written to the outputs, as RSeQC does.
     pub fn process_read(
         &mut self,
         record: &bam::Record,
         chrom_upper: &str,
+        bam_chrom_upper: &str,
         ref_junctions: &ReferenceJunctions,
         min_intron: u64,
         mapq_cut: u8,
@@ -1578,7 +1583,7 @@ impl JuncAnnotAccum {
             }
 
             let junction = Junction {
-                chrom: chrom_upper.to_string(),
+                chrom: bam_chrom_upper.to_string(),
                 intron_start,
                 intron_end,
             };
@@ -2129,6 +2134,7 @@ impl RseqcAccumulators {
         record: &bam::Record,
         chrom: &str,
         chrom_upper: &str,
+        bam_chrom_upper: &str,
         annotations: &RseqcAnnotations,
         config: &RseqcConfig,
     ) {
@@ -2160,6 +2166,7 @@ impl RseqcAccumulators {
             accum.process_read(
                 record,
                 chrom_upper,
+                bam_chrom_upper,
                 ref_junctions,
                 config.min_intron,
                 config.mapq_cut,
