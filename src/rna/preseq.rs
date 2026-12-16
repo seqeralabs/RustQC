@@ -84,9 +84,10 @@ struct MateInfo {
 /// 1. Only primary, mapped reads are processed (secondary/supplementary excluded).
 /// 2. Paired reads are collated by read name. When both mates are found on the
 ///    same chromosome, they are merged into a single genomic interval
-///    `(chrom, min_start, max_end)`. If the merged length exceeds
-///    [`MAX_SEGMENT_LENGTH`] (5000), or if mates are on different chromosomes,
-///    both reads are counted as individual fragments.
+///    `(chrom, min_start, max_end)`. If the merged length exceeds the
+///    maximum segment length (`preseq.max_segment_length`, preseq's `-seg_len`;
+///    100,000,000 by default), or if mates are on different chromosomes, both
+///    reads are counted as individual fragments.
 /// 3. Unpaired reads are counted as individual fragments, keyed by
 ///    `(tid, start)` only (matching preseq's SE `aln_pos` struct).
 /// 4. Paired fragments are identified by `(tid, start, end)` tuples;

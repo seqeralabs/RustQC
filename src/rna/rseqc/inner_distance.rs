@@ -353,8 +353,9 @@ pub fn write_r_script(
 
     let num_bins = result.histogram.len();
 
-    writeln!(file, "out_file = '{}'", prefix)?;
-    writeln!(file, "pdf('{}.inner_distance_plot.pdf')", prefix)?;
+    let r_prefix = super::common::r_string(prefix);
+    writeln!(file, "out_file = '{}'", r_prefix)?;
+    writeln!(file, "pdf('{}.inner_distance_plot.pdf')", r_prefix)?;
     writeln!(
         file,
         "fragsize=rep(c({}),times=c({}))",

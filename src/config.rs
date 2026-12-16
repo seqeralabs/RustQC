@@ -6,7 +6,7 @@
 
 use crate::rna::bam::CramTags;
 use crate::Strandedness;
-use anyhow::{Context, Result};
+use anyhow::{ensure, Context, Result};
 use clap::ValueEnum;
 use serde::Deserialize;
 use serde_json::Value;
@@ -765,11 +765,10 @@ pub struct TinConfig {
     pub sample_size: Option<u32>,
     /// Minimum number of reads covering a transcript to compute TIN.
     pub min_coverage: Option<u32>,
-    /// Random seed for reproducible TIN results. When set, the internal
-    /// hash state used for read-start tracking is seeded deterministically,
-    /// ensuring identical output across runs. Without a seed the default
-    /// random hash state may produce slightly different results for PE
-    /// samples due to non-deterministic hash ordering.
+    /// Accepted for compatibility; has no effect. TIN output is deterministic:
+    /// the seed only seeds the hasher of the per-transcript read-start sets, and
+    /// the result depends only on the number of distinct starts, never on hash
+    /// order.
     pub seed: Option<u64>,
 }
 
@@ -1221,7 +1220,11 @@ fn deep_merge(base: &mut Value, overlay: Value) {
 ///
 /// Search order:
 /// 1. XDG system config: first match in `$XDG_CONFIG_DIRS` (fallback `/etc/xdg/`)
-/// 2. XDG user config: `$XDG_CONFIG_HOME/rustqc/rustqc.yml` (fallback `~/.config/`)
+/// 2. XDG user config: `$XDG_CONFIG_HOME/rustqc/rustqc.yml` (fallback `~/.config/`),
+///    on every platform. Just below it, the platform config directory from
+///    [`dirs::config_dir`] where that differs (macOS:
+///    `~/Library/Application Support/rustqc/rustqc.yml`), which earlier
+///    versions read instead.
 /// 3. `RUSTQC_CONFIG` environment variable
 /// 4. Explicit `-c` / `--config` CLI flag (highest file-level priority)
 ///
@@ -1240,12 +1243,12 @@ pub fn collect_config_paths(cli_config: Option<&str>) -> Vec<(PathBuf, &'static 
     }
 
     // 2. XDG user config
-    if let Some(config_home) = dirs::config_dir() {
-        let p = config_home.join("rustqc").join("rustqc.yml");
-        if p.is_file() {
-            paths.push((p, "user"));
-        }
-    }
+    let user_paths = user_config_candidates(
+        std::env::var_os("XDG_CONFIG_HOME"),
+        dirs::home_dir(),
+        dirs::config_dir(),
+    );
+    paths.extend(user_paths.into_iter().filter(|(p, _)| p.is_file()));
 
     // 3. RUSTQC_CONFIG env var
     if let Ok(env_path) = std::env::var("RUSTQC_CONFIG") {
@@ -1260,6 +1263,36 @@ pub fn collect_config_paths(cli_config: Option<&str>) -> Vec<(PathBuf, &'static 
     }
 
     paths
+}
+
+/// User config file candidates, lowest priority first.
+///
+/// The XDG location is `$XDG_CONFIG_HOME` (ignored when empty or relative, as
+/// the spec says), else `~/.config`, on every platform. `dirs::config_dir()`
+/// ignores `$XDG_CONFIG_HOME` on macOS and returns `~/Library/Application
+/// Support`, so that platform directory is kept as a lower-priority location
+/// for configs written there by earlier versions.
+fn user_config_candidates(
+    xdg_config_home: Option<std::ffi::OsString>,
+    home: Option<PathBuf>,
+    platform_config_dir: Option<PathBuf>,
+) -> Vec<(PathBuf, &'static str)> {
+    let config_file = |dir: PathBuf| dir.join("rustqc").join("rustqc.yml");
+    let xdg = xdg_config_home
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| home.map(|h| h.join(".config")))
+        .map(config_file);
+    let mut candidates = Vec::new();
+    if let Some(platform) = platform_config_dir.map(config_file) {
+        if xdg.as_ref() != Some(&platform) {
+            candidates.push((platform, "user, platform config dir"));
+        }
+    }
+    if let Some(xdg) = xdg {
+        candidates.push((xdg, "user"));
+    }
+    candidates
 }
 
 /// Load and deep-merge all discovered config files, returning the final [`Config`].
@@ -1284,20 +1317,129 @@ pub fn load_merged_config(
     }
 
     let config = config_from_merged(merged)?;
-    config.rna.validate().with_context(|| {
+    config.rna.validate_chromosome_mapping().with_context(|| {
         let files: Vec<String> = paths.iter().map(|(p, _)| p.display().to_string()).collect();
         format!("Invalid configuration (from {})", files.join(", "))
     })?;
     Ok((config, paths))
 }
 
+/// Most points (preseq) or bins (inner_distance) a parameter range may ask for.
+///
+/// The defaults ask for 10,000 and 100. The cap turns a typo such as a tiny
+/// step into an error up front, instead of a hang and an out-of-memory abort
+/// after the whole BAM pass.
+const MAX_GRID_POINTS: f64 = 1_000_000.0;
+
 impl RnaConfig {
     /// Check settings that deserialization alone cannot catch.
     ///
-    /// Currently: `chromosome_mapping` must not map two GTF chromosomes to the
-    /// same alignment chromosome. Reads are looked up by their alignment
-    /// name, so such a mapping has no single answer.
+    /// Call this after CLI overrides and tool selection, before any GTF or BAM
+    /// work. It checks:
+    /// - `chromosome_mapping` must not map two GTF chromosomes to the same
+    ///   alignment chromosome. Reads are looked up by their alignment name, so
+    ///   such a mapping has no single answer.
+    /// - the parameters of each enabled tool are in range, so a bad value fails
+    ///   at once rather than hanging, panicking or failing after the BAM pass.
     pub fn validate(&self) -> Result<()> {
+        self.validate_chromosome_mapping()?;
+        self.validate_tool_parameters()
+    }
+
+    fn validate_tool_parameters(&self) -> Result<()> {
+        if self.preseq.enabled {
+            let p = &self.preseq;
+            ensure!(
+                p.step_size.is_finite() && p.step_size > 0.0,
+                "preseq step size must be a positive number (got {}): \
+                 check --preseq-step-size or preseq.step_size",
+                p.step_size
+            );
+            ensure!(
+                p.max_extrap.is_finite(),
+                "preseq max_extrap must be a finite number (got {}): \
+                 check --preseq-max-extrap or preseq.max_extrap",
+                p.max_extrap
+            );
+            ensure!(
+                p.max_extrap / p.step_size <= MAX_GRID_POINTS,
+                "preseq max_extrap / step_size asks for {:.0} extrapolation points \
+                 (at most {MAX_GRID_POINTS} allowed): raise the step size or lower max_extrap",
+                p.max_extrap / p.step_size
+            );
+            ensure!(
+                p.confidence_level > 0.0 && p.confidence_level < 1.0,
+                "preseq.confidence_level must be between 0 and 1, exclusive (got {})",
+                p.confidence_level
+            );
+        }
+
+        if self.tin.enabled {
+            ensure!(
+                self.tin.sample_size != Some(0),
+                "tin.sample_size must be at least 1"
+            );
+        }
+
+        if self.inner_distance.enabled {
+            let d = &self.inner_distance;
+            let (lower, upper, step) = (
+                d.lower_bound.unwrap_or(-250),
+                d.upper_bound.unwrap_or(250),
+                d.step.unwrap_or(5),
+            );
+            ensure!(
+                step > 0,
+                "inner_distance step must be positive (got {step}): \
+                 check --inner-distance-step or inner_distance.step"
+            );
+            ensure!(
+                lower < upper,
+                "inner_distance lower bound ({lower}) must be less than its upper bound \
+                 ({upper}): check --inner-distance-lower-bound / --inner-distance-upper-bound"
+            );
+            let bins = (i128::from(upper) - i128::from(lower)) / i128::from(step);
+            ensure!(
+                upper.checked_add(step).is_some() && bins as f64 <= MAX_GRID_POINTS,
+                "inner_distance bounds {lower}..{upper} with step {step} ask for {bins} bins \
+                 (at most {MAX_GRID_POINTS} allowed)"
+            );
+        }
+
+        if self.junction_saturation.enabled {
+            let j = &self.junction_saturation;
+            for (name, value) in [
+                ("percentile_floor", j.percentile_floor),
+                ("percentile_ceiling", j.percentile_ceiling),
+            ] {
+                if let Some(v) = value.filter(|&v| v > 100) {
+                    anyhow::bail!(
+                        "junction_saturation.{name} (--junction-saturation-{}) must be a \
+                         percentage from 0 to 100 (got {v})",
+                        name.replace('_', "-")
+                    );
+                }
+            }
+            for (name, value) in [
+                ("percentile_step", j.percentile_step),
+                ("min_coverage", j.min_coverage),
+            ] {
+                if let Some(v) = value.filter(|&v| u32::try_from(v).is_err()) {
+                    anyhow::bail!(
+                        "junction_saturation.{name} (--junction-saturation-{}) must be at \
+                         most {} (got {v})",
+                        name.replace('_', "-"),
+                        u32::MAX
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// `chromosome_mapping` must not map two GTF chromosomes to the same
+    /// alignment chromosome.
+    fn validate_chromosome_mapping(&self) -> Result<()> {
         let mut by_aln: HashMap<&str, Vec<&str>> = HashMap::new();
         for (gtf_name, aln_name) in &self.chromosome_mapping {
             by_aln.entry(aln_name).or_default().push(gtf_name);
@@ -1519,6 +1661,74 @@ chromosome_mapping:
         let reverse = config.alignment_to_gtf_mapping();
         assert_eq!(reverse.get("MT").map(String::as_str), Some("chrM"));
         assert_eq!(reverse.get("1").map(String::as_str), Some("chr1"));
+    }
+
+    /// Parameters that would hang, panic or fail after the BAM pass are
+    /// rejected up front; disabled tools are not checked.
+    #[test]
+    fn test_validate_rejects_bad_tool_parameters() {
+        let check = |yaml: &str| {
+            let config: RnaConfig = parse_yaml(yaml).unwrap();
+            config.validate().map_err(|e| e.to_string())
+        };
+        let bad = [
+            ("preseq:\n  step_size: 0", "preseq step size"),
+            ("preseq:\n  step_size: -1", "preseq step size"),
+            ("preseq:\n  step_size: .nan", "preseq step size"),
+            ("preseq:\n  max_extrap: .inf", "max_extrap must be a finite"),
+            ("preseq:\n  step_size: 0.001", "extrapolation points"),
+            ("preseq:\n  confidence_level: 1.0", "confidence_level"),
+            ("preseq:\n  confidence_level: 0", "confidence_level"),
+            ("tin:\n  sample_size: 0", "tin.sample_size"),
+            ("inner_distance:\n  step: 0", "inner_distance step"),
+            ("inner_distance:\n  step: -5", "inner_distance step"),
+            (
+                "inner_distance:\n  lower_bound: 10\n  upper_bound: 10",
+                "lower bound (10)",
+            ),
+            (
+                "inner_distance:\n  lower_bound: -9000000000\n  step: 1",
+                "bins",
+            ),
+            (
+                "inner_distance:\n  upper_bound: 9223372036854775807",
+                "bins",
+            ),
+            (
+                "junction_saturation:\n  percentile_step: 4294967296",
+                "percentile_step",
+            ),
+            (
+                "junction_saturation:\n  min_coverage: 4294967296",
+                "min_coverage",
+            ),
+            (
+                "junction_saturation:\n  percentile_ceiling: 101",
+                "percentile_ceiling",
+            ),
+            (
+                "junction_saturation:\n  percentile_floor: 4294967301",
+                "percentile_floor",
+            ),
+        ];
+        for (yaml, expected) in bad {
+            let err = check(yaml).expect_err(yaml);
+            assert!(err.contains(expected), "{yaml}: {err}");
+        }
+
+        let good = [
+            "{}",
+            "preseq:\n  step_size: 1e4\n  max_extrap: 1e10\n  confidence_level: 0.99",
+            "tin:\n  sample_size: 1",
+            "inner_distance:\n  lower_bound: -1000\n  upper_bound: 1000\n  step: 1",
+            "junction_saturation:\n  percentile_floor: 0\n  percentile_ceiling: 100\n  percentile_step: 0",
+            // Disabled tools are not checked.
+            "preseq:\n  enabled: false\n  step_size: 0",
+            "tin:\n  enabled: false\n  sample_size: 0",
+        ];
+        for yaml in good {
+            check(yaml).unwrap_or_else(|e| panic!("{yaml}: {e}"));
+        }
     }
 
     #[test]
@@ -1997,6 +2207,36 @@ preseq:
     }
 
     #[test]
+    fn test_user_config_candidates_follow_xdg_on_every_platform() {
+        let home = || Some(PathBuf::from("/home/u"));
+        let file = |dir: &str| Path::new(dir).join("rustqc").join("rustqc.yml");
+        let mac_dir = || Some(PathBuf::from("/home/u/Library/Application Support"));
+
+        // $XDG_CONFIG_HOME wins over ~/.config; the macOS directory stays below it.
+        assert_eq!(
+            user_config_candidates(Some("/xdg".into()), home(), mac_dir()),
+            vec![
+                (
+                    file("/home/u/Library/Application Support"),
+                    "user, platform config dir"
+                ),
+                (file("/xdg"), "user"),
+            ]
+        );
+        // Unset, empty or relative $XDG_CONFIG_HOME falls back to ~/.config.
+        for xdg in [None, Some("".into()), Some("relative/dir".into())] {
+            let got = user_config_candidates(xdg, home(), mac_dir());
+            assert_eq!(got.last(), Some(&(file("/home/u/.config"), "user")));
+        }
+        // On Linux the platform directory is the XDG one: listed once.
+        assert_eq!(
+            user_config_candidates(None, home(), Some(PathBuf::from("/home/u/.config"))),
+            vec![(file("/home/u/.config"), "user")]
+        );
+        assert!(user_config_candidates(None, None, None).is_empty());
+    }
+
+    #[test]
     fn test_collect_config_paths_none() {
         // Temporarily clear RUSTQC_CONFIG so it doesn't interfere
         let saved = std::env::var("RUSTQC_CONFIG").ok();
@@ -2005,7 +2245,10 @@ preseq:
         let paths = collect_config_paths(None);
         // Without explicit config, only auto-discovered XDG paths appear
         for (_path, source) in &paths {
-            assert!(*source == "system" || *source == "user");
+            assert!(matches!(
+                *source,
+                "system" | "user" | "user, platform config dir"
+            ));
         }
 
         // Restore

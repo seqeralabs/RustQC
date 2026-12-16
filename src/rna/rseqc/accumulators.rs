@@ -290,23 +290,21 @@ pub struct BamStatAccum {
     pub gcf: [u64; 200],
     /// GC content step-function for last fragments, 200 bins.
     pub gcl: [u64; 200],
-    /// Per-cycle base composition for first fragments (primary, mapped, !qcfail, !dup).
-    /// [A, C, G, T, N, Other] per cycle.
-    pub fbc: Vec<[u64; 6]>,
-    /// Per-cycle base composition for last fragments.
-    pub lbc: Vec<[u64; 6]>,
-    /// Per-cycle base composition (read-oriented) for first fragments.
-    /// Reverse strand reads contribute in reversed cycle order.
-    pub fbc_ro: Vec<[u64; 6]>,
-    /// Per-cycle base composition (read-oriented) for last fragments.
-    pub lbc_ro: Vec<[u64; 6]>,
-    /// Per-cycle base composition (reverse-complemented for reverse-strand reads,
-    /// combined first+last fragments). Used for GCT output. [A, C, G, T] only.
-    pub gcc_rc: Vec<[u64; 4]>,
-    /// Total base counters for first fragments: [A, C, G, T, N].
-    pub ftc: [u64; 5],
-    /// Total base counters for last fragments: [A, C, G, T, N].
-    pub ltc: [u64; 5],
+    /// Per-cycle base composition (read-oriented) of forward-strand first
+    /// fragments: [A, C, G, T, N, Other] per cycle.
+    ///
+    /// The four `*bc_*` arrays are split by strand so that the samtools
+    /// FBC/LBC, GCT and FTC/LTC sections can all be derived from them in
+    /// `into_result`, at one count per base.
+    pub fbc_fwd: Vec<[u64; 6]>,
+    /// Per-cycle base composition of reverse-strand first fragments, in
+    /// reversed (read-oriented) cycle order.
+    pub fbc_rev: Vec<[u64; 6]>,
+    /// Per-cycle base composition (read-oriented) of forward-strand last fragments.
+    pub lbc_fwd: Vec<[u64; 6]>,
+    /// Per-cycle base composition of reverse-strand last fragments, in
+    /// reversed (read-oriented) cycle order.
+    pub lbc_rev: Vec<[u64; 6]>,
     /// Indel distribution by size: length → [insertions, deletions].
     pub id_hist: FxHashMap<u64, [u64; 2]>,
     /// Indels per cycle: cycle → [ins_fwd, ins_rev, del_fwd, del_rev].
@@ -417,13 +415,10 @@ impl Default for BamStatAccum {
             lfq: Vec::new(),
             gcf: [0u64; 200],
             gcl: [0u64; 200],
-            fbc: Vec::new(),
-            lbc: Vec::new(),
-            fbc_ro: Vec::new(),
-            lbc_ro: Vec::new(),
-            gcc_rc: Vec::new(),
-            ftc: [0u64; 5],
-            ltc: [0u64; 5],
+            fbc_fwd: Vec::new(),
+            fbc_rev: Vec::new(),
+            lbc_fwd: Vec::new(),
+            lbc_rev: Vec::new(),
             id_hist: FxHashMap::default(),
             ic: Vec::new(),
             chk: [0u32; 3],
@@ -548,8 +543,8 @@ impl BamStatAccum {
                 let seq_crc = crc32fast::hash(seq_bytes);
                 self.chk[1] = self.chk[1].wrapping_add(seq_crc);
 
-                let qual = record.qual();
-                let qual_crc = crc32fast::hash(qual);
+                let qual = record.qual_or_missing();
+                let qual_crc = crc32fast::hash(&qual);
                 self.chk[2] = self.chk[2].wrapping_add(qual_crc);
             }
         }
@@ -824,85 +819,56 @@ impl BamStatAccum {
         if order == READ_ORDER_FIRST || order == READ_ORDER_LAST {
             let is_reverse = flags & BAM_FREVERSE != 0;
             let seq = record.seq();
-            let quals = record.qual();
+            let quals = record.qual_or_missing();
 
-            let (qual_arr, base_arr, base_ro_arr, gc_arr, tc_arr) = if order == READ_ORDER_LAST {
-                (
-                    &mut self.lfq,
-                    &mut self.lbc,
-                    &mut self.lbc_ro,
-                    &mut self.gcl,
-                    &mut self.ltc,
-                )
+            let (qual_arr, gc_arr) = if order == READ_ORDER_LAST {
+                (&mut self.lfq, &mut self.gcl)
             } else {
-                (
-                    &mut self.ffq,
-                    &mut self.fbc,
-                    &mut self.fbc_ro,
-                    &mut self.gcf,
-                    &mut self.ftc,
-                )
+                (&mut self.ffq, &mut self.gcf)
+            };
+            // Read-oriented base counts, kept apart per strand; `into_result`
+            // derives the stored-orientation-free sections (GCT, FTC/LTC) from them.
+            let base_ro_arr = match (order == READ_ORDER_LAST, is_reverse) {
+                (false, false) => &mut self.fbc_fwd,
+                (false, true) => &mut self.fbc_rev,
+                (true, false) => &mut self.lbc_fwd,
+                (true, true) => &mut self.lbc_rev,
             };
 
             if seq_len > qual_arr.len() {
                 qual_arr.resize(seq_len, [0u64; 256]);
             }
-            if seq_len > base_arr.len() {
-                base_arr.resize(seq_len, [0u64; 6]);
-            }
             if seq_len > base_ro_arr.len() {
                 base_ro_arr.resize(seq_len, [0u64; 6]);
-            }
-            if seq_len > self.gcc_rc.len() {
-                self.gcc_rc.resize(seq_len, [0u64; 4]);
             }
 
             // BAM 4-bit encoding: A=1, C=2, G=4, T=8, N=15, others=0,3,5..14
             // BASE_IDX[nibble] → 0=A, 1=C, 2=G, 3=T, 4=N, 5=Other
             const BASE_IDX: [u8; 16] = [5, 0, 1, 5, 2, 5, 5, 5, 3, 5, 5, 5, 5, 5, 5, 4];
-            // RC_IDX[base_idx] → reverse-complement base_idx (A↔T, C↔G)
-            const RC_IDX: [u8; 6] = [3, 2, 1, 0, 4, 5];
 
             let mut qual_sum: u64 = 0;
-            // Hoist the strand branch out of the inner loop.
+            // Read-oriented cycles run backwards for reverse-strand reads.
+            // Zipping the cycle rows (in that order) with the bases avoids
+            // bounds checks on the per-cycle arrays.
+            let qual_rows = qual_arr[..seq_len].iter_mut();
+            let base_rows = base_ro_arr[..seq_len].iter_mut();
+            let mut count_base = |i: usize, qual_row: &mut [u64; 256], base_row: &mut [u64; 6]| {
+                let q = quals[i];
+                qual_sum += u64::from(q);
+                qual_row[usize::from(q)] += 1;
+                let base_idx = BASE_IDX[seq.encoded_base(i) as usize] as usize;
+                base_row[base_idx] += 1;
+                if base_idx == 1 || base_idx == 2 {
+                    gc_count += 1;
+                }
+            };
             if !is_reverse {
-                for i in 0..seq_len {
-                    let q = quals[i];
-                    qual_sum += u64::from(q);
-                    qual_arr[i][usize::from(q)] += 1;
-
-                    let base_idx = BASE_IDX[seq.encoded_base(i) as usize] as usize;
-                    base_arr[i][base_idx] += 1;
-                    base_ro_arr[i][base_idx] += 1;
-                    if base_idx < 4 {
-                        self.gcc_rc[i][base_idx] += 1;
-                    }
-                    if base_idx == 1 || base_idx == 2 {
-                        gc_count += 1;
-                    }
-                    if base_idx < 5 {
-                        tc_arr[base_idx] += 1;
-                    }
+                for (i, (qual_row, base_row)) in qual_rows.zip(base_rows).enumerate() {
+                    count_base(i, qual_row, base_row);
                 }
             } else {
-                for i in 0..seq_len {
-                    let ro_cycle = seq_len - 1 - i;
-                    let q = quals[i];
-                    qual_sum += u64::from(q);
-                    qual_arr[ro_cycle][usize::from(q)] += 1;
-
-                    let base_idx = BASE_IDX[seq.encoded_base(i) as usize] as usize;
-                    base_arr[i][base_idx] += 1;
-                    base_ro_arr[ro_cycle][base_idx] += 1;
-                    if base_idx < 4 {
-                        self.gcc_rc[ro_cycle][RC_IDX[base_idx] as usize] += 1;
-                    }
-                    if base_idx == 1 || base_idx == 2 {
-                        gc_count += 1;
-                    }
-                    if base_idx < 5 {
-                        tc_arr[base_idx] += 1;
-                    }
+                for (i, (qual_row, base_row)) in qual_rows.rev().zip(base_rows.rev()).enumerate() {
+                    count_base(i, qual_row, base_row);
                 }
             }
             self.quality_sum += qual_sum as f64;
@@ -1122,18 +1088,11 @@ impl BamStatAccum {
             self.gcl[i] += other.gcl[i];
         }
 
-        // Per-cycle base composition (FBC/LBC and read-oriented)
-        merge_vec_arrays(&mut self.fbc, other.fbc);
-        merge_vec_arrays(&mut self.lbc, other.lbc);
-        merge_vec_arrays(&mut self.fbc_ro, other.fbc_ro);
-        merge_vec_arrays(&mut self.lbc_ro, other.lbc_ro);
-        merge_vec_arrays(&mut self.gcc_rc, other.gcc_rc);
-
-        // Total base counters
-        for i in 0..5 {
-            self.ftc[i] += other.ftc[i];
-            self.ltc[i] += other.ltc[i];
-        }
+        // Per-cycle base composition (read-oriented, per strand)
+        merge_vec_arrays(&mut self.fbc_fwd, other.fbc_fwd);
+        merge_vec_arrays(&mut self.fbc_rev, other.fbc_rev);
+        merge_vec_arrays(&mut self.lbc_fwd, other.lbc_fwd);
+        merge_vec_arrays(&mut self.lbc_rev, other.lbc_rev);
 
         // Indel distribution
         for (len, counts) in other.id_hist {
@@ -1236,7 +1195,9 @@ impl InferExpAccum {
         // be excluded because they don't consume the reference — including them
         // would widen the query interval, causing more spurious overlaps with
         // genes on both strands and inflating the "failed to determine" fraction.
-        let read_start = record.pos() as u64;
+        let Ok(read_start) = u64::try_from(record.pos()) else {
+            return false;
+        };
         let qalen: u64 = record
             .cigar()
             .iter()
@@ -1398,7 +1359,7 @@ fn hash_position_key(chrom: &str, pos: i64, cigar: &bam::record::CigarStringView
     let mut ref_pos = pos;
     for op in cigar.iter() {
         match op {
-            Cigar::Match(len) | Cigar::Equal(len) | Cigar::Diff(len) => {
+            Cigar::Match(len) => {
                 let end = ref_pos + *len as i64;
                 crate::io::fnv1a_update(&mut h, &ref_pos.to_le_bytes());
                 crate::io::fnv1a_update(&mut h, &end.to_le_bytes());
@@ -1411,7 +1372,13 @@ fn hash_position_key(chrom: &str, pos: i64, cigar: &bam::record::CigarStringView
                 // RSeQC bug: S advances reference position
                 ref_pos += *len as i64;
             }
-            Cigar::Ins(_) | Cigar::HardClip(_) | Cigar::Pad(_) => {}
+            // RSeQC's fetch_exon ignores everything else, including `=` and `X`
+            // (they neither make a block nor advance the reference position).
+            Cigar::Ins(_)
+            | Cigar::HardClip(_)
+            | Cigar::Pad(_)
+            | Cigar::Equal(_)
+            | Cigar::Diff(_) => {}
         }
     }
 
@@ -1587,7 +1554,9 @@ impl JuncAnnotAccum {
             return;
         }
 
-        let start_pos = record.pos() as u64;
+        let Ok(start_pos) = u64::try_from(record.pos()) else {
+            return;
+        };
         let cigar = record.cigar();
         let introns = common::fetch_introns(start_pos, cigar.as_ref());
 
@@ -1707,7 +1676,9 @@ impl JuncSatAccum {
             return;
         }
 
-        let start = record.pos() as u64;
+        let Ok(start) = u64::try_from(record.pos()) else {
+            return;
+        };
         let cigar = record.cigar();
         let introns = common::fetch_introns(start, cigar.as_ref());
 
@@ -1822,8 +1793,11 @@ impl InnerDistAccum {
             return;
         }
 
-        let read1_start = record.pos() as u64;
-        let read2_start = record.mpos() as u64;
+        let (Ok(read1_start), Ok(read2_start)) =
+            (u64::try_from(record.pos()), u64::try_from(record.mpos()))
+        else {
+            return;
+        };
 
         // Different chromosomes: only process from the lower-tid side to avoid
         // double-counting in parallel mode (each chromosome is a separate worker).
@@ -1992,7 +1966,10 @@ fn compute_qalen_and_intron_size(record: &bam::Record) -> (u64, u64) {
 /// =/X/I/H/P are ignored. The S-advances behavior is an RSeQC bug we replicate.
 fn fetch_exon_blocks_rseqc(record: &bam::Record) -> Vec<(u64, u64)> {
     let mut exons = Vec::new();
-    let mut chrom_st = record.pos() as u64;
+    // A record without a position (POS 0) has no blocks; don't wrap to u64::MAX.
+    let Ok(mut chrom_st) = u64::try_from(record.pos()) else {
+        return exons;
+    };
 
     for op in record.cigar().iter() {
         use crate::rna::bam::record::Cigar::*;
@@ -2209,9 +2186,19 @@ impl RseqcAccumulators {
             );
         }
 
-        // tin: needs TinIndex, uses uppercased chrom for position lookup
+        // tin: needs TinIndex, uses uppercased chrom for position lookup.
+        // When the index also holds geneBody_coverage's regions, the one
+        // pileup pass counts for both tools (see `TinIndex::share_pileup_with`).
+        let shared_pileup = self.tin.is_some()
+            && self.gene_body.is_some()
+            && annotations.tin_index.is_some_and(|i| i.shares_pileup());
         if let (Some(ref mut accum), Some(tin_index)) = (&mut self.tin, annotations.tin_index) {
-            accum.process_read(record, chrom_upper, tin_index);
+            match &mut self.gene_body {
+                Some(gene_body) if shared_pileup => {
+                    accum.process_read_with_gene_body(record, chrom_upper, tin_index, gene_body)
+                }
+                _ => accum.process_read(record, chrom_upper, tin_index),
+            }
         }
 
         // preseq: counts unique fragments for library complexity estimation.
@@ -2238,7 +2225,9 @@ impl RseqcAccumulators {
         if let (Some(ref mut accum), Some(index)) =
             (&mut self.gene_body, annotations.gene_body_index)
         {
-            accum.process_read(record, chrom_upper, index);
+            if !shared_pileup {
+                accum.process_read(record, chrom_upper, index);
+            }
         }
 
         // read GC: sequence-only, applies its own MAPQ/flag filters
@@ -2249,42 +2238,46 @@ impl RseqcAccumulators {
 
     /// Merge another set of accumulators into this one.
     pub fn merge(&mut self, other: RseqcAccumulators) {
-        if let (Some(ref mut a), Some(b)) = (&mut self.bam_stat, other.bam_stat) {
-            a.merge(b);
+        // The tools are independent, and on a large input several of them
+        // take seconds to merge, so merge them concurrently.
+        fn spawn_merge<'s, T: Send + 's>(
+            scope: &rayon::Scope<'s>,
+            mine: &'s mut Option<T>,
+            theirs: Option<T>,
+            merge: impl FnOnce(&mut T, T) + Send + 's,
+        ) {
+            if let (Some(mine), Some(theirs)) = (mine.as_mut(), theirs) {
+                scope.spawn(move |_| merge(mine, theirs));
+            }
         }
-        if let (Some(ref mut a), Some(b)) = (&mut self.infer_exp, other.infer_exp) {
-            a.merge(b);
-        }
-        if let (Some(ref mut a), Some(b)) = (&mut self.read_dup, other.read_dup) {
-            a.merge(b);
-        }
-        if let (Some(ref mut a), Some(b)) = (&mut self.read_dist, other.read_dist) {
-            a.merge(b);
-        }
-        if let (Some(ref mut a), Some(b)) = (&mut self.junc_annot, other.junc_annot) {
-            a.merge(b);
-        }
-        if let (Some(ref mut a), Some(b)) = (&mut self.junc_sat, other.junc_sat) {
-            a.merge(b);
-        }
-        if let (Some(ref mut a), Some(b)) = (&mut self.inner_dist, other.inner_dist) {
-            a.merge(b);
-        }
-        if let (Some(ref mut a), Some(b)) = (&mut self.tin, other.tin) {
-            a.merge(b);
-        }
-        if let (Some(ref mut a), Some(b)) = (&mut self.preseq, other.preseq) {
-            a.merge(b);
-        }
-        if let (Some(ref mut a), Some(b)) = (&mut self.split_bam, other.split_bam) {
-            a.merge(b);
-        }
-        if let (Some(ref mut a), Some(b)) = (&mut self.gene_body, other.gene_body) {
-            a.merge(b);
-        }
-        if let (Some(ref mut a), Some(b)) = (&mut self.read_gc, other.read_gc) {
-            a.merge(b);
-        }
+        let Self {
+            bam_stat,
+            infer_exp,
+            read_dup,
+            read_dist,
+            junc_annot,
+            junc_sat,
+            inner_dist,
+            tin,
+            preseq,
+            split_bam,
+            gene_body,
+            read_gc,
+        } = self;
+        rayon::scope(|s| {
+            spawn_merge(s, bam_stat, other.bam_stat, |a, b| a.merge(b));
+            spawn_merge(s, infer_exp, other.infer_exp, |a, b| a.merge(b));
+            spawn_merge(s, read_dup, other.read_dup, |a, b| a.merge(b));
+            spawn_merge(s, read_dist, other.read_dist, |a, b| a.merge(b));
+            spawn_merge(s, junc_annot, other.junc_annot, |a, b| a.merge(b));
+            spawn_merge(s, junc_sat, other.junc_sat, |a, b| a.merge(b));
+            spawn_merge(s, inner_dist, other.inner_dist, |a, b| a.merge(b));
+            spawn_merge(s, tin, other.tin, |a, b| a.merge(b));
+            spawn_merge(s, preseq, other.preseq, |a, b| a.merge(b));
+            spawn_merge(s, split_bam, other.split_bam, |a, b| a.merge(b));
+            spawn_merge(s, gene_body, other.gene_body, |a, b| a.merge(b));
+            spawn_merge(s, read_gc, other.read_gc, |a, b| a.merge(b));
+        });
     }
 }
 
@@ -2441,6 +2434,42 @@ impl BamStatAccum {
         self.gcd_bins.sort_by_key(|&(tid, pos, _)| (tid, pos));
         let gcd_bins = self.gcd_bins.into_iter().map(|(_, _, bin)| bin).collect();
 
+        // GCT: read-oriented base counts of first and last fragments, with the
+        // bases of reverse-strand reads complemented (A↔T, C↔G).
+        const COMPLEMENT: [usize; 4] = [3, 2, 1, 0];
+        let mut gcc_rc: Vec<[u64; 4]> = Vec::new();
+        for (arr, complement) in [
+            (&self.fbc_fwd, false),
+            (&self.fbc_rev, true),
+            (&self.lbc_fwd, false),
+            (&self.lbc_rev, true),
+        ] {
+            if arr.len() > gcc_rc.len() {
+                gcc_rc.resize(arr.len(), [0u64; 4]);
+            }
+            for (gc_row, row) in gcc_rc.iter_mut().zip(arr) {
+                for (base, count) in row[..4].iter().enumerate() {
+                    let target = if complement { COMPLEMENT[base] } else { base };
+                    gc_row[target] += count;
+                }
+            }
+        }
+        let mut fbc_ro = self.fbc_fwd;
+        merge_vec_arrays(&mut fbc_ro, self.fbc_rev);
+        let mut lbc_ro = self.lbc_fwd;
+        merge_vec_arrays(&mut lbc_ro, self.lbc_rev);
+        // FTC/LTC: totals of A, C, G, T and N over all cycles.
+        let totals = |arr: &[[u64; 6]]| {
+            let mut total = [0u64; 5];
+            for row in arr {
+                for (t, count) in total.iter_mut().zip(row) {
+                    *t += count;
+                }
+            }
+            total
+        };
+        let (ftc, ltc) = (totals(&fbc_ro), totals(&lbc_ro));
+
         BamStatResult {
             // RSeQC bam_stat fields
             total_records: self.total_records,
@@ -2506,13 +2535,11 @@ impl BamStatAccum {
             lfq: self.lfq,
             gcf: self.gcf,
             gcl: self.gcl,
-            fbc: self.fbc,
-            lbc: self.lbc,
-            fbc_ro: self.fbc_ro,
-            lbc_ro: self.lbc_ro,
-            gcc_rc: self.gcc_rc,
-            ftc: self.ftc,
-            ltc: self.ltc,
+            fbc_ro,
+            lbc_ro,
+            gcc_rc,
+            ftc,
+            ltc,
             id_hist: self.id_hist.into_iter().collect(),
             ic: self.ic,
             chk: self.chk,
@@ -2888,6 +2915,33 @@ impl InnerDistAccum {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn position_key(ops: Vec<crate::rna::bam::record::Cigar>) -> u64 {
+        use crate::rna::bam::record::{CigarString, CigarStringView};
+        hash_position_key("chr1", 100, &CigarStringView::new(CigarString(ops), 100))
+    }
+
+    /// RSeQC 5.0.4 `bam_cigar.fetch_exon` only handles M, I, D, N and S;
+    /// `=` and `X` fall through to `continue`, so they make no block and do not
+    /// advance the position.
+    #[test]
+    fn test_position_key_ignores_equal_and_diff_like_rseqc() {
+        use crate::rna::bam::record::Cigar::*;
+        assert_eq!(
+            position_key(vec![Equal(50)]),
+            position_key(vec![HardClip(50)])
+        );
+        assert_ne!(position_key(vec![Equal(50)]), position_key(vec![Match(50)]));
+        assert_eq!(
+            position_key(vec![Match(10), Diff(5), Match(10)]),
+            position_key(vec![Match(10), Match(10)])
+        );
+        // M-only CIGARs are unchanged: M, N and D still advance.
+        assert_ne!(
+            position_key(vec![Match(10), RefSkip(5), Match(10)]),
+            position_key(vec![Match(10), Match(10)])
+        );
+    }
 
     #[test]
     fn test_sampling_percentages_match_python_range() {

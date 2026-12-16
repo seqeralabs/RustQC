@@ -57,19 +57,26 @@ prek run --all-files
 
 ## Project structure
 
-RustQC is a **binary crate** with a nested module structure. All top-level modules are declared in `main.rs` (no `lib.rs`).
+RustQC is both a **library and a binary crate** with a nested module structure. `src/lib.rs` declares the library modules (`config`, `cpu`, `gtf`, `io`, `rna`, `summary`); `src/main.rs` declares the binary-only modules (`cli`, `ui`, `citations`) and uses the library through `rustqc::`.
 
 ```
 src/
-  main.rs                        Entry point, dispatches subcommands
+  lib.rs                         Library root (config, cpu, gtf, io, rna, summary)
+  main.rs                        Binary entry point, `run_rna` pipeline, dispatches subcommands
   cli.rs                         CLI argument parsing (clap derive)
+  ui.rs                          Terminal UI: styled output, progress bars
+  citations.rs                   CITATIONS.md generation
   config.rs                      YAML configuration loading (serde)
+  cpu.rs                         CPU feature detection and binary target identification
   io.rs                          Shared I/O utilities (gzip-transparent file reading)
   gtf.rs                         GTF annotation file parser
+  summary.rs                     Machine-readable JSON summary output
   rna/
-    mod.rs                       Re-exports all submodules (bam_flags, bigwig, dupradar,
-                                   featurecounts, preseq, qualimap, rng, rseqc)
+    mod.rs                       Declares all submodules (bam, bam_flags, bigwig, dupradar,
+                                   featurecounts, fonts, preseq, qualimap, rng, rseqc)
     bam_flags.rs                 BAM flag constants
+    bam/                         BAM/SAM/CRAM layer on noodles with a rust-htslib-shaped API
+    fonts.rs                     Bundled DejaVu Sans for plot text
     dupradar/
       mod.rs                     Re-exports counting, dupmatrix, fitting, plots
       counting.rs                BAM read counting engine (4-mode counting)
@@ -90,6 +97,7 @@ src/
       mod.rs                     Re-exports accumulator, coverage, index, output, plots, report
       accumulator.rs             Gene body coverage accumulator
       coverage.rs                Coverage computation logic
+      format.rs                  Plain number formatting for Qualimap text/HTML output
       index.rs                   Transcript interval index for coverage lookups
       output.rs                  Qualimap-compatible output file generation
       plots.rs                   Gene body coverage plot generation
@@ -103,15 +111,20 @@ src/
       flagstat.rs                samtools flagstat-compatible output
       idxstats.rs                samtools idxstats-compatible output
       infer_experiment.rs        Library strandedness inference
+      gene_body_coverage.rs      geneBody_coverage 5'->3' profile
       inner_distance.rs          Inner distance for paired-end reads
       junction_annotation.rs     Splice junction classification
       junction_saturation.rs     Junction saturation analysis
+      pileup.rs                  pysam pileup() coverage rules shared by TIN and geneBody_coverage
       read_distribution.rs       Read distribution across genomic features
+      read_gc.rs                 Read GC distribution
       read_duplication.rs        Position- and sequence-based duplication histograms
+      split_bam.rs               split_bam (BED12 classification)
       stats.rs                   samtools stats full output (SN + all histogram sections)
+      stats_coverage.rs          COV section of samtools stats
       tin.rs                     TIN (Transcript Integrity Number) analysis
 tests/
-  integration_test.rs            Integration tests vs R reference output
+  integration_test.rs            Integration tests (run the binary, compare to reference outputs)
   data/                          Test BAM/GTF input files
   expected/                      R-generated reference outputs
   create_test_data.R             R script to regenerate test data
@@ -153,11 +166,13 @@ RustQC aims to match the output of the original tools exactly:
 
 ## CI
 
-All pull requests must pass three checks:
+All pull requests must pass five checks (`.github/workflows/ci.yml`):
 
-1. `cargo test --release` on Ubuntu and macOS
+1. `cargo test --release` on `linux-x86_64`, `linux-x86_64-v3` and `macos-aarch64`
 2. `cargo fmt --check`
 3. `cargo clippy -- -D warnings`
+4. `cargo check` on the MSRV toolchain (`rust-version` in `Cargo.toml`)
+5. `cargo audit`
 
 ## Releasing
 

@@ -289,11 +289,13 @@ tool runs by default as part of `rustqc rna`. Use [`--tools`](#--tools-tools)
 to run only some of them, or disable tools via the
 [configuration file](../usage/configuration/).
 
-| Option                    | Default | Description                                         |
-| ------------------------- | ------- | --------------------------------------------------- |
-| `--skip-tin`              | `false` | Skip the TIN (Transcript Integrity Number) analysis |
-| `--tin-seed <N>`          | random  | Random seed for reproducible TIN results            |
-| `--skip-read-duplication` | `false` | Skip the read duplication analysis                  |
+| Option                      | Default | Description                                              |
+| --------------------------- | ------- | -------------------------------------------------------- |
+| `--skip-tin`                | `false` | Skip the TIN (Transcript Integrity Number) analysis      |
+| `--tin-seed <N>`            | none    | No effect (TIN is deterministic); kept for compatibility |
+| `--skip-gene-body-coverage` | `false` | Skip the gene body coverage profiling                    |
+| `--skip-read-gc`            | `false` | Skip the read GC distribution                            |
+| `--skip-read-duplication`   | `false` | Skip the read duplication analysis                       |
 
 #### infer_experiment
 

@@ -197,6 +197,7 @@ pub fn write_gc_r_script(
     // Emit the distribution as rep(values, times=counts) rather than one entry
     // per read: identical to upstream's vector, but linear in the number of
     // distinct GC values instead of the number of reads.
+    let output_prefix = super::common::r_string(output_prefix);
     writeln!(out, "pdf(\"{output_prefix}.GC_plot.pdf\")")?;
     writeln!(
         out,
