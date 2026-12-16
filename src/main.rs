@@ -319,6 +319,9 @@ fn run_rna(args: cli::RnaArgs, ui: &Ui) -> Result<()> {
     if args.skip_bigwig {
         config.bigwig.enabled = false;
     }
+    // Check tool parameters now that CLI overrides and tool selection are in,
+    // before any GTF or BAM work.
+    config.validate()?;
 
     if selected_tools
         .as_ref()
@@ -1264,6 +1267,15 @@ fn process_single_bam(
     )?;
     let count_duration = count_start.elapsed();
     ui.finish_progress(&pb, count_result.stat_total_reads, count_duration);
+    if count_result.stat_unpaired_skipped > 0 {
+        ui.warn(&format!(
+            "{} records lack the paired flag (FLAG 0x1) and were not counted by \
+             featureCounts or dupRadar, because paired-end mode is on (--paired or \
+             config paired: true). Is {} single-end?",
+            format_count(count_result.stat_unpaired_skipped),
+            bam_path
+        ));
+    }
 
     // Extract RSeQC accumulators from count_result.
     let rseqc_accums = count_result.rseqc.take();

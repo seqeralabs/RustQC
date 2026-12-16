@@ -6,7 +6,7 @@
 
 use crate::rna::bam::CramTags;
 use crate::Strandedness;
-use anyhow::{Context, Result};
+use anyhow::{ensure, Context, Result};
 use clap::ValueEnum;
 use serde::Deserialize;
 use serde_yaml_ng::Value;
@@ -1213,20 +1213,129 @@ pub fn load_merged_config(
 
     let config: Config =
         serde_yaml_ng::from_value(merged).context("Failed to deserialize merged configuration")?;
-    config.rna.validate().with_context(|| {
+    config.rna.validate_chromosome_mapping().with_context(|| {
         let files: Vec<String> = paths.iter().map(|(p, _)| p.display().to_string()).collect();
         format!("Invalid configuration (from {})", files.join(", "))
     })?;
     Ok((config, paths))
 }
 
+/// Most points (preseq) or bins (inner_distance) a parameter range may ask for.
+///
+/// The defaults ask for 10,000 and 100. The cap turns a typo such as a tiny
+/// step into an error up front, instead of a hang and an out-of-memory abort
+/// after the whole BAM pass.
+const MAX_GRID_POINTS: f64 = 1_000_000.0;
+
 impl RnaConfig {
     /// Check settings that deserialization alone cannot catch.
     ///
-    /// Currently: `chromosome_mapping` must not map two GTF chromosomes to the
-    /// same alignment chromosome. Reads are looked up by their alignment
-    /// name, so such a mapping has no single answer.
+    /// Call this after CLI overrides and tool selection, before any GTF or BAM
+    /// work. It checks:
+    /// - `chromosome_mapping` must not map two GTF chromosomes to the same
+    ///   alignment chromosome. Reads are looked up by their alignment name, so
+    ///   such a mapping has no single answer.
+    /// - the parameters of each enabled tool are in range, so a bad value fails
+    ///   at once rather than hanging, panicking or failing after the BAM pass.
     pub fn validate(&self) -> Result<()> {
+        self.validate_chromosome_mapping()?;
+        self.validate_tool_parameters()
+    }
+
+    fn validate_tool_parameters(&self) -> Result<()> {
+        if self.preseq.enabled {
+            let p = &self.preseq;
+            ensure!(
+                p.step_size.is_finite() && p.step_size > 0.0,
+                "preseq step size must be a positive number (got {}): \
+                 check --preseq-step-size or preseq.step_size",
+                p.step_size
+            );
+            ensure!(
+                p.max_extrap.is_finite(),
+                "preseq max_extrap must be a finite number (got {}): \
+                 check --preseq-max-extrap or preseq.max_extrap",
+                p.max_extrap
+            );
+            ensure!(
+                p.max_extrap / p.step_size <= MAX_GRID_POINTS,
+                "preseq max_extrap / step_size asks for {:.0} extrapolation points \
+                 (at most {MAX_GRID_POINTS} allowed): raise the step size or lower max_extrap",
+                p.max_extrap / p.step_size
+            );
+            ensure!(
+                p.confidence_level > 0.0 && p.confidence_level < 1.0,
+                "preseq.confidence_level must be between 0 and 1, exclusive (got {})",
+                p.confidence_level
+            );
+        }
+
+        if self.tin.enabled {
+            ensure!(
+                self.tin.sample_size != Some(0),
+                "tin.sample_size must be at least 1"
+            );
+        }
+
+        if self.inner_distance.enabled {
+            let d = &self.inner_distance;
+            let (lower, upper, step) = (
+                d.lower_bound.unwrap_or(-250),
+                d.upper_bound.unwrap_or(250),
+                d.step.unwrap_or(5),
+            );
+            ensure!(
+                step > 0,
+                "inner_distance step must be positive (got {step}): \
+                 check --inner-distance-step or inner_distance.step"
+            );
+            ensure!(
+                lower < upper,
+                "inner_distance lower bound ({lower}) must be less than its upper bound \
+                 ({upper}): check --inner-distance-lower-bound / --inner-distance-upper-bound"
+            );
+            let bins = (i128::from(upper) - i128::from(lower)) / i128::from(step);
+            ensure!(
+                upper.checked_add(step).is_some() && bins as f64 <= MAX_GRID_POINTS,
+                "inner_distance bounds {lower}..{upper} with step {step} ask for {bins} bins \
+                 (at most {MAX_GRID_POINTS} allowed)"
+            );
+        }
+
+        if self.junction_saturation.enabled {
+            let j = &self.junction_saturation;
+            for (name, value) in [
+                ("percentile_floor", j.percentile_floor),
+                ("percentile_ceiling", j.percentile_ceiling),
+            ] {
+                if let Some(v) = value.filter(|&v| v > 100) {
+                    anyhow::bail!(
+                        "junction_saturation.{name} (--junction-saturation-{}) must be a \
+                         percentage from 0 to 100 (got {v})",
+                        name.replace('_', "-")
+                    );
+                }
+            }
+            for (name, value) in [
+                ("percentile_step", j.percentile_step),
+                ("min_coverage", j.min_coverage),
+            ] {
+                if let Some(v) = value.filter(|&v| u32::try_from(v).is_err()) {
+                    anyhow::bail!(
+                        "junction_saturation.{name} (--junction-saturation-{}) must be at \
+                         most {} (got {v})",
+                        name.replace('_', "-"),
+                        u32::MAX
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// `chromosome_mapping` must not map two GTF chromosomes to the same
+    /// alignment chromosome.
+    fn validate_chromosome_mapping(&self) -> Result<()> {
         let mut by_aln: HashMap<&str, Vec<&str>> = HashMap::new();
         for (gtf_name, aln_name) in &self.chromosome_mapping {
             by_aln.entry(aln_name).or_default().push(gtf_name);
@@ -1448,6 +1557,74 @@ chromosome_mapping:
         let reverse = config.alignment_to_gtf_mapping();
         assert_eq!(reverse.get("MT").map(String::as_str), Some("chrM"));
         assert_eq!(reverse.get("1").map(String::as_str), Some("chr1"));
+    }
+
+    /// Parameters that would hang, panic or fail after the BAM pass are
+    /// rejected up front; disabled tools are not checked.
+    #[test]
+    fn test_validate_rejects_bad_tool_parameters() {
+        let check = |yaml: &str| {
+            let config: RnaConfig = serde_yaml_ng::from_str(yaml).unwrap();
+            config.validate().map_err(|e| e.to_string())
+        };
+        let bad = [
+            ("preseq:\n  step_size: 0", "preseq step size"),
+            ("preseq:\n  step_size: -1", "preseq step size"),
+            ("preseq:\n  step_size: .nan", "preseq step size"),
+            ("preseq:\n  max_extrap: .inf", "max_extrap must be a finite"),
+            ("preseq:\n  step_size: 0.001", "extrapolation points"),
+            ("preseq:\n  confidence_level: 1.0", "confidence_level"),
+            ("preseq:\n  confidence_level: 0", "confidence_level"),
+            ("tin:\n  sample_size: 0", "tin.sample_size"),
+            ("inner_distance:\n  step: 0", "inner_distance step"),
+            ("inner_distance:\n  step: -5", "inner_distance step"),
+            (
+                "inner_distance:\n  lower_bound: 10\n  upper_bound: 10",
+                "lower bound (10)",
+            ),
+            (
+                "inner_distance:\n  lower_bound: -9000000000\n  step: 1",
+                "bins",
+            ),
+            (
+                "inner_distance:\n  upper_bound: 9223372036854775807",
+                "bins",
+            ),
+            (
+                "junction_saturation:\n  percentile_step: 4294967296",
+                "percentile_step",
+            ),
+            (
+                "junction_saturation:\n  min_coverage: 4294967296",
+                "min_coverage",
+            ),
+            (
+                "junction_saturation:\n  percentile_ceiling: 101",
+                "percentile_ceiling",
+            ),
+            (
+                "junction_saturation:\n  percentile_floor: 4294967301",
+                "percentile_floor",
+            ),
+        ];
+        for (yaml, expected) in bad {
+            let err = check(yaml).expect_err(yaml);
+            assert!(err.contains(expected), "{yaml}: {err}");
+        }
+
+        let good = [
+            "{}",
+            "preseq:\n  step_size: 1e4\n  max_extrap: 1e10\n  confidence_level: 0.99",
+            "tin:\n  sample_size: 1",
+            "inner_distance:\n  lower_bound: -1000\n  upper_bound: 1000\n  step: 1",
+            "junction_saturation:\n  percentile_floor: 0\n  percentile_ceiling: 100\n  percentile_step: 0",
+            // Disabled tools are not checked.
+            "preseq:\n  enabled: false\n  step_size: 0",
+            "tin:\n  enabled: false\n  sample_size: 0",
+        ];
+        for yaml in good {
+            check(yaml).unwrap_or_else(|e| panic!("{yaml}: {e}"));
+        }
     }
 
     #[test]
