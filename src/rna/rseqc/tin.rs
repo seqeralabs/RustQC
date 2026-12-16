@@ -15,7 +15,8 @@ use indexmap::IndexMap;
 use log::debug;
 use rand::Rng;
 
-use super::pileup::{Pileup, PileupRegions};
+use super::gene_body_coverage::{GeneBodyCoverageAccum, GeneBodyIndex};
+use super::pileup::{Coverage, Pileup, PileupRegions};
 use crate::gtf::{Gene, Transcript};
 
 // ===================================================================
@@ -91,10 +92,15 @@ pub struct TinIndex {
     pub transcripts: Vec<TranscriptSampling>,
     /// Per-chromosome sorted position entries for binary search.
     /// Each entry: (genomic_position, transcript_index, slot_index).
+    /// geneBody_coverage's entries follow when it shares TIN's pileup pass
+    /// (see [`TinIndex::share_pileup_with`]).
     pub chrom_positions: HashMap<String, Vec<(u64, u32, u32)>>,
     /// Per-chromosome transcript spans for overlap pre-filtering.
     /// Each entry: (tx_start, tx_end, transcript_index), sorted by tx_start.
     pub chrom_spans: HashMap<String, Vec<(u64, u64, u32)>>,
+    /// Starts of geneBody_coverage's pileup regions, numbered from
+    /// `transcripts.len()` in the tables above. Empty unless shared.
+    pub(crate) gene_body_starts: Vec<u64>,
 }
 
 /// Result of TIN computation for a single transcript.
@@ -252,6 +258,35 @@ impl TinIndex {
     }
 }
 
+impl TinIndex {
+    /// Move geneBody_coverage's pileup regions into this index, after the
+    /// transcripts' own, so that one pileup pass counts for both tools.
+    ///
+    /// Each region keeps its own start, so its pileup (overlap hash, depth
+    /// cap) is replayed exactly as before; only the per-read work is shared.
+    /// Accumulators then route geneBody_coverage's counting through TIN.
+    pub fn share_pileup_with(&mut self, gene_body: &mut GeneBodyIndex) {
+        let regions = gene_body.take_pileup_regions();
+        let offset = self.transcripts.len() as u32;
+        for (chrom, entries) in regions.positions {
+            let all = self.chrom_positions.entry(chrom).or_default();
+            all.extend(entries.into_iter().map(|(p, r, s)| (p, r + offset, s)));
+            all.sort_unstable();
+        }
+        for (chrom, spans) in regions.spans {
+            let all = self.chrom_spans.entry(chrom).or_default();
+            all.extend(spans.into_iter().map(|(s, e, r)| (s, e, r + offset)));
+            all.sort_unstable();
+        }
+        self.gene_body_starts = regions.starts;
+    }
+
+    /// Whether geneBody_coverage's regions were added.
+    pub(crate) fn shares_pileup(&self) -> bool {
+        !self.gene_body_starts.is_empty()
+    }
+}
+
 /// Each transcript is one pileup region: tin.py piles up from its first to its
 /// last sampled position, which are the transcript's first and last bases.
 impl PileupRegions for TinIndex {
@@ -264,7 +299,11 @@ impl PileupRegions for TinIndex {
     }
 
     fn region_start(&self, region: u32) -> u64 {
-        self.transcripts[region as usize].tx_start
+        let n = self.transcripts.len();
+        match self.transcripts.get(region as usize) {
+            Some(tx) => tx.tx_start,
+            None => self.gene_body_starts[region as usize - n],
+        }
     }
 }
 
@@ -456,6 +495,32 @@ impl TinAccum {
     ///   skipped (`N`) bases are not counted
     /// - Neither function filters by MAPQ or supplementary flags
     pub fn process_read(&mut self, record: &bam::Record, chrom_upper: &str, index: &TinIndex) {
+        self.count_read(record, chrom_upper, index, None);
+    }
+
+    /// [`Self::process_read`] when geneBody_coverage shares the pileup pass:
+    /// the index holds its regions too, and their counts go to `gene_body`.
+    pub(crate) fn process_read_with_gene_body(
+        &mut self,
+        record: &bam::Record,
+        chrom_upper: &str,
+        index: &TinIndex,
+        gene_body: &mut GeneBodyCoverageAccum,
+    ) {
+        self.count_read(record, chrom_upper, index, Some(gene_body.counts_mut()));
+    }
+
+    fn count_read(
+        &mut self,
+        record: &bam::Record,
+        chrom_upper: &str,
+        index: &TinIndex,
+        gene_body: Option<&mut [Vec<u32>]>,
+    ) {
+        let coverage = match gene_body {
+            Some(counts) => Coverage::shared(&mut self.coverage, counts),
+            None => Coverage::new(&mut self.coverage),
+        };
         // check_min_reads() uses fetch(), so it also sees the duplicates and
         // orphans that the pileup skips.
         let read_start = record.pos().max(0) as u64;
@@ -465,6 +530,9 @@ impl TinAccum {
         let track_start = |active: &[(u64, u32)]| {
             for &(_, tx_idx) in active {
                 let idx = tx_idx as usize;
+                if idx >= unique_starts.len() {
+                    continue; // a geneBody_coverage region
+                }
                 // Skip HashSet insert if this transcript already exceeded the
                 // min_cov threshold -- we only need the pass/fail decision.
                 if !exceeded_threshold[idx] {
@@ -478,7 +546,7 @@ impl TinAccum {
             }
         };
         self.pileup
-            .process_read(record, chrom_upper, index, &mut self.coverage, track_start);
+            .process_read(record, chrom_upper, index, coverage, track_start);
     }
 
     /// Merge another accumulator into this one.
