@@ -89,7 +89,10 @@ mod tests {
         }
 
         let result = accum.into_result();
-        let tmp_path = std::env::temp_dir().join("rustqc_test_idxstats.txt");
+        let tmp_path = std::env::temp_dir().join(format!(
+            "rustqc_test_idxstats_format_{}.txt",
+            std::process::id()
+        ));
         write_idxstats(&result, &header_refs, &tmp_path).expect("Failed to write idxstats");
 
         let mut contents = String::new();

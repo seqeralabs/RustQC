@@ -1,0 +1,17 @@
+chr1	test	gene	1001	2400	.	+	.	gene_id "G_SPLICED";
+chr1	test	transcript	1001	2400	.	+	.	gene_id "G_SPLICED"; transcript_id "G_SPLICED_T1";
+chr1	test	exon	1001	1600	.	+	.	gene_id "G_SPLICED"; transcript_id "G_SPLICED_T1"; exon_number "1";
+chr1	test	exon	2001	2400	.	+	.	gene_id "G_SPLICED"; transcript_id "G_SPLICED_T1"; exon_number "2";
+chr1	test	gene	4001	4500	.	-	.	gene_id "G_MINUS";
+chr1	test	transcript	4001	4500	.	-	.	gene_id "G_MINUS"; transcript_id "G_MINUS_T1";
+chr1	test	exon	4001	4500	.	-	.	gene_id "G_MINUS"; transcript_id "G_MINUS_T1"; exon_number "1";
+chr1	test	gene	6001	6800	.	+	.	gene_id "G_DEEP";
+chr1	test	transcript	6001	6800	.	+	.	gene_id "G_DEEP"; transcript_id "G_DEEP_T1";
+chr1	test	exon	6001	6800	.	+	.	gene_id "G_DEEP"; transcript_id "G_DEEP_T1"; exon_number "1";
+chr2	test	gene	1001	2300	.	+	.	gene_id "G_CHR2";
+chr2	test	transcript	1001	2300	.	+	.	gene_id "G_CHR2"; transcript_id "G_CHR2_T1";
+chr2	test	exon	1001	1400	.	+	.	gene_id "G_CHR2"; transcript_id "G_CHR2_T1"; exon_number "1";
+chr2	test	exon	2001	2300	.	+	.	gene_id "G_CHR2"; transcript_id "G_CHR2_T1"; exon_number "2";
+chr2	test	gene	5001	5300	.	+	.	gene_id "G_EMPTY";
+chr2	test	transcript	5001	5300	.	+	.	gene_id "G_EMPTY"; transcript_id "G_EMPTY_T1";
+chr2	test	exon	5001	5300	.	+	.	gene_id "G_EMPTY"; transcript_id "G_EMPTY_T1"; exon_number "1";

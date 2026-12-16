@@ -652,6 +652,60 @@ fn test_count_values_exact() {
     let _ = fs::remove_dir_all(outdir);
 }
 
+/// The user config is read from `$XDG_CONFIG_HOME`, else `~/.config`, on
+/// every platform (macOS included), as the configuration docs describe.
+#[test]
+fn test_user_config_follows_xdg_paths() {
+    let root = unique_test_dir("xdg-config");
+    let write_config = |dir: &Path, sample: &str| {
+        let dir = dir.join("rustqc");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("rustqc.yml"),
+            format!("rna:\n  sample_name: {sample}\n"),
+        )
+        .unwrap();
+    };
+    let home = root.join("home");
+    write_config(&home.join(".config"), "from_home");
+    let xdg = root.join("xdg");
+    write_config(&xdg, "from_xdg");
+
+    for (xdg_config_home, expected) in [(Some(&xdg), "from_xdg"), (None, "from_home")] {
+        let outdir = root.join(format!("out_{expected}"));
+        let mut cmd = Command::new(rustqc_binary());
+        cmd.args([
+            "rna",
+            "tests/data/test.bam",
+            "--tools",
+            "flagstat",
+            "--outdir",
+        ])
+        .arg(&outdir)
+        .env("HOME", &home)
+        .env("XDG_CONFIG_DIRS", root.join("no-system-config"))
+        .env_remove("RUSTQC_CONFIG")
+        .env_remove("XDG_CONFIG_HOME");
+        if let Some(dir) = xdg_config_home {
+            cmd.env("XDG_CONFIG_HOME", dir);
+        }
+        let out = cmd.output().expect("Failed to execute rustqc");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            relative_files(&outdir),
+            vec![
+                PathBuf::from("CITATIONS.md"),
+                PathBuf::from(format!("samtools/{expected}.flagstat")),
+            ]
+        );
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
 // ===================================================================
 // Multi-BAM tests
 // ===================================================================
@@ -704,6 +758,151 @@ fn test_multiple_bam_files() {
 
     // Cleanup
     let _ = fs::remove_dir_all(outdir);
+}
+
+#[test]
+fn test_multi_input_qualimap_keeps_both_reports() {
+    let root = unique_test_dir("multi-input-qualimap");
+    let gtf = root.join("genes.gtf");
+    write_test_gtf(&gtf, &["chrQ"]);
+    let alpha = root.join("alpha.bam");
+    let beta = root.join("beta.bam");
+    let first = "first\t0\tchrQ\t1\t60\t4M\t*\t0\t0\tACGT\tIIII";
+    let second = "second\t0\tchrQ\t10\t60\t4M\t*\t0\t0\tACGT\tIIII";
+    write_bam_fixture(&alpha, &[("chrQ", 1000)], &[first]);
+    write_bam_fixture(&beta, &[("chrQ", 1000)], &[first, second]);
+
+    for (label, flat, threads, inputs) in [
+        ("nested", false, "1", [&alpha, &beta]),
+        ("nested-reversed", false, "4", [&beta, &alpha]),
+        ("flat", true, "1", [&alpha, &beta]),
+        ("flat-reversed", true, "4", [&beta, &alpha]),
+    ] {
+        let outdir = root.join(label);
+        let mut command = Command::new(rustqc_binary());
+        command
+            .args(["rna", "--tools", "qualimap", "--threads", threads])
+            .args(["--gtf"])
+            .arg(&gtf)
+            .args(["--outdir"])
+            .arg(&outdir)
+            .args(inputs);
+        if flat {
+            command.arg("--flat-output");
+        }
+        let output = command.output().expect("Failed to execute rustqc");
+        assert!(
+            output.status.success(),
+            "Qualimap failed for {label}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let qualimap_root = if flat {
+            outdir
+        } else {
+            outdir.join("qualimap")
+        };
+        for (sample, aligned) in [("alpha", 1), ("beta", 2)] {
+            let report_dir = qualimap_root.join(format!("{sample}.qualimap"));
+            let report = fs::read_to_string(report_dir.join("rnaseq_qc_results.txt"))
+                .unwrap_or_else(|error| {
+                    panic!("Missing Qualimap report for {label}/{sample}: {error}");
+                });
+            assert!(report.contains(&format!("    reads aligned  = {aligned}\n")));
+            assert!(report_dir.join("qualimapReport.html").is_file());
+        }
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// A chimeric proper pair (SA tag plus a supplementary record) is a three-record
+/// group, which Qualimap 2.3 leaves out of the counts, whether the supplementary
+/// record sorts before or after the pair (#240). The reference report comes from
+/// `tests/create_qualimap_sa_test_data.sh`.
+#[test]
+fn test_qualimap_skips_chimeric_proper_pairs_like_qualimap() {
+    let input_lines = |text: &str| -> Vec<String> {
+        text.lines()
+            .filter(|line| !line.contains("bam file =") && !line.contains("gff file ="))
+            .map(str::to_string)
+            .collect()
+    };
+    let expected = fs::read_to_string("tests/expected/qualimap_sa/rnaseq_qc_results.txt").unwrap();
+    let root = unique_test_dir("qualimap-sa");
+    for threads in ["1", "4"] {
+        let outdir = root.join(format!("t{threads}"));
+        let output = Command::new(rustqc_binary())
+            .args(["rna", "tests/data/qualimap_sa/qualimap_sa.bam"])
+            .args(["--gtf", "tests/data/qualimap_sa/genes.gtf"])
+            .args(["--paired", "--tools", "qualimap", "--threads", threads])
+            .arg("--outdir")
+            .arg(&outdir)
+            .output()
+            .expect("Failed to execute rustqc");
+        assert!(
+            output.status.success(),
+            "rustqc failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let report =
+            fs::read_to_string(outdir.join("qualimap").join("rnaseq_qc_results.txt")).unwrap();
+        assert_eq!(
+            input_lines(&report),
+            input_lines(&expected),
+            "rnaseq_qc_results.txt differs from Qualimap 2.3 at --threads {threads}"
+        );
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// With a single BAM, the Qualimap report must stay directly under `qualimap/`
+/// (or the output directory in flat mode). nf-core/rnaseq depends on this.
+#[test]
+fn test_single_input_qualimap_keeps_flat_layout() {
+    let root = unique_test_dir("single-input-qualimap");
+    let gtf = root.join("genes.gtf");
+    write_test_gtf(&gtf, &["chrQ"]);
+    let alpha = root.join("alpha.bam");
+    let read = "first\t0\tchrQ\t1\t60\t4M\t*\t0\t0\tACGT\tIIII";
+    write_bam_fixture(&alpha, &[("chrQ", 1000)], &[read]);
+
+    for (label, flat) in [("nested", false), ("flat", true)] {
+        let outdir = root.join(label);
+        let mut command = Command::new(rustqc_binary());
+        command
+            .args(["rna", "--tools", "qualimap", "--gtf"])
+            .arg(&gtf)
+            .args(["--outdir"])
+            .arg(&outdir)
+            .arg(&alpha);
+        if flat {
+            command.arg("--flat-output");
+        }
+        let output = command.output().expect("Failed to execute rustqc");
+        assert!(
+            output.status.success(),
+            "Qualimap failed for {label}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let qualimap_root = if flat {
+            outdir.clone()
+        } else {
+            outdir.join("qualimap")
+        };
+        assert!(
+            qualimap_root.join("rnaseq_qc_results.txt").is_file(),
+            "Missing Qualimap report for {label}"
+        );
+        for dir in [&outdir, &qualimap_root] {
+            for entry in fs::read_dir(dir).unwrap() {
+                let name = entry.unwrap().file_name().to_string_lossy().into_owned();
+                assert!(
+                    !name.ends_with(".qualimap"),
+                    "Unexpected {name} directory for {label}"
+                );
+            }
+        }
+    }
+    fs::remove_dir_all(root).unwrap();
 }
 
 /// Passing the same BAM file twice should fail with a duplicate-stem error.
@@ -1267,6 +1466,55 @@ fn samtools_for_one_record(label: &str, flag: u16, rnext: &str) -> (String, Stri
 
 fn flagstat_for_one_record(label: &str, flag: u16, rnext: &str) -> String {
     samtools_for_one_record(label, flag, rnext).0
+}
+
+/// A SAM read flagged as mapped but with POS 0 has no position. htslib treats
+/// it as unmapped (and moves it to the `*` row of idxstats); RustQC used to
+/// turn its position of -1 into u64::MAX in the RSeQC tools. Values from
+/// `samtools flagstat` and `samtools idxstats` 1.24 on the same SAM.
+#[test]
+fn test_mapped_sam_read_at_pos_0_is_unmapped_like_samtools() {
+    let root = unique_test_dir("pos0");
+    let sam_path = root.join("pos0.sam");
+    let gtf_path = root.join("pos0.gtf");
+    let seq = "ACGT".repeat(13);
+    let (seq, qual) = (&seq[..50], "?".repeat(50));
+    fs::write(
+        &sam_path,
+        format!(
+            "@HD\tVN:1.6\tSO:coordinate\n@SQ\tSN:chr1\tLN:100000\n\
+             r1\t0\tchr1\t0\t60\t50M\t*\t0\t0\t{seq}\t{qual}\n\
+             r2\t0\tchr1\t1001\t60\t50M\t*\t0\t0\t{seq}\t{qual}\n"
+        ),
+    )
+    .unwrap();
+    fs::write(
+        &gtf_path,
+        "chr1\tt\tgene\t900\t3000\t.\t+\t.\tgene_id \"g1\"; gene_name \"g1\";\n\
+         chr1\tt\texon\t900\t3000\t.\t+\t.\tgene_id \"g1\"; transcript_id \"t1\"; exon_number \"1\";\n",
+    )
+    .unwrap();
+
+    let (outdir, output) = run_tools(
+        "pos0-out",
+        sam_path.to_str().unwrap(),
+        &["--gtf", gtf_path.to_str().unwrap(), "--skip-dup-check"],
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let flagstat = fs::read_to_string(outdir.join("samtools/pos0.flagstat")).unwrap();
+    assert!(flagstat.contains("2 + 0 in total"), "{flagstat}");
+    assert!(
+        flagstat.contains("1 + 0 mapped (50.00% : N/A)"),
+        "{flagstat}"
+    );
+    let idxstats = fs::read_to_string(outdir.join("samtools/pos0.idxstats")).unwrap();
+    assert_eq!(idxstats, "chr1\t100000\t1\t0\n*\t0\t0\t1\n");
+    let _ = fs::remove_dir_all(outdir);
+    fs::remove_dir_all(root).unwrap();
 }
 
 /// A QC-failed read (0x200) belongs in samtools' second column.
@@ -2178,6 +2426,131 @@ fn test_gene_body_coverage_matches_rseqc() {
     let _ = fs::remove_dir_all(&root);
 }
 
+/// geneBody_coverage and TIN on `tests/data/gene_body_pileup/` must equal the
+/// RSeQC 5.0.4 outputs byte for byte, whatever the thread count. The fixture
+/// exercises pysam's pileup rules (overlapping mates, bases below Q13, reads
+/// without qualities, orphans, flagged reads, the 8000-read depth cap), which
+/// both tools apply. Regenerate it with `tests/create_gene_body_pileup_test_data.sh`.
+#[test]
+fn test_gene_body_coverage_and_tin_match_rseqc_pileup() {
+    let data = Path::new("tests/data/gene_body_pileup");
+    let expected = Path::new("tests/expected/rseqc/gene_body_pileup");
+    for threads in [1, 4] {
+        let root = unique_test_dir(&format!("genebody-pileup-{threads}"));
+        let output = Command::new(rustqc_binary())
+            .arg("rna")
+            .arg(data.join("gene_body_pileup.bam"))
+            .arg("--gtf")
+            .arg(data.join("gene_body_pileup.gtf"))
+            .args(["--tools", "gene_body_coverage,tin"])
+            .args(["--threads", &threads.to_string()])
+            .arg("--outdir")
+            .arg(&root)
+            .output()
+            .expect("Failed to execute rustqc");
+        assert!(
+            output.status.success(),
+            "rustqc failed:\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+
+        for (dir, file) in [
+            (
+                "gene_body_coverage",
+                "gene_body_pileup.geneBodyCoverage.txt",
+            ),
+            ("tin", "gene_body_pileup.tin.xls"),
+            ("tin", "gene_body_pileup.summary.txt"),
+        ] {
+            let got = fs::read_to_string(root.join("rseqc").join(dir).join(file))
+                .unwrap_or_else(|e| panic!("{file} not written: {e}"));
+            let want = fs::read_to_string(expected.join(file)).unwrap();
+            assert_eq!(got, want, "{file} differs from RSeQC (--threads {threads})");
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+}
+
+/// Reads stored without qualities (`*`) used to panic samtools stats. htslib
+/// gives them 0xFF for every base, so samtools counts quality 255 and
+/// includes the 0xFF bytes in the CHK checksum. Values from `samtools stats`
+/// 1.24 and 1.25 on `tests/data/gene_body_pileup` (three 50 bp reads without
+/// qualities: one unpaired read and one pair).
+#[test]
+fn test_reads_without_qualities_match_samtools_stats() {
+    let (dir, out) = run_tools(
+        "no-quals",
+        "tests/data/gene_body_pileup/gene_body_pileup.bam",
+        &[
+            "--gtf",
+            "tests/data/gene_body_pileup/gene_body_pileup.gtf",
+            "-p",
+        ],
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stats = fs::read_to_string(dir.join("samtools/gene_body_pileup.stats")).unwrap();
+    assert!(stats.contains("\nCHK\tc0b37eec\t10fa52d7\t1a00fadc\n"));
+    assert!(stats.contains("\nSN\taverage quality:\t28.8\n"));
+    let q255 = |prefix: &str| -> u64 {
+        stats
+            .lines()
+            .filter(|l| l.starts_with(prefix))
+            .map(|l| {
+                let cols: Vec<&str> = l.split('\t').collect();
+                assert_eq!(cols.len(), 258, "{prefix} row must have cycle + Q0..=Q255");
+                cols[257].parse::<u64>().unwrap()
+            })
+            .sum()
+    };
+    assert_eq!(q255("FFQ\t"), 100);
+    assert_eq!(q255("LFQ\t"), 50);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// A SAM record whose QUAL is shorter than its SEQ (but not `*`) is an error
+/// naming the record, as in htslib, not an index panic in samtools stats.
+#[test]
+fn test_sam_record_with_short_qual_is_an_error() {
+    let src = fs::read_to_string("tests/data/test.sam").unwrap();
+    let mut sam = String::new();
+    let mut truncated = None;
+    for line in src.lines() {
+        let mut cols: Vec<&str> = line.split('\t').collect();
+        if truncated.is_none() && !line.starts_with('@') && cols[10] != "*" {
+            cols[10] = &cols[10][..4];
+            truncated = Some(cols[0].to_string());
+        }
+        sam.push_str(&cols.join("\t"));
+        sam.push('\n');
+    }
+    let name = truncated.expect("test.sam has a record with qualities");
+    let input_dir = unique_test_dir("short-qual-input");
+    let input = input_dir.join("short_qual.sam");
+    fs::write(&input, sam).unwrap();
+
+    let (dir, out) = run_tools(
+        "short-qual",
+        input.to_str().unwrap(),
+        &["--gtf", "tests/data/test.gtf"],
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success(),
+        "a malformed record must fail the run"
+    );
+    assert!(
+        stderr.contains(&format!("SAM record {name} has")) && stderr.contains("but 4 in QUAL"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("panicked"), "{stderr}");
+    let _ = fs::remove_dir_all(dir);
+    fs::remove_dir_all(input_dir).unwrap();
+}
+
 #[test]
 fn test_read_gc_table_matches_rseqc() {
     let root = unique_test_dir("readgc");
@@ -2246,6 +2619,154 @@ fn test_read_gc_matches_rseqc_on_real_sequences() {
         "GC bins differ from RSeQC:\n{}",
         diffs.join("\n")
     );
+}
+
+// ===================================================================
+// Names with quotes or markup, the report date, output directories
+// ===================================================================
+
+/// Whether every quote and backtick on each line of an R script is closed.
+fn r_lines_balanced(script: &str) -> bool {
+    script.lines().all(|line| {
+        let mut open: Option<char> = None;
+        let mut chars = line.chars();
+        while let Some(c) = chars.next() {
+            match open {
+                None if c == '#' => break,
+                None if matches!(c, '\'' | '"' | '`') => open = Some(c),
+                None => {}
+                Some(_) if c == '\\' => {
+                    chars.next();
+                }
+                Some(q) if c == q => open = None,
+                Some(_) => {}
+            }
+        }
+        open.is_none()
+    })
+}
+
+/// A BAM whose name holds quotes and HTML markup still yields well-formed R
+/// scripts and a well-formed Qualimap report.
+#[test]
+fn test_quotes_and_markup_in_names_are_escaped() {
+    let root = unique_test_dir("odd-names");
+    let bam = root.join(r#"o'b "a<b&c".bam"#);
+    fs::copy("tests/data/test.bam", &bam).unwrap();
+    fs::copy("tests/data/test.bam.bai", format!("{}.bai", bam.display())).unwrap();
+    let (outdir, out) = run_tools(
+        "odd-names-out",
+        bam.to_str().unwrap(),
+        &["--gtf", "tests/data/test.gtf", "--skip-dup-check"],
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let scripts: Vec<PathBuf> = relative_files(&outdir)
+        .into_iter()
+        .filter(|f| f.extension().is_some_and(|e| e == "r"))
+        .collect();
+    assert!(scripts.len() >= 4, "R scripts: {scripts:?}");
+    for script in &scripts {
+        let text = fs::read_to_string(outdir.join(script)).unwrap();
+        assert!(r_lines_balanced(&text), "{}:\n{text}", script.display());
+    }
+
+    let html = fs::read_to_string(outdir.join("qualimap/qualimapReport.html")).unwrap();
+    assert!(html.contains("o&#39;b &quot;a&lt;b&amp;c&quot;"), "{html}");
+    assert!(!html.contains("a<b&c"));
+    fs::remove_dir_all(root).unwrap();
+    fs::remove_dir_all(outdir).unwrap();
+}
+
+/// `--sample-name` must be a single file-name component.
+#[test]
+fn test_sample_name_with_path_components_is_rejected() {
+    for name in ["a/b", r"a\b", "..", ""] {
+        let (dir, out) = run_tools(
+            "bad-sample-name",
+            "tests/data/test.bam",
+            &["--tools", "flagstat", "--sample-name", name],
+        );
+        assert!(!out.status.success(), "--sample-name {name:?} was accepted");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains("Invalid sample name"), "{stderr}");
+        assert!(!dir.join("samtools").exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+/// The Qualimap report shows local time (here UTC+14 from `TZ`) without
+/// running a `date` binary from `PATH`.
+#[test]
+fn test_qualimap_report_date_is_local_time_without_date_binary() {
+    let root = unique_test_dir("qm-date");
+    let empty_path = root.join("empty-path");
+    fs::create_dir_all(&empty_path).unwrap();
+    let outdir = root.join("out");
+    let utc_plus_14 = jiff::tz::TimeZone::fixed(jiff::tz::offset(14));
+    let local_minute = || {
+        jiff::Timestamp::now()
+            .to_zoned_datetime(utc_plus_14.clone())
+            .strftime("%Y/%m/%d %H:%M")
+            .to_string()
+    };
+    let before = local_minute();
+    let out = Command::new(rustqc_binary())
+        .args(["rna", "tests/data/test.bam", "--gtf", "tests/data/test.gtf"])
+        .args(["--tools", "qualimap", "--outdir"])
+        .arg(&outdir)
+        .env("PATH", &empty_path)
+        .env("TZ", "RQC-14")
+        .output()
+        .expect("Failed to execute rustqc");
+    let after = local_minute();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let html = fs::read_to_string(outdir.join("qualimap/qualimapReport.html")).unwrap();
+    let label = "Analysis date: </td><td class=\"column2\">";
+    let start = html.find(label).expect("no analysis date") + label.len();
+    let date = &html[start..start + 16];
+    assert!(
+        date == before || date == after,
+        "report date {date}, expected {before} (UTC+14)"
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// An output directory that cannot be created is named in the error.
+#[test]
+fn test_unwritable_output_directory_is_named() {
+    let outdir = unique_test_dir("blocked-rseqc");
+    fs::write(outdir.join("rseqc"), b"not a directory").unwrap();
+    let out = Command::new(rustqc_binary())
+        .args([
+            "rna",
+            "tests/data/test.bam",
+            "--tools",
+            "bam_stat",
+            "--outdir",
+        ])
+        .arg(&outdir)
+        .output()
+        .expect("Failed to execute rustqc");
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let expected = outdir.join("rseqc").join("bam_stat");
+    assert!(
+        stderr.contains(&format!(
+            "Failed to create output directory: {}",
+            expected.display()
+        )),
+        "{stderr}"
+    );
+    fs::remove_dir_all(outdir).unwrap();
 }
 
 // ===================================================================
@@ -2409,6 +2930,84 @@ fn test_no_genic_reads_with_wrong_strand_is_assignment_failure() {
         "missing diagnostic guidance:\n{stderr}"
     );
     fs::remove_dir_all(root).unwrap();
+}
+
+// ===================================================================
+// Thread invariance: output must not depend on --threads
+// ===================================================================
+
+/// Replace the output directory echoed in some files with `OUT`, and blank the
+/// parts that legitimately differ between the two runs: the `-t N` echoed in the
+/// featureCounts `# Program:` command line, and the two Qualimap HTML lines
+/// holding the analysis date (`Analysis date:` row and the footer).
+/// Binary files (PDFs) are compared byte for byte, untouched.
+fn normalise_for_thread_compare(bytes: &[u8], dir: &Path) -> Vec<u8> {
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return bytes.to_vec();
+    };
+    let text = text.replace(&*dir.to_string_lossy(), "OUT");
+    text.split('\n')
+        .map(|l| {
+            if l.starts_with("# Program:featureCounts") {
+                l.replace(" -t 3 ", " ").replace(" -t 1 ", " ")
+            } else if l.contains("Analysis date: ") || l.contains("class=\"footer\"") {
+                String::new()
+            } else {
+                l.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        .into_bytes()
+}
+
+/// Run the default tool set at `--threads 1` and `--threads 3` and require every
+/// output file to be byte-identical (after `normalise_for_thread_compare`).
+fn assert_thread_invariant(label: &str, input: &str, extra: &[&str]) {
+    let mut args = vec!["--gtf", "tests/data/test.gtf"];
+    args.extend_from_slice(extra);
+    let mut dirs = Vec::new();
+    for t in ["1", "3"] {
+        let mut a = args.clone();
+        a.extend_from_slice(&["--threads", t]);
+        let (dir, out) = run_tools(&format!("{label}-t{t}"), input, &a);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        dirs.push(dir);
+    }
+    let files = relative_files(&dirs[0]);
+    assert!(
+        files.len() > 30,
+        "suspiciously few outputs: {}",
+        files.len()
+    );
+    assert_eq!(files, relative_files(&dirs[1]), "{label}: file sets differ");
+    for rel in &files {
+        let [a, b] = [0, 1]
+            .map(|i| normalise_for_thread_compare(&fs::read(dirs[i].join(rel)).unwrap(), &dirs[i]));
+        assert!(
+            a == b,
+            "{label}: {} differs between -t 1 and -t 3",
+            rel.display()
+        );
+    }
+    for d in dirs {
+        fs::remove_dir_all(d).unwrap();
+    }
+}
+
+#[test]
+fn test_all_outputs_identical_across_thread_counts() {
+    assert_thread_invariant("thr-single", "tests/data/test.bam", &[]);
+    // Unmarked BAM: dupRadar sees no duplicates, so the check is skipped.
+    assert_thread_invariant(
+        "thr-nodup",
+        "tests/data/test_nodup.bam",
+        &["--skip-dup-check"],
+    );
 }
 
 // ===================================================================
@@ -2638,4 +3237,77 @@ fn test_tools_config_list_and_precedence() {
     for d in [root, a, b, c] {
         fs::remove_dir_all(d).unwrap();
     }
+}
+
+// ===================================================================
+// Up-front parameter validation and paired-end sanity warning
+// ===================================================================
+
+/// A bad tool parameter fails before the BAM pass, so no output is written,
+/// and a CLI flag that fixes a bad config value wins.
+#[test]
+fn test_bad_tool_parameter_fails_before_bam_pass() {
+    let input = "tests/data/test.bam";
+    let gtf = "tests/data/test.gtf";
+    let (dir, out) = run_tools(
+        "bad-inner-distance-step",
+        input,
+        &["--gtf", gtf, "--inner-distance-step", "0"],
+    );
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("inner_distance step must be positive"),
+        "{stderr}"
+    );
+    assert!(
+        !dir.join("samtools").exists() && !dir.join("rseqc").exists(),
+        "nothing should run: {:?}",
+        relative_files(&dir)
+    );
+
+    let root = unique_test_dir("bad-preseq-config");
+    let config = root.join("preseq.yaml");
+    fs::write(&config, "rna:\n  preseq:\n    step_size: 0\n").unwrap();
+    let cfg = config.to_string_lossy().to_string();
+    let (dir2, out) = run_tools(
+        "preseq-cli-override",
+        input,
+        &["-c", &cfg, "--tools", "preseq", "--preseq-step-size", "1e6"],
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    for d in [dir, dir2, root] {
+        fs::remove_dir_all(d).unwrap();
+    }
+}
+
+/// `--paired` on single-end data warns with the number of skipped records.
+#[test]
+fn test_paired_mode_on_single_end_bam_warns() {
+    let (dir, out) = run_tools(
+        "paired-on-se",
+        "tests/data/test.bam",
+        &[
+            "--gtf",
+            "tests/data/test.gtf",
+            "--tools",
+            "featurecounts",
+            "--paired",
+        ],
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("records lack the paired flag (FLAG 0x1)"),
+        "{stderr}"
+    );
+    fs::remove_dir_all(dir).unwrap();
 }

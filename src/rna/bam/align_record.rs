@@ -1,10 +1,12 @@
 //! BAM record wrapper with a rust-htslib-compatible API backed by noodles.
 
+use std::borrow::Cow;
 use std::io;
 
 use anyhow::{Context, Result};
 use noodles::bam as noodles_bam;
 use noodles::sam::alignment::record::data::field::Tag;
+use noodles::sam::alignment::record::Flags;
 use noodles::sam::alignment::record::MappingQuality;
 use noodles::sam::alignment::record_buf::data::field::Value;
 use noodles::sam::alignment::Record as AlignmentRecord;
@@ -118,9 +120,35 @@ impl Record {
         self.inner
             .try_clone_from_alignment_record(header, bam)
             .context("failed to convert BAM record")?;
+        self.check_reference_ids(header)?;
         self.seq_packed.clear();
         self.seq_packed.extend_from_slice(bam.sequence().as_bytes());
         self.refresh_caches();
+        Ok(())
+    }
+
+    /// Fail on a reference ID the header does not define.
+    ///
+    /// BAM stores reference IDs as raw integers and noodles does not check
+    /// them against the header, so a corrupt record could otherwise drive
+    /// per-reference tables (idxstats) to an enormous allocation. htslib
+    /// rejects such records too.
+    fn check_reference_ids(&self, header: &noodles::sam::Header) -> Result<()> {
+        let n_refs = header.reference_sequences().len();
+        let ids = [
+            ("reference", self.inner.reference_sequence_id()),
+            ("mate reference", self.inner.mate_reference_sequence_id()),
+        ];
+        for (field, id) in ids {
+            if let Some(id) = id.filter(|&id| id >= n_refs) {
+                let name = self.inner.name().map(|n| n.to_string());
+                anyhow::bail!(
+                    "BAM record {} has {field} ID {id}, but the header defines only {n_refs} \
+                     reference sequences",
+                    name.as_deref().unwrap_or("*"),
+                );
+            }
+        }
         Ok(())
     }
 
@@ -133,9 +161,45 @@ impl Record {
         self.inner
             .try_clone_from_alignment_record(header, alignment)
             .context("failed to clone alignment record")?;
+        // BAM stores one length for both fields, but SAM spells them out
+        // separately and noodles accepts a mismatch. htslib rejects it with
+        // "SEQ and QUAL are of different length"; do the same rather than
+        // index past the end of the qualities later on.
+        let (seq_len, qual_len) = (
+            self.inner.sequence().len(),
+            self.inner.quality_scores().as_ref().len(),
+        );
+        if qual_len != 0 && qual_len != seq_len {
+            let name = self.inner.name().map(|n| n.to_string());
+            anyhow::bail!(
+                "SAM record {} has {seq_len} bases in SEQ but {qual_len} in QUAL",
+                name.as_deref().unwrap_or("*"),
+            );
+        }
         pack_ascii_sequence_into(self.inner.sequence().as_ref(), &mut self.seq_packed);
         self.refresh_caches();
+        self.unmap_if_unplaced();
         Ok(())
+    }
+
+    /// A SAM record flagged as mapped but with POS 0 has no position. htslib
+    /// warns "mapped query cannot have zero coordinate; treated as unmapped",
+    /// sets the unmapped flag and drops the reference; samtools then counts
+    /// the read as unmapped. Do the same, so no tool sees a mapped read
+    /// without a position.
+    fn unmap_if_unplaced(&mut self) {
+        if !self.is_unmapped() && self.inner.alignment_start().is_none() {
+            log::debug!(
+                "SAM record {}: mapped query cannot have zero coordinate; treated as unmapped",
+                self.inner
+                    .name()
+                    .map(|n| n.to_string())
+                    .as_deref()
+                    .unwrap_or("*"),
+            );
+            self.inner.flags_mut().insert(Flags::UNMAPPED);
+            *self.inner.reference_sequence_id_mut() = None;
+        }
     }
 
     pub(crate) fn from_buf(buf: RecordBuf, seq_packed: Option<Vec<u8>>) -> Self {
@@ -226,6 +290,18 @@ impl Record {
         self.inner.quality_scores().as_ref()
     }
 
+    /// Base qualities with one value per base. A record stored without
+    /// qualities (`*` in SAM) gets 0xFF for every base: that is what htslib
+    /// returns, and what samtools and pysam then count.
+    pub fn qual_or_missing(&self) -> Cow<'_, [u8]> {
+        let qual = self.qual();
+        if qual.is_empty() && self.seq_len() > 0 {
+            Cow::Owned(vec![0xFF; self.seq_len()])
+        } else {
+            Cow::Borrowed(qual)
+        }
+    }
+
     pub fn aux(&self, tag: &[u8]) -> Result<Aux, io::Error> {
         if tag.len() != 2 {
             return Err(io::Error::new(
@@ -246,6 +322,14 @@ impl Record {
                 "non-integer aux tag",
             )),
             None => Err(io::Error::new(io::ErrorKind::NotFound, "aux tag not found")),
+        }
+    }
+
+    /// Whether the record has the aux tag, whatever the type of its value.
+    pub fn has_aux(&self, tag: &[u8]) -> bool {
+        match tag {
+            [a, b] => self.inner.data().get(&Tag::new(*a, *b)).is_some(),
+            _ => false,
         }
     }
 
@@ -349,6 +433,24 @@ mod tests {
     }
 
     #[test]
+    fn has_aux_finds_tags_of_any_type() {
+        use noodles::sam::alignment::record_buf::Data;
+        let data: Data = [
+            (Tag::new(b'S', b'A'), Value::from("chr1,100,+,50M,255,0;")),
+            (Tag::new(b'N', b'H'), Value::from(1u8)),
+        ]
+        .into_iter()
+        .collect();
+        let mut record = Record::new();
+        record.set_buf(RecordBuf::builder().set_data(data).build(), Vec::new());
+        assert!(record.has_aux(b"SA"));
+        assert!(record.aux(b"SA").is_err(), "aux() only reads integer tags");
+        assert!(record.has_aux(b"NH"));
+        assert!(!record.has_aux(b"XS"));
+        assert!(!record.has_aux(b"SAX"));
+    }
+
+    #[test]
     fn packs_lowercase_like_uppercase() {
         assert_eq!(
             pack_ascii_sequence(b"acgtnmrn"),
@@ -362,5 +464,64 @@ mod tests {
         // the BAM 4-bit packing layout.
         let packed = pack_ascii_sequence(b"A");
         assert_eq!(packed, vec![0b0001_0000]);
+    }
+
+    /// A BAM record whose reference IDs point past the header is an error
+    /// naming the record, not an unchecked index.
+    #[test]
+    fn fill_from_bam_rejects_reference_id_beyond_header() {
+        use noodles::sam;
+        use noodles::sam::alignment::io::Write as _;
+        use noodles::sam::header::record::value::map::{Map, ReferenceSequence};
+        use std::num::NonZero;
+
+        let header = |n: usize| {
+            let mut builder = sam::Header::builder();
+            for i in 0..n {
+                builder = builder.add_reference_sequence(
+                    format!("chr{i}"),
+                    Map::<ReferenceSequence>::new(NonZero::new(100).unwrap()),
+                );
+            }
+            builder.build()
+        };
+        let three_refs = header(3);
+
+        // Encode with a header that defines the IDs, then decode the raw record.
+        let encode = |tid: usize, mtid: usize| {
+            let buf = RecordBuf::builder()
+                .set_name("read1")
+                .set_reference_sequence_id(tid)
+                .set_mate_reference_sequence_id(mtid)
+                .build();
+            let mut writer = noodles_bam::io::Writer::new(Vec::new());
+            writer.write_header(&three_refs).unwrap();
+            writer.write_alignment_record(&three_refs, &buf).unwrap();
+            let bytes = writer.into_inner().finish().unwrap();
+            let mut reader = noodles_bam::io::Reader::new(&bytes[..]);
+            reader.read_header().unwrap();
+            let mut raw = noodles_bam::Record::default();
+            reader.read_record(&mut raw).unwrap();
+            raw
+        };
+
+        let mut record = Record::new();
+        record.fill_from_bam(&three_refs, &encode(2, 2)).unwrap();
+        assert_eq!((record.tid(), record.mtid()), (2, 2));
+
+        let err = record
+            .fill_from_bam(&header(2), &encode(2, 0))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("read1") && err.contains("reference ID 2"),
+            "{err}"
+        );
+
+        let err = record
+            .fill_from_bam(&header(2), &encode(0, 2))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("mate reference ID 2"), "{err}");
     }
 }

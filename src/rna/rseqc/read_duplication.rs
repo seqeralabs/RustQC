@@ -116,7 +116,8 @@ fn write_r_script(
     let f = std::fs::File::create(path)?;
     let mut f = std::io::BufWriter::new(f);
 
-    writeln!(f, "pdf('{stem}.DupRate_plot.pdf')")?;
+    let r_stem = super::common::r_string(stem);
+    writeln!(f, "pdf('{r_stem}.DupRate_plot.pdf')")?;
     writeln!(f, "par(mar=c(5,4,4,5),las=0)")?;
 
     // seq_occ and seq_uniqRead vectors
@@ -177,7 +178,7 @@ mod tests {
 
         for op in cigar.iter() {
             match op {
-                Cigar::Match(len) | Cigar::Equal(len) | Cigar::Diff(len) => {
+                Cigar::Match(len) => {
                     let end = ref_pos + *len as i64;
                     key.push_str(&format!("{}-{}:", ref_pos, end));
                     ref_pos = end;
@@ -188,7 +189,12 @@ mod tests {
                 Cigar::SoftClip(len) => {
                     ref_pos += *len as i64;
                 }
-                Cigar::Ins(_) | Cigar::HardClip(_) | Cigar::Pad(_) => {}
+                // `=`/`X` are ignored by RSeQC's fetch_exon.
+                Cigar::Ins(_)
+                | Cigar::HardClip(_)
+                | Cigar::Pad(_)
+                | Cigar::Equal(_)
+                | Cigar::Diff(_) => {}
             }
         }
 
