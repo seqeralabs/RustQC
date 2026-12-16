@@ -21,7 +21,7 @@ RustQC 1.0 adds bigWig coverage tracks and three more RSeQC tools, and its resul
   - Written in the same pass over the BAM file as everything else. By default you get nf-core/rnaseq's files: `{sample}.bigWig`, plus `{sample}.forward.bigWig` and `{sample}.reverse.bigWig` for stranded libraries.
   - The tracks match `bedtools genomecov` followed by UCSC `bedClip` and `bedGraphToBigWig`, so genome browsers and `bigWigSummary` show the same values.
   - `--bigwig-*` flags and the `rna.bigwig` config section give the `genomecov` options (`-split`, `-du`, `-strand`, `-scale`, `-bga`, `-5`/`-3`, `-fs`).
-- RSeQC `geneBody_coverage` and `read_GC` ([#134])
+- RSeQC `geneBody_coverage` and `read_GC` ([#134], [#238])
   - Both give the same results as RSeQC 5.0.4, and MultiQC shows them as RSeQC output.
 - RSeQC `split_bam` ([#191])
   - `--split-bam-bed rRNA.bed` counts the reads that overlap the regions in a BED file, the reads that don't, and the unmapped or QC-failed reads, for example to measure rRNA content. The counts are identical to `split_bam.py`.
@@ -52,9 +52,10 @@ RustQC 1.0 adds bigWig coverage tracks and three more RSeQC tools, and its resul
 - dupRadar's MultiQC files match the nf-core module ([#203])
   - `_dup_intercept_mqc.txt` and `_duprateExpDensCurve_mqc.txt` now have the same layout as the nf-core dupradar module's files, so they show the same way in an nf-core/rnaseq MultiQC report.
 - `junction_saturation` uses RSeQC's sampling points ([#201])
-- Plots ([#211], [#212])
+- Plots ([#211], [#212], [#234])
   - Plot text uses a bundled DejaVu Sans font, so plots look the same on every system. Text is a little larger, and bold titles are now bold.
   - Some y-axes repeated a label or showed `0` on every tick. They now show the correct values.
+  - Pie chart labels no longer overlap, and the boxes on the dupRadar density plot sit inside the plot instead of below it.
 
 ### Bug fixes
 
@@ -65,6 +66,7 @@ RustQC 1.0 adds bigWig coverage tracks and three more RSeQC tools, and its resul
   - A GTF file with no usable genes (empty, GFF3, no `exon` features or no `gene_id`) now gives an error that says what is wrong with it.
   - "Chromosome name mismatch" is only reported when no chromosome names match. Otherwise the error points to the annotation, genome assembly or strandedness.
 - A `chromosome_mapping` that maps two GTF names to the same alignment name is now rejected when the config file loads ([#205])
+- With several input files, each Qualimap report goes in its own `<sample>.qualimap/` folder. Before, the reports overwrote each other in `qualimap/` ([#228], [#236])
 
 ### Installation and performance
 
@@ -73,10 +75,11 @@ RustQC 1.0 adds bigWig coverage tracks and three more RSeQC tools, and its resul
   - Building from source needs only a Rust toolchain (1.99 or newer, [#223]). On Linux, the binary needs only the standard C libraries.
 - Linux release binaries run on older systems ([#102], [#97])
   - They are built on Ubuntu 22.04, so they run on Linux distributions with glibc 2.35 or newer.
-- Faster and smaller ([#118], [#209], [#139], [#140])
+- Faster and smaller ([#118], [#209], [#139], [#140], [#239])
   - Peak memory is about 30% lower than RustQC 0.2 on our benchmark BAM, and run time is the same or a little faster.
   - Output files are written through buffers, which makes small runs up to 3.7× faster.
   - GTF parsing is faster, which helps most with full-genome annotations.
+  - `infer_experiment` stops comparing a read with transcripts that end before it, so it uses about 40% less CPU time on a full-genome annotation.
 
 [#97]: https://github.com/seqeralabs/RustQC/issues/97
 [#101]: https://github.com/seqeralabs/RustQC/pull/101
@@ -110,6 +113,11 @@ RustQC 1.0 adds bigWig coverage tracks and three more RSeQC tools, and its resul
 [#222]: https://github.com/seqeralabs/RustQC/pull/222
 [#223]: https://github.com/seqeralabs/RustQC/pull/223
 [#224]: https://github.com/seqeralabs/RustQC/pull/224
+[#228]: https://github.com/seqeralabs/RustQC/pull/228
+[#234]: https://github.com/seqeralabs/RustQC/pull/234
+[#236]: https://github.com/seqeralabs/RustQC/pull/236
+[#238]: https://github.com/seqeralabs/RustQC/pull/238
+[#239]: https://github.com/seqeralabs/RustQC/pull/239
 
 ## [Version 0.2.1](https://github.com/seqeralabs/RustQC/releases/tag/v0.2.1) - 2026-04-09
 
