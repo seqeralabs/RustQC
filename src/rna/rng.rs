@@ -28,15 +28,20 @@
 
 // `std::lgamma(double)` in libstdc++ is `__builtin_lgamma`, i.e. the C
 // library's `lgamma`. Rust's std has no lgamma, so take it from libm, which
-// every Rust binary already links.
+// every Rust binary already links. `lgamma` also stores the sign of Gamma(x)
+// in the global `signgam`, a data race when several BAMs bootstrap preseq at
+// once, so call the reentrant `lgamma_r` (glibc, musl and macOS libm), which
+// returns the same value and writes the sign to a local instead.
 extern "C" {
-    fn lgamma(x: f64) -> f64;
+    fn lgamma_r(x: f64, sign: *mut std::ffi::c_int) -> f64;
 }
 
 #[inline]
 fn ln_gamma(x: f64) -> f64 {
-    // SAFETY: `lgamma` is a pure libm function taking and returning a double.
-    unsafe { lgamma(x) }
+    let mut sign: std::ffi::c_int = 0;
+    // SAFETY: `lgamma_r` is a libm function that reads a double and writes
+    // one int through a pointer to a live local.
+    unsafe { lgamma_r(x, &mut sign) }
 }
 
 const MT_N: usize = 624;
@@ -294,6 +299,37 @@ impl Mt19937 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    extern "C" {
+        fn lgamma(x: f64) -> f64;
+        static mut signgam: std::ffi::c_int;
+    }
+
+    /// `ln_gamma` leaves the global `signgam` alone and returns exactly what
+    /// `lgamma` (libstdc++'s `std::lgamma`) returns.
+    #[test]
+    fn test_ln_gamma_is_reentrant_and_matches_lgamma() {
+        // Gamma(-0.5) < 0, so `lgamma` would set signgam to -1.
+        // SAFETY: no other test calls `lgamma`, so nothing else writes signgam.
+        unsafe { signgam = 7 };
+        let value = ln_gamma(-0.5);
+        assert_eq!(unsafe { signgam }, 7, "ln_gamma must not write signgam");
+        assert_eq!(value.to_bits(), unsafe { lgamma(-0.5) }.to_bits());
+
+        let mut x = 0.015625;
+        while x < 1e7 {
+            for v in [x, x + 0.5, x + 1.0 / 3.0] {
+                // SAFETY: pure libm call.
+                let expected = unsafe { lgamma(v) };
+                assert_eq!(ln_gamma(v).to_bits(), expected.to_bits(), "x = {v}");
+            }
+            x *= 1.25;
+        }
+        for v in [1.0, 2.0, 0.0, -1.0, f64::INFINITY, f64::NAN] {
+            let expected = unsafe { lgamma(v) };
+            assert_eq!(ln_gamma(v).to_bits(), expected.to_bits(), "x = {v}");
+        }
+    }
 
     #[test]
     fn test_mt19937_reference_outputs() {

@@ -43,6 +43,9 @@ from lower-priority files intact.
 | 4 | `-c` / `--config` flag | Path to any YAML file |
 | 5 | CLI flags / env vars | Override individual settings from any config source |
 
+On macOS, `~/Library/Application Support/rustqc/rustqc.yml` is also loaded,
+just below the user config in priority.
+
 Use `-v` (verbose mode) to see which config files were loaded:
 
 ```bash
@@ -199,7 +202,7 @@ rna:
 
   # Output settings
   sample_name: "MySample" # Override BAM-derived sample name for output filenames
-  flat_output: false # Set to true to skip subdirectories
+  flat_output: false # Set to true to skip subdirectories (Qualimap still uses <sample>.qualimap/ with several inputs)
 
   # dupRadar output toggles
   dupradar:
@@ -226,7 +229,7 @@ rna:
     enabled: true
   infer_experiment:
     enabled: true
-    sample_size: 200000
+    # sample_size: 200000 # unset: all reads
   read_duplication:
     enabled: true
   read_distribution:
@@ -514,7 +517,7 @@ No additional parameters. This tool does not require annotation.
 rna:
   infer_experiment:
     enabled: true
-    sample_size: 200000 # Number of reads to sample (default: 200000)
+    sample_size: 200000 # Number of reads to sample (default: unset, all reads)
 ```
 
 Requires annotation (`--gtf`). The `sample_size` can also be set via
@@ -593,14 +596,15 @@ Requires annotation (`--gtf`). These parameters can also be set via CLI flags:
 rna:
   tin:
     enabled: true
-    seed: 12345 # Random seed for reproducible results (default: none, non-deterministic)
+    seed: 12345 # No effect, accepted for compatibility (TIN output is deterministic)
     sample_size: 100 # Equally-spaced positions to sample per transcript (default: 100)
     min_coverage: 10 # Minimum read-start count to compute TIN (default: 10)
 ```
 
 Requires annotation (`--gtf`). The TIN (Transcript Integrity Number)
 measures transcript integrity via Shannon entropy of read coverage uniformity.
-The `seed` can also be set via `--tin-seed`.
+TIN output is deterministic and does not depend on `seed`; the key and `--tin-seed`
+are accepted only so existing configurations keep working.
 
 > **CLI shortcut:** Use `--skip-tin` to disable without a config file.
 

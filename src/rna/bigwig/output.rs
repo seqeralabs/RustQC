@@ -3,10 +3,10 @@
 //! no separate clip step is needed.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
+use rustc_hash::FxHashMap;
 
 use super::accumulator::{scaled_depth, GenomeCovResult, TrackAccum};
 use super::writer::write_bigwig;
@@ -24,7 +24,8 @@ pub fn track_file_name(sample_name: &str, track: BigwigTrack) -> String {
 /// Write every track in `result` to `outdir`.
 ///
 /// Returns each track with its path and whether it was written: a track with
-/// no intervals is skipped, as a bigWig cannot hold an empty track.
+/// no intervals is skipped, as a bigWig cannot hold an empty track, and any
+/// file left at its path by an earlier run is removed.
 pub fn write_bigwig_tracks(
     outdir: &Path,
     sample_name: &str,
@@ -38,15 +39,25 @@ pub fn write_bigwig_tracks(
             outdir.display()
         )
     })?;
-    result
-        .tracks
-        .iter()
-        .map(|track| {
-            let path = outdir.join(track_file_name(sample_name, track.track));
-            let written = write_track(&path, track, &result.chrom_sizes, scale, bga)?;
-            Ok((track.track, path, written))
-        })
-        .collect()
+    // Each track is written by its own single-threaded writer, so write them
+    // side by side (at most three, like the dupRadar plot threads).
+    std::thread::scope(|s| {
+        let handles: Vec<_> = result
+            .tracks
+            .iter()
+            .map(|track| {
+                s.spawn(move || {
+                    let path = outdir.join(track_file_name(sample_name, track.track));
+                    let written = write_track(&path, track, &result.chrom_sizes, scale, bga)?;
+                    Ok((track.track, path, written))
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| h.join().expect("bigWig writer thread panicked"))
+            .collect()
+    })
 }
 
 fn write_track(
@@ -57,7 +68,7 @@ fn write_track(
     bga: bool,
 ) -> Result<bool> {
     // Scaling formats each value like bedtools, so cache it per depth.
-    let cache: RefCell<HashMap<u32, f32>> = RefCell::default();
+    let cache: RefCell<FxHashMap<u32, f32>> = RefCell::default();
     let intervals = track
         .intervals(chrom_sizes, bga)
         .map(|(tid, start, end, depth)| {
@@ -67,8 +78,18 @@ fn write_track(
                 .or_insert_with(|| scaled_depth(depth, scale));
             (tid, start, end, value)
         });
-    write_bigwig(path, chrom_sizes, intervals)
-        .with_context(|| format!("Failed to write bigWig: {}", path.display()))
+    let written = write_bigwig(path, chrom_sizes, intervals)
+        .with_context(|| format!("Failed to write bigWig: {}", path.display()))?;
+    if !written {
+        match std::fs::remove_file(path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(e)
+                    .with_context(|| format!("Failed to remove stale bigWig: {}", path.display()));
+            }
+            _ => {}
+        }
+    }
+    Ok(written)
 }
 
 #[cfg(test)]
@@ -94,5 +115,11 @@ mod tests {
         assert_eq!(out.len(), 1);
         assert!(!out[0].2);
         assert!(!out[0].1.exists());
+
+        // A bigWig left by an earlier run must not survive next to the new outputs.
+        std::fs::write(&out[0].1, b"stale").unwrap();
+        let out = write_bigwig_tracks(&dir, "s", &result, 1.0, false).unwrap();
+        assert!(!out[0].2);
+        assert!(!out[0].1.exists(), "stale bigWig was not removed");
     }
 }
