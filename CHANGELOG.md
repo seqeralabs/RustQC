@@ -47,11 +47,14 @@ RustQC 1.0 adds bigWig coverage tracks and three more RSeQC tools, and its resul
 - featureCounts matches Subread featureCounts 2.1.1 ([#193], [#206], [#224])
   - The Chr, Start, End and Strand columns now list each gene's exons in the same order as Subread, so the whole counts file is identical.
   - Supplementary and QC-failed records are counted, and mates are paired, the same way as in Subread. This also applies to dupRadar's paired-end counting.
-- Qualimap matches Qualimap 2.3 ([#204])
+- Qualimap matches Qualimap 2.3 ([#204], [#249])
   - The 5'-3' bias is calculated as Qualimap does it, numbers are formatted the same way (`60%` rather than `60.0%`), and reads are selected the same way.
+  - A proper pair with a supplementary alignment (an `SA` tag, for example from STAR's `--chimOutType WithinBAM`) is grouped with its supplementary record, as Qualimap does. This only changes results for BAMs with chimeric alignments.
 - dupRadar's MultiQC files match the nf-core module ([#203])
   - `_dup_intercept_mqc.txt` and `_duprateExpDensCurve_mqc.txt` now have the same layout as the nf-core dupradar module's files, so they show the same way in an nf-core/rnaseq MultiQC report.
 - `junction_saturation` uses RSeQC's sampling points ([#201])
+- `read_duplication` ignores `=` and `X` CIGAR operations, as RSeQC does ([#258])
+  - They only appear in BAMs that use them instead of `M`, for example from minimap2 `--eqx`.
 - Plots ([#211], [#212], [#234])
   - Plot text uses a bundled DejaVu Sans font, so plots look the same on every system. Text is a little larger, and bold titles are now bold.
   - Some y-axes repeated a label or showed `0` on every tick. They now show the correct values.
@@ -67,6 +70,20 @@ RustQC 1.0 adds bigWig coverage tracks and three more RSeQC tools, and its resul
   - "Chromosome name mismatch" is only reported when no chromosome names match. Otherwise the error points to the annotation, genome assembly or strandedness.
 - A `chromosome_mapping` that maps two GTF names to the same alignment name is now rejected when the config file loads ([#205])
 - With several input files, each Qualimap report goes in its own `<sample>.qualimap/` folder. Before, the reports overwrote each other in `qualimap/` ([#228], [#236])
+- Gzipped GTF and BED files are read to the end ([#251])
+  - Files compressed with `bgzip`, or made by joining gzip files, were cut off after their first block, about 64 KiB of text.
+- Reads stored without base qualities (`*` in SAM) no longer crash `samtools stats` ([#259])
+  - They are counted as samtools does, as quality 255. A SAM record whose `QUAL` and `SEQ` lengths differ is now an error.
+- A SAM read flagged as mapped but at position 0 is treated as unmapped, as samtools does ([#262])
+  - Before, several tools used a wrapped-around position for it. A BED12 line in `split_bam` whose blocks overflow is now an error.
+- Malformed input gives a clear error before the BAM is read ([#252])
+  - BAM records that refer to a reference missing from the header, GTF lines with a start of 0 or a coordinate too large for BAM, and out-of-range tool settings are rejected up front. For example, a preseq step size of 0 used to hang the run after the BAM pass.
+  - With `--paired`, records without the paired flag are counted and reported once per BAM.
+- On macOS, the user config is read from `$XDG_CONFIG_HOME/rustqc/rustqc.yml` (default `~/.config/rustqc/rustqc.yml`), as the docs say ([#253])
+  - `~/Library/Application Support/rustqc/rustqc.yml`, which earlier versions read instead, is still loaded, just below it in priority.
+- File names with quotes or backslashes no longer break the generated R scripts, and the Qualimap report HTML-escapes them ([#254])
+  - `--sample-name` rejects an empty name, `.`, `..`, and names containing `/` or `\`.
+- `--tin-seed` and `tin.seed` never changed the output, because TIN is deterministic. They are still accepted, but the flag is now hidden ([#258])
 
 ### Installation and performance
 
@@ -80,6 +97,10 @@ RustQC 1.0 adds bigWig coverage tracks and three more RSeQC tools, and its resul
   - Output files are written through buffers, which makes small runs up to 3.7× faster.
   - GTF parsing is faster, which helps most with full-genome annotations.
   - `infer_experiment` stops comparing a read with transcripts that end before it, so it uses about 40% less CPU time on a full-genome annotation.
+- Better use of threads ([#241], [#242], [#243], [#244], [#245], [#246], [#250])
+  - Work is split between threads by the number of reads on each chromosome rather than its length, and the unmapped reads are read alongside the rest instead of afterwards.
+  - TIN and `geneBody_coverage` share one pass over the reads, and `samtools stats`, Qualimap and the per-read lookups do less work for each read.
+  - The three bigWig files are written at the same time, and the threads' results are combined in parallel.
 
 [#97]: https://github.com/seqeralabs/RustQC/issues/97
 [#101]: https://github.com/seqeralabs/RustQC/pull/101
@@ -118,6 +139,21 @@ RustQC 1.0 adds bigWig coverage tracks and three more RSeQC tools, and its resul
 [#236]: https://github.com/seqeralabs/RustQC/pull/236
 [#238]: https://github.com/seqeralabs/RustQC/pull/238
 [#239]: https://github.com/seqeralabs/RustQC/pull/239
+[#241]: https://github.com/seqeralabs/RustQC/pull/241
+[#242]: https://github.com/seqeralabs/RustQC/pull/242
+[#243]: https://github.com/seqeralabs/RustQC/pull/243
+[#244]: https://github.com/seqeralabs/RustQC/pull/244
+[#245]: https://github.com/seqeralabs/RustQC/pull/245
+[#246]: https://github.com/seqeralabs/RustQC/pull/246
+[#249]: https://github.com/seqeralabs/RustQC/pull/249
+[#250]: https://github.com/seqeralabs/RustQC/pull/250
+[#251]: https://github.com/seqeralabs/RustQC/pull/251
+[#252]: https://github.com/seqeralabs/RustQC/pull/252
+[#253]: https://github.com/seqeralabs/RustQC/pull/253
+[#254]: https://github.com/seqeralabs/RustQC/pull/254
+[#258]: https://github.com/seqeralabs/RustQC/pull/258
+[#259]: https://github.com/seqeralabs/RustQC/pull/259
+[#262]: https://github.com/seqeralabs/RustQC/pull/262
 
 ## [Version 0.2.1](https://github.com/seqeralabs/RustQC/releases/tag/v0.2.1) - 2026-04-09
 
