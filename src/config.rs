@@ -734,11 +734,10 @@ pub struct TinConfig {
     pub sample_size: Option<u32>,
     /// Minimum number of reads covering a transcript to compute TIN.
     pub min_coverage: Option<u32>,
-    /// Random seed for reproducible TIN results. When set, the internal
-    /// hash state used for read-start tracking is seeded deterministically,
-    /// ensuring identical output across runs. Without a seed the default
-    /// random hash state may produce slightly different results for PE
-    /// samples due to non-deterministic hash ordering.
+    /// Accepted for compatibility; has no effect. TIN output is deterministic:
+    /// the seed only seeds the hasher of the per-transcript read-start sets, and
+    /// the result depends only on the number of distinct starts, never on hash
+    /// order.
     pub seed: Option<u64>,
 }
 

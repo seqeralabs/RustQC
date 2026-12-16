@@ -25,9 +25,9 @@ use crate::gtf::{Gene, Transcript};
 /// A [`BuildHasher`] that produces deterministic hashes seeded from a `u64`.
 ///
 /// When `--tin-seed` is provided, the seed is used directly, making the
-/// [`HashSet`] layout (and therefore threshold-crossing behaviour during
-/// parallel accumulation) identical across runs. Without a seed, a random
-/// value is drawn so the default non-deterministic behaviour is preserved.
+/// [`HashSet`] layout identical across runs. Without a seed, a random value is
+/// drawn. This never changes the output (only `len()` of the sets is used),
+/// so the seed is a no-op kept for compatibility.
 #[derive(Clone, Debug)]
 pub(crate) struct TinHashState(u64);
 

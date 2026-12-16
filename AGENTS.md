@@ -17,7 +17,8 @@
 > - **bigWig** genome coverage tracks (bedtools `genomecov` + UCSC `bedClip` /
 >   `bedGraphToBigWig`; nf-core/rnaseq's three files by default)
 >
-> Binary crate (`rustqc`), Rust edition 2021.
+> Library + binary crate (`rustqc`): `src/lib.rs` exposes the analysis modules and `src/main.rs`
+> is the CLI. Rust edition 2021.
 
 ## Build / Lint / Test Commands
 
@@ -60,14 +61,22 @@ cargo test --test integration_test test_intercept_slope_match
 
 ```
 src/
-  main.rs           — Entry point, dispatches subcommands
-  cli.rs            — CLI argument parsing (clap derive, subcommand structure)
+  lib.rs            — Library root: exposes config, cpu, gtf, io, rna, summary and `Strandedness`
+  main.rs           — Binary entry point: `run_rna` pipeline orchestrator, dispatches subcommands
+  cli.rs            — CLI argument parsing (clap derive, subcommand structure; binary only)
+  ui.rs             — Terminal UI: styled output, progress bars, verbosity (binary only)
+  citations.rs      — CITATIONS.md generation (binary only)
   config.rs         — YAML configuration loading (serde), nested tool configs
+  cpu.rs            — CPU feature detection and binary target identification
   io.rs             — Shared I/O utilities (gzip-transparent file reading)
   gtf.rs            — GTF annotation file parser (with configurable attribute extraction)
+  summary.rs        — Machine-readable JSON summary output
   rna/
-    mod.rs          — Re-exports all submodules (dupradar, featurecounts, rseqc, bam_flags, preseq, qualimap, rng, bigwig)
+    mod.rs          — Declares all submodules (bam, bam_flags, bigwig, dupradar, featurecounts, fonts, preseq, qualimap, rng, rseqc)
     bam_flags.rs    — BAM flag constants
+    bam/            — BAM/SAM/CRAM layer on noodles with a rust-htslib-shaped API
+                      (align_header, align_record, cigar, io, md_nm, writer)
+    fonts.rs        — Bundled DejaVu Sans for plot text
     dupradar/
       mod.rs        — Re-exports counting, dupmatrix, fitting, plots
       counting.rs   — BAM read counting engine (largest module)
@@ -88,6 +97,7 @@ src/
       mod.rs        — Re-exports all Qualimap modules
       accumulator.rs — Gene body coverage accumulation logic
       coverage.rs   — Per-base coverage computation
+      format.rs     — Plain number formatting for Qualimap text/HTML output
       index.rs      — Transcript index for coverage profiling
       output.rs     — Qualimap-compatible output file generation
       plots.rs      — Gene body coverage plot generation (PNG/SVG)
@@ -109,18 +119,25 @@ src/
       gene_body_coverage.rs — geneBody_coverage.py reimplementation (5'->3' profile)
       read_duplication.rs   — read_duplication.py reimplementation
       read_gc.rs            — read_GC.py reimplementation (GC distribution)
+      split_bam.rs          — split_bam.py reimplementation (BED12 classification)
       stats.rs              — samtools stats full output (SN + all histogram sections)
+      stats_coverage.rs     — COV section of samtools stats
       tin.rs                — TIN (Transcript Integrity Number) analysis
 tests/
-  integration_test.rs  — 12 integration tests vs R dupRadar reference output
+  integration_test.rs  — Integration tests that run the binary and compare against
+                         R dupRadar and upstream-tool reference outputs
+  infer_sampling.rs, preseq_output.rs — further integration test targets
   data/                — Test BAM/GTF input files
   expected/            — R-generated reference outputs
   create_test_data.R   — R script to regenerate test data + references
 ```
 
-Nested module structure — top-level modules (`cli`, `config`, `io`, `gtf`, `rna`) declared
-in `main.rs`, no `lib.rs`. The `rna` module contains sub-modules for each tool group.
-Inter-module access uses `crate::` paths (e.g., `use crate::rna::dupradar::counting::GeneCounts;`).
+Nested module structure — `src/lib.rs` declares the library modules (`config`, `cpu`, `gtf`,
+`io`, `rna`, `summary`); `src/main.rs` declares the binary-only modules (`cli`, `ui`,
+`citations`) and imports the library through `use rustqc::{...}`. The `rna` module contains
+sub-modules for each tool group. Inside library modules, access other modules with `crate::`
+paths (e.g., `use crate::rna::dupradar::counting::GeneCounts;`); in `main.rs`, `cli.rs` and
+`ui.rs` library items come through `rustqc::`. `pub` items in the library are API surface.
 
 The CLI uses a single subcommand:
 
@@ -150,8 +167,9 @@ Individual tools can be disabled via the YAML config file (each has an `enabled`
 toggle). Tool-specific parameters (e.g., `--min-intron`, `--inner-distance-lower-bound`)
 are available as CLI flags and in the config file.
 
-Multiple BAM files can be passed as positional arguments and are processed sequentially.
-Parallel processing is supported via `--threads`.
+Multiple BAM files can be passed as positional arguments and are processed in parallel
+(`--threads` is split between them). Within one BAM, `--threads` also parallelises the read
+counting pass.
 
 ## Code Style
 
@@ -237,11 +255,13 @@ Localized `use` inside function bodies is acceptable for narrow imports
 
 GitHub Actions (`.github/workflows/ci.yml`) runs on push to `main` and all PRs:
 
-1. **Test** — `cargo test --release` on Ubuntu and macOS
-2. **Format** — `cargo fmt --check`
+1. **Test** (matrix: `linux-x86_64`, `linux-x86_64-v3`, `macos-aarch64`) — `cargo build --release`, then `cargo test --release`
+2. **Formatting** — `cargo fmt --check`
 3. **Clippy** — `cargo clippy -- -D warnings`
+4. **MSRV check** — `cargo check` on the toolchain in `rust-version` (`Cargo.toml`)
+5. **Security audit** — `cargo audit`
 
-All three must pass. Uses `dtolnay/rust-toolchain@stable` and `Swatinem/rust-cache@v2`.
+All five must pass. Actions are pinned by commit hash (`dtolnay/rust-toolchain`, `Swatinem/rust-cache`).
 
 ## Release Process
 
@@ -300,7 +320,7 @@ is not running (only dupRadar needs duplicate-marked input).
 - A `.pre-commit-config.yaml` is provided for local git hooks (fmt, clippy, file hygiene).
   Use [prek](https://github.com/j178/prek) (`prek install`) or the original
   [pre-commit](https://pre-commit.com/) to activate them.
-- The codebase is a pure binary crate with no library target.
+- The crate is both a library (`src/lib.rs`, published to crates.io/docs.rs) and a binary (`src/main.rs`).
 - Release builds use aggressive optimization (`lto = true`, `codegen-units = 1`, `strip = true`).
 - Test data is generated by `tests/create_test_data.R` — do not modify `tests/expected/` by hand.
 - Float output formatting must match R's behavior (15 significant digits, "NA" for NaN, trailing-zero trimming).
@@ -353,7 +373,7 @@ is not running (only dupRadar needs duplicate-marked input).
   Preseq has additional parameters: `max_extrap`, `step_size`, `n_bootstraps`,
   `confidence_level`, `seed`, `max_terms`, `defects`. TIN has `sample_size` and
   `min_coverage`.
-- The `featurecounts.rs` module produces featureCounts-compatible output files (counts TSV,
+- The `featurecounts/output.rs` module produces featureCounts-compatible output files (counts TSV,
   summary, biotype counts, and MultiQC files). These are generated in the same pass as
   the dupRadar analysis — no separate featureCounts run is needed.
 - The GTF parser (`gtf.rs`) accepts extra attribute names to extract (e.g., `gene_biotype`,
