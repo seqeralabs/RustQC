@@ -63,6 +63,7 @@ RustQC 1.0 adds bigWig coverage tracks and three more RSeQC tools, and its resul
 ### Bug fixes
 
 - Fix a crash (stack overflow) when reading CRAM 3.1 files with more than one thread ([#220], [#151])
+- With CRAM input, unmapped reads in the `split_bam` BAM files get MAPQ 0, as samtools gives them. Before, they got 255 ([#230])
 - preseq writes `{sample}.preseq_skipped.txt` with the reason when it cannot estimate library complexity, instead of writing nothing ([#215])
 - `--infer-experiment-sample-size` now limits the number of reads `infer_experiment` uses; before, it was ignored ([#216])
 - Clearer errors when no reads are assigned to genes ([#217])
@@ -135,6 +136,7 @@ RustQC 1.0 adds bigWig coverage tracks and three more RSeQC tools, and its resul
 [#223]: https://github.com/seqeralabs/RustQC/pull/223
 [#224]: https://github.com/seqeralabs/RustQC/pull/224
 [#228]: https://github.com/seqeralabs/RustQC/pull/228
+[#230]: https://github.com/seqeralabs/RustQC/pull/230
 [#234]: https://github.com/seqeralabs/RustQC/pull/234
 [#236]: https://github.com/seqeralabs/RustQC/pull/236
 [#238]: https://github.com/seqeralabs/RustQC/pull/238
