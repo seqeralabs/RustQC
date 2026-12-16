@@ -35,6 +35,7 @@ RustQC 1.0 adds bigWig coverage tracks and three more RSeQC tools, and its resul
   - Like htslib, RustQC fills in the `NM` and `MD` tags when it reads CRAM, so `samtools stats` mismatch counts and `split_bam` BAM files are the same as for BAM input. `--cram-decode-md auto|always|never` controls this, as htslib's `decode_md` option does.
 - Use RustQC as a Rust library ([#101])
   - Add `rustqc` to your `Cargo.toml` to call the analyses from your own Rust code. See the [library docs](https://seqeralabs.github.io/RustQC/usage/library/).
+  - Public structs and enums are `#[non_exhaustive]` and internal items are hidden from the docs, so later 1.x releases can add fields and variants without breaking your code ([#256]).
 
 ### Closer match to the upstream tools
 
@@ -53,6 +54,10 @@ RustQC 1.0 adds bigWig coverage tracks and three more RSeQC tools, and its resul
 - dupRadar's MultiQC files match the nf-core module ([#203])
   - `_dup_intercept_mqc.txt` and `_duprateExpDensCurve_mqc.txt` now have the same layout as the nf-core dupradar module's files, so they show the same way in an nf-core/rnaseq MultiQC report.
 - `junction_saturation` uses RSeQC's sampling points ([#201])
+- `junction_annotation` names chromosomes after the BAM, as RSeQC does ([#265])
+  - With `chromosome_mapping` or `chromosome_prefix`, the junction files printed the GTF's chromosome names (for example `chr6` for a BAM's `6`).
+- preseq rejects the same bootstrap draws as preseq 3.2.0 ([#266])
+  - On small or sparse libraries, RustQC kept some bootstrap draws that preseq rejects, which shifted the estimates and confidence intervals. They now match.
 - `read_duplication` ignores `=` and `X` CIGAR operations, as RSeQC does ([#258])
   - They only appear in BAMs that use them instead of `M`, for example from minimap2 `--eqx`.
 - Plots ([#211], [#212], [#234])
@@ -153,9 +158,12 @@ RustQC 1.0 adds bigWig coverage tracks and three more RSeQC tools, and its resul
 [#252]: https://github.com/seqeralabs/RustQC/pull/252
 [#253]: https://github.com/seqeralabs/RustQC/pull/253
 [#254]: https://github.com/seqeralabs/RustQC/pull/254
+[#256]: https://github.com/seqeralabs/RustQC/pull/256
 [#258]: https://github.com/seqeralabs/RustQC/pull/258
 [#259]: https://github.com/seqeralabs/RustQC/pull/259
 [#262]: https://github.com/seqeralabs/RustQC/pull/262
+[#265]: https://github.com/seqeralabs/RustQC/pull/265
+[#266]: https://github.com/seqeralabs/RustQC/pull/266
 
 ## [Version 0.2.1](https://github.com/seqeralabs/RustQC/releases/tag/v0.2.1) - 2026-04-09
 
