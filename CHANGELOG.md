@@ -58,6 +58,8 @@ RustQC 1.0 adds bigWig coverage tracks and three more RSeQC tools, and its resul
   - With `chromosome_mapping` or `chromosome_prefix`, the junction files printed the GTF's chromosome names (for example `chr6` for a BAM's `6`).
 - preseq rejects the same bootstrap draws as preseq 3.2.0 ([#266])
   - On small or sparse libraries, RustQC kept some bootstrap draws that preseq rejects, which shifted the estimates and confidence intervals. They now match.
+- preseq's interpolated `lc_extrap` rows match preseq 3.2.0 on large libraries ([#268])
+  - Rows below the library's total read count could differ by a few reads (about 1e-7 relative) on libraries of tens of millions of reads.
 - `read_duplication` ignores `=` and `X` CIGAR operations, as RSeQC does ([#258])
   - They only appear in BAMs that use them instead of `M`, for example from minimap2 `--eqx`.
 - Plots ([#211], [#212], [#234])
@@ -164,6 +166,7 @@ RustQC 1.0 adds bigWig coverage tracks and three more RSeQC tools, and its resul
 [#262]: https://github.com/seqeralabs/RustQC/pull/262
 [#265]: https://github.com/seqeralabs/RustQC/pull/265
 [#266]: https://github.com/seqeralabs/RustQC/pull/266
+[#268]: https://github.com/seqeralabs/RustQC/pull/268
 
 ## [Version 0.2.1](https://github.com/seqeralabs/RustQC/releases/tag/v0.2.1) - 2026-04-09
 
