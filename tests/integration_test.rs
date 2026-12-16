@@ -3368,7 +3368,10 @@ fn run_junction_annotation_fixture(
         .unwrap();
         cmd.arg("-c").arg(&config_path);
     }
-    let output = cmd.arg(&bam_path).output().expect("Failed to execute rustqc");
+    let output = cmd
+        .arg(&bam_path)
+        .output()
+        .expect("Failed to execute rustqc");
     assert!(
         output.status.success(),
         "rustqc failed:\n{}",
@@ -3422,14 +3425,21 @@ fn test_junction_annotation_uses_bam_chromosome_name() {
         // Same classification (annotation column) and counts as without the rename.
         assert_eq!(rows, plain_rows, "threads={threads}");
         assert!(chroms.iter().all(|c| c == "6"), "xls chroms: {chroms:?}");
-        let classes: Vec<&str> = rows.iter().map(|r| r.rsplit('\t').next().unwrap().trim()).collect();
+        let classes: Vec<&str> = rows
+            .iter()
+            .map(|r| r.rsplit('\t').next().unwrap().trim())
+            .collect();
         for class in ["annotated", "partial_novel", "complete_novel"] {
             assert!(classes.contains(&class), "missing {class}: {classes:?}");
         }
 
         let bed = fs::read_to_string(renamed.join("s.junction.bed")).unwrap();
         assert!(bed.lines().all(|l| l.starts_with("6\t")), "bed:\n{bed}");
-        for file in ["s.junction.bed", "s.junction.Interact.bed", "s.junction.xls"] {
+        for file in [
+            "s.junction.bed",
+            "s.junction.Interact.bed",
+            "s.junction.xls",
+        ] {
             let text = fs::read_to_string(renamed.join(file)).unwrap();
             assert!(!text.contains("chr6"), "{file} leaks the GTF name:\n{text}");
         }

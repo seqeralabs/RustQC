@@ -1277,7 +1277,7 @@ fn sweep_unmapped_reads(
         if let (Some(ref mut accums), Some(annots), Some(cfg)) =
             (&mut *rseqc_accums, rseqc_annotations, rseqc_config)
         {
-            accums.process_read(&record, "", "", annots, cfg);
+            accums.process_read(&record, "", "", "", annots, cfg);
         }
 
         // Qualimap dispatch — count unmapped reads for not_aligned
