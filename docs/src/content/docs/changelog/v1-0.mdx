@@ -91,7 +91,7 @@ rustqc rna sample.bam --tools samtools_stats,flagstat,idxstats
 
 ## Performance
 
-The default run takes **3:10** instead of 4:53, even though 1.0 runs three
+The default run takes **1:50** instead of 4:53, even though 1.0 runs three
 more tools by default (bigwig, gene_body_coverage and read_GC). Both
 releases were timed on the same Apple M1 Pro laptop with the same
 200M-alignment BAM, 8 threads, taking the median of three runs. The
@@ -115,14 +115,14 @@ time and memory.
 In 0.2.1, every run counted reads per gene, whichever tools were switched
 on, so even a run with every tool off took 39 seconds. Switching on one of
 the simple counters (bam_stat, flagstat, idxstats or samtools_stats) took
-it to about a minute. In 1.0 those counters take about 30 seconds, the
-cost of reading the BAM. TIN, junction_annotation and inner_distance each
+it to about a minute. In 1.0 those counters take 26 to 33 seconds, little
+more than the cost of reading the BAM. TIN, junction_annotation and inner_distance each
 take less than half as long as before.
 
 <PerToolChart metric="rss" compare />
 
-Ten of the fifteen tools that 0.2.1 also has need less memory in 1.0, the
-simple counters about a tenth as much. read_duplication, qualimap, TIN,
+Eleven of the fifteen tools that 0.2.1 also has need less memory in 1.0,
+the simple counters about a tenth as much. read_duplication, qualimap,
 dupRadar and featureCounts need about the same as before, or a little more.
 
 Changes that contributed include:

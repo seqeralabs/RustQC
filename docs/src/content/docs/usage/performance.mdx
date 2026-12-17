@@ -39,8 +39,8 @@ same laptop, so the two compare directly. The whole-workflow
 benchmark runs on a cloud machine like the ones pipelines use, and it is the
 only one that runs the upstream tools.
 
-Their numbers differ because the machines do. The default run takes 3:10 on
-the laptop and 5:34 on AWS with `-t 8`, and peaks at about 7 GB of memory on
+Their numbers differ because the machines do. The default run takes 1:50 on
+the laptop and 5:34 on AWS with `-t 8`, and peaks at about 7.5 GB of memory on
 macOS against 12.5 GB on Linux. Compare numbers within one benchmark, not
 across the two.
 
@@ -63,15 +63,15 @@ Run `rustqc --version` to see which features your CPU supports and whether a fas
 ## Recommendations
 
 - **Leave all tools enabled** unless you have a specific reason not to.
-  A full run on a 200M-alignment human BAM takes about 3 minutes on an
+  A full run on a 200M-alignment human BAM takes under 2 minutes on an
   Apple M1 Pro laptop, far faster than running the equivalent traditional
   tools separately.
-- **The most expensive tools** on their own are bigwig, qualimap,
-  read_duplication and samtools_stats. Each adds 17-26 seconds to the
-  ~30 seconds it takes to read the BAM (see [Per-tool cost](#per-tool-cost)).
+- **The most expensive tools** on their own are read_duplication, bigwig
+  and qualimap. Each adds 11-13 seconds to the ~25 seconds it takes to
+  read the BAM (see [Per-tool cost](#per-tool-cost)).
   If you only need a few outputs, `--tools` runs just those.
-- **Memory:** a full run with `-t 8` peaks at about 7 GB on macOS and
-  12.5 GB on Linux. read_duplication (5.7 GB on its own) and qualimap
+- **Memory:** a full run with `-t 8` peaks at about 7.5 GB on macOS and
+  12.5 GB on Linux. read_duplication (6.0 GB on its own) and qualimap
   (3.8 GB) need the most; `--skip-read-duplication` is the biggest saving
   if memory is tight.
 - **Thread count:** `-t 8` gets most of the speedup for a single human
@@ -95,13 +95,13 @@ The per-tool benchmarks were measured with the following setup:
 | **split_bam BED** | The 566 genes with `gene_biotype "rRNA"` in that GTF, one BED12 block per gene            |
 | **Hardware**      | Apple M1 Pro (8 performance + 2 efficiency cores), 16 GB RAM, input on the internal SSD   |
 | **OS**            | macOS 27.2.1                                                                              |
-| **RustQC**        | 1.0.0 (commit `bc3e692`)                                                                  |
+| **RustQC**        | 1.0.0 (commit `94f90e1`)                                                                  |
 | **Build**         | `cargo build --release` with rustc 1.100.1 (generic aarch64, not the Apple M1 build)      |
 | **Threads**       | 8 (`-t 8`)                                                                                |
 | **Strandedness**  | Reverse (`-s reverse`)                                                                    |
 | **Mode**          | Paired-end (`-p`)                                                                         |
 | **Timing**        | Median of three runs after one untimed warm-up; wall time and peak RSS from `/usr/bin/time -l` |
-| **Date**          | 4 December 2026                                                                           |
+| **Date**          | 17 December 2026                                                                          |
 
 ### Results
 
@@ -110,7 +110,7 @@ its CPU time and memory.
 
 <PerToolChart metric="wall" />
 
-Every run pays for reading and decoding the BAM, about 30 seconds here,
+Every run pays for reading and decoding the BAM, about 25 seconds here,
 which is what the cheapest tools (split_bam, idxstats, flagstat and
 bam_stat) take. The rest of each bar is the tool's own work. RustQC cannot
 run with every tool turned off, so there is no separate baseline run.
@@ -122,9 +122,9 @@ and qualimap need the most memory. The simple counters need less than
 100 MB.
 
 :::note[Do the single-tool times add up to the full run?]
-Roughly. Take the ~29 seconds of BAM reading off each single-tool time and
-the remainders sum to about 2:29. Adding the reading cost back once gives
-2:58, 12 seconds short of the measured 3:10. No single tool slows the
+Roughly. Take the ~25 seconds of BAM reading off each single-tool time and
+the remainders sum to about 1:28. Adding the reading cost back once gives
+1:53, 3 seconds more than the measured 1:50. No single tool slows the
 others down disproportionately when they run together.
 :::
 
