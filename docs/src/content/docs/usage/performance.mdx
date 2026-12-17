@@ -31,7 +31,7 @@ answer different questions.
 | **Runs** | Every upstream tool as nf-core/rnaseq runs it, then RustQC: every tool, each tool alone, and the default run at 1 to 32 threads | RustQC only: each tool alone and the default run, for this release and the previous one |
 | **Machine** | A 32 vCPU AWS `m5d.8xlarge` (Linux, x86-64) | An Apple M1 Pro laptop (macOS) |
 | **Script** | `scripts/benchmark_all.py` | `scripts/benchmark_per_tool.py` |
-| **Takes** | About 18 hours, most of it in RSeQC's `tin.py` | About an hour |
+| **Takes** | About 16 hours, most of it in RSeQC's `tin.py` | About 40 minutes |
 | **Used for** | The homepage and README chart, [Benchmark Details](../../rna/benchmark-details/), the run-time tables on each tool page, [CPU scaling](#cpu-scaling) below, and the output comparisons with the upstream tools | [Per-tool cost](#per-tool-cost) and [All tools enabled](#all-tools-enabled) below, the release-to-release comparison in the [changelog](../../changelog/v1-0/#performance), and the RustQC plots on the tool pages |
 
 The per-tool benchmark times the new release and the previous one on the
@@ -40,8 +40,8 @@ benchmark runs on a cloud machine like the ones pipelines use, and it is the
 only one that runs the upstream tools.
 
 Their numbers differ because the machines do. The default run takes 1:50 on
-the laptop and 5:34 on AWS with `-t 8`, and peaks at about 7.5 GB of memory on
-macOS against 12.5 GB on Linux. Compare numbers within one benchmark, not
+the laptop and 2:56 on AWS with `-t 8`, and peaks at about 7.5 GB of memory on
+macOS against 11.8 GB on Linux. Compare numbers within one benchmark, not
 across the two.
 
 ## SIMD-optimized binaries
@@ -71,11 +71,11 @@ Run `rustqc --version` to see which features your CPU supports and whether a fas
   read the BAM (see [Per-tool cost](#per-tool-cost)).
   If you only need a few outputs, `--tools` runs just those.
 - **Memory:** a full run with `-t 8` peaks at about 7.5 GB on macOS and
-  12.5 GB on Linux. read_duplication (6.0 GB on its own) and qualimap
+  11.8 GB on Linux. read_duplication (6.0 GB on its own) and qualimap
   (3.8 GB) need the most; `--skip-read-duplication` is the biggest saving
   if memory is tight.
 - **Thread count:** `-t 8` gets most of the speedup for a single human
-  BAM, 4.6 times faster than one thread. `-t 16` is a little faster
+  BAM, 5.6 times faster than one thread. `-t 12` is a little faster
   again, and beyond that only memory use grows (see [CPU scaling](#cpu-scaling) below).
 - **Multiple BAMs:** the useful thread count scales with the number of
   input files (e.g. 4 human BAMs can productively use ~32 threads).
@@ -188,7 +188,7 @@ python3 scripts/benchmark_per_tool.py \
 
 `--rrna-bed auto` builds the split_bam BED from the GTF's rRNA genes. The
 defaults are `-t 8 -s reverse -p`; see `--help` for the other options,
-including `--tools` to time a subset. A full series takes about an hour on
+including `--tools` to time a subset. A full series takes about 40 minutes on
 an Apple M1 Pro. Close other heavy applications and stay on mains power
 while it runs.
 
@@ -216,7 +216,7 @@ RustQC parallelises by assigning chromosomes to worker threads. Each worker
 opens its own BAM reader and processes its chromosomes independently, and
 helper threads decompress BAM blocks for the workers. `--threads` sets the
 number of workers, so a run uses more cores than its `-t` value at times:
-with `-t 8`, RustQC kept 4.8 cores busy on average and up to 14 at its peak.
+with `-t 8`, RustQC kept 6.3 cores busy on average and up to 9.5 at its peak.
 
 A chromosome isn't split between workers, and chromosomes have very
 different lengths, so the longest one (human chr1, about 8% of the genome)
@@ -237,7 +237,7 @@ The default run (every tool except split_bam) on the GM12878 BAM, on a
 [Benchmark Details](../../rna/benchmark-details/#benchmark-setup)
 describes the machine and setup. Each thread count ran three times; the
 chart and table show the median. The error bars span the fastest and
-slowest run, but the runs were never more than 13 seconds apart, so most
+slowest run, but the runs were never more than 14 seconds apart, so most
 bars hide behind their dots.
 
 <img
@@ -274,11 +274,12 @@ bars hide behind their dots.
   </tbody>
 </table>
 
-The run time falls from 25m 38s on one thread to 5m 34s with `-t 8`, 4.6
-times faster. `-t 16` takes another minute off (4m 25s, 5.8 times faster
-than one thread), and more threads than that only add memory: 8.7 GB on one
-thread, 12.5 GB with `-t 8` and 14.6 GB with `-t 16`. The total CPU time
-barely changes up to `-t 8`, so those threads cost almost nothing extra.
+The run time falls from 16m 33s on one thread to 2m 56s with `-t 8`, 5.6
+times faster. `-t 12` takes another 41 seconds off (2m 15s, 7.3 times faster
+than one thread). More threads than that make the run a little slower and
+only add memory: 8.8 GB on one thread, 11.8 GB with `-t 8` and 13.1 GB with
+`-t 12`. The total CPU time grows by about a tenth from one thread to eight,
+so those threads cost little extra.
 
 :::tip
 RustQC is built for both x86 and ARM, so Graviton instances, often the

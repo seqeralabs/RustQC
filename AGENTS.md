@@ -285,12 +285,12 @@ To prepare a release:
 1. Update `version` in `Cargo.toml`.
 2. Run `cargo update --package rustqc` to sync `Cargo.lock`.
 3. Add a new section to `CHANGELOG.md` following the existing format.
-4. Per-tool benchmark (on the Apple M1 Pro laptop, about an hour): rerun
+4. Per-tool benchmark (on the Apple M1 Pro laptop, about 40 minutes): rerun
    `scripts/benchmark_per_tool.py --keep-warmup-output` with the release build
    and update `docs/src/data/per-tool-benchmarks.json` from its results. Then run
    `scripts/update_docs_plots.py WORKDIR/out_warmup`, so every RustQC plot in the docs
    comes from the release, and look over the tool pages.
-5. Whole-workflow benchmark (on AWS, about 18 hours), from the release commit:
+5. Whole-workflow benchmark (on AWS, about 16 hours), from the release commit:
    - Start a Seqera Studio (VS Code image) on an AWS Cloud compute environment with
      an `m5d.8xlarge` (32 vCPUs, local NVMe SSDs), clone RustQC at the release commit.
    - `python3 scripts/benchmark_all.py start --workdir /tmp/rustqc-benchmark --compare v<previous>`;

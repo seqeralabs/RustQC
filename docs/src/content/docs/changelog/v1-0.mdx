@@ -1,6 +1,6 @@
 ---
 title: RustQC 1.0
-description: What's new in RustQC 1.0. Four new tools, output that matches the upstream tools, --tools to run only the analyses you need, a pure-Rust build, and a default run about a third faster than 0.2.1.
+description: What's new in RustQC 1.0. Four new tools, output that matches the upstream tools, --tools to run only the analyses you need, a pure-Rust build, and a default run in less than half the time 0.2.1 takes.
 ---
 
 import FullRunChart from "../../../components/FullRunChart.astro";
@@ -9,7 +9,7 @@ import PerToolChart from "../../../components/PerToolChart.astro";
 RustQC 1.0 adds four tools, and its output now matches the upstream tools,
 in most cases byte for byte. It lets you run only the analyses you need and
 builds with nothing but a Rust toolchain. The default run also does more
-than 0.2.1's and still finishes about a third sooner.
+than 0.2.1's and still finishes in less than half the time.
 
 For every change, with links to the pull requests, see the
 [full changelog](https://github.com/seqeralabs/RustQC/blob/main/CHANGELOG.md).
@@ -100,7 +100,7 @@ setup and how to run the benchmark yourself.
 
 <FullRunChart compare />
 
-On a 32 vCPU AWS instance, the same default run takes 5m 34s with `-t 8`.
+On a 32 vCPU AWS instance, the same default run takes 2m 56s with `-t 8`.
 The tools it replaces, run one after another on that machine, take
 11h 16m: see [Benchmark Details](../../rna/benchmark-details/).
 

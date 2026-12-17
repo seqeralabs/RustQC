@@ -68,7 +68,7 @@ const groups = rows.map(([steps, tool]) => {
 </table>
 <p class="tool-timing-note">
   GM12878 REP1 BAM (201.6M alignments) on an AWS {bench.machine.instance}, RustQC {bench.rustqc.version} with
-  <code>-t {bench.rustqc.threads}</code>. About 30 seconds of each RustQC time is reading the BAM, which the
+  <code>-t {bench.rustqc.threads}</code>. About 22 seconds of each RustQC time is reading the BAM, which the
   default run does once for every tool. See <a href={`${import.meta.env.BASE_URL}rna/benchmark-details/`}>Benchmark details</a>.
 </p>
 

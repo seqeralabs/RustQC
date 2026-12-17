@@ -167,14 +167,13 @@ Sample output (first few rows):
 From the December 2026 [benchmark run](../benchmark-details/) on AWS (Linux,
 x86-64), RustQC 1.0.0 against Preseq v3.2.0. RustQC reproduces libstdc++'s
 `std::mt19937` and `std::binomial_distribution` in Rust, so it draws the same
-random numbers for the same seed. 39,973 of the 40,004 values are identical.
-The other 31, in 24 of the 10,001 rows and all at depths of 70M reads or
-fewer, differ by at most 2 molecules (0.0002%).
+random numbers for the same seed. All 10,001 rows are identical, byte for
+byte.
 
 |   Total reads | Preseq v3.2.0 |       RustQC | Difference |
 | ------------: | ------------: | -----------: | ---------: |
-|     1,000,000 |     900,745.5 |    900,745.0 |     ~0.00% |
-|    10,000,000 |   6,604,169.5 |  6,604,169.0 |     ~0.00% |
+|     1,000,000 |     900,745.5 |    900,745.5 |      0.00% |
+|    10,000,000 |   6,604,169.5 |  6,604,169.5 |      0.00% |
 |    50,000,000 |  16,854,150.0 | 16,854,150.0 |      0.00% |
 |   100,000,000 |  21,479,538.3 | 21,479,538.3 |      0.00% |
 |   500,000,000 |  30,374,922.2 | 30,374,922.2 |      0.00% |
@@ -254,8 +253,8 @@ needed to build RustQC.
 
 | Platform | Match level        | Notes                                                                             |
 | -------- | ------------------ | --------------------------------------------------------------------------------- |
-| Linux    | **Near-identical** | Same algorithm, same glibc math functions; byte-identical on the test data, at most 2 molecules apart in 24 of 10,001 rows on GM12878 |
-| macOS    | Same algorithm     | Apple's `log()`/`exp()`/`lgamma()` may round differently from glibc in rare cases |
+| Linux    | **Identical**      | Same algorithm, same glibc math functions; byte-identical on the test data and on GM12878 |
+| macOS    | Same algorithm     | Byte-identical on GM12878 on an Apple M1; Apple's `log()`/`exp()`/`lgamma()` may round differently from glibc in rare cases |
 
 In testing, Linux arm64, Linux x86_64 and macOS produced the same bootstrap draws
 for samples of up to 10^8 distinct molecules. Beyond that, the math libraries can

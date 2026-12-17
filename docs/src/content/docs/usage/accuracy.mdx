@@ -83,9 +83,11 @@ NumPy, differs from the 13th significant digit on the large GM12878 BAM.
 
 ### TIN
 
-TIN is byte-identical to `tin.py` on x86-64 CPUs with FMA and on ARM. On older
-x86-64 CPUs, glibc's `log()` and `exp()` round differently, which changes the
-last digit of about one TIN in a thousand for `tin.py` itself.
+TIN is byte-identical to `tin.py` on Linux, on x86-64 CPUs with FMA and on ARM.
+On older x86-64 CPUs, glibc's `log()` and `exp()` round differently, which
+changes the last digit of about one TIN in a thousand for `tin.py` itself.
+macOS's maths library does the same: on the GM12878 BAM, 214 of the 215,170
+TINs from RustQC on an Apple M1 differ from `tin.py`'s in the last digit.
 
 ### geneBody_coverage
 
@@ -102,11 +104,10 @@ BAM.
 
 ### preseq
 
-Byte-identical on Linux for the test data. On the large GM12878 BAM on Linux
-x86-64, 24 of the 10,001 rows differ, by at most 2 molecules, all at depths of
-70M reads or fewer; the rest of the curve is identical. On macOS the system
-maths library can round a bootstrap step differently from glibc, as it does for
-preseq itself.
+Byte-identical to preseq 3.2.0, on the test data and on the large GM12878 BAM,
+both on Linux x86-64 and on macOS (Apple M1). On macOS the system maths library
+can still round a bootstrap step differently from glibc in rare cases, as it
+does for preseq itself.
 
 ### Qualimap
 

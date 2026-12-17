@@ -23,7 +23,7 @@ RNA-seq quality control typically involves running multiple tools written in R a
 
 Key advantages:
 
-- Runs every analysis on a 201.6M-alignment BAM in 5m 34s on AWS, against 11h 16m for the tools it replaces run one after another; RSeQC's TIN alone takes 6h 47m (see [benchmark details](../../rna/benchmark-details/))
+- Runs every analysis on a 201.6M-alignment BAM in 2m 56s on AWS, against 11h 16m for the tools it replaces run one after another; RSeQC's TIN alone takes 6h 47m (see [benchmark details](../../rna/benchmark-details/))
 - No runtime dependencies: no R, Python, or Bioconductor installation required
 - The `rna` subcommand performs read counting and duplicate analysis simultaneously, eliminating the need for a separate featureCounts run
 - Produces identical or near-identical results to the original tools (see [output accuracy](../../usage/accuracy/))

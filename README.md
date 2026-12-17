@@ -28,7 +28,7 @@
 <p align="center">
 <picture>
    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/seqeralabs/RustQC/main/docs/public/benchmarks/benchmark_dark.png">
-   <img src="https://raw.githubusercontent.com/seqeralabs/RustQC/main/docs/public/benchmarks/benchmark_light.png" alt="Benchmark: RustQC 5m 34s vs traditional tools 11h 16m sequential (dupRadar + featureCounts + 10 RSeQC tools incl. TIN + preseq + samtools + Qualimap + bigWig)" width="600">
+   <img src="https://raw.githubusercontent.com/seqeralabs/RustQC/main/docs/public/benchmarks/benchmark_light.png" alt="Benchmark: RustQC 2m 56s vs traditional tools 11h 16m sequential (dupRadar + featureCounts + 10 RSeQC tools incl. TIN + preseq + samtools + Qualimap + bigWig)" width="600">
 </picture>
 </p>
 

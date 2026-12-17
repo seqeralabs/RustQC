@@ -7,9 +7,9 @@ import { Aside } from "@astrojs/starlight/components";
 import BenchmarkChart from "../../../components/BenchmarkChart.astro";
 import UpstreamTable from "../../../components/UpstreamTable.astro";
 
-RustQC 1.0.0 ran every analysis in **5m 34s** on a large human RNA-seq BAM.
+RustQC 1.0.0 ran every analysis in **2m 56s** on a large human RNA-seq BAM.
 The traditional tools it replaces, run one after another on the same machine
-and the same file, took **11h 16m**. That is 121 times as long, and 27 times
+and the same file, took **11h 16m**. That is 230 times as long, and 39 times
 as much CPU time.
 
 <BenchmarkChart />
@@ -33,7 +33,7 @@ rustqc rna GM12878_REP1.markdup.sorted.bam --gtf genes.gtf -t 8 -s reverse -p
 
 <sup>\*</sup> Not counted in the totals. RustQC needs a BAM index as well,
 and its default run doesn't include split_bam, which runs only when you give
-it a BED file. On its own, `--tools split_bam` takes 31 seconds, about the
+it a BED file. On its own, `--tools split_bam` takes 22 seconds, about the
 time it takes to read the BAM.
 
 The traditional tools ran in turn, each reading the whole BAM again. In
@@ -55,8 +55,8 @@ not cached: dupRadar counts it four times and the bigWig step three times.
 
 Most of the speedup comes from reading the BAM once instead of once per tool.
 Compiled Rust instead of R, Python and Java, and spreading chromosomes
-across threads, account for the rest. RustQC kept 4.8 cores busy on average
-and peaked at 12.5 GB of memory. The largest single traditional step,
+across threads, account for the rest. RustQC kept 6.3 cores busy on average
+and peaked at 11.8 GB of memory. The largest single traditional step,
 read_duplication, peaked at 11.3 GB.
 
 Run times for each tool, on the same machine, are also on the tool pages,
@@ -105,7 +105,7 @@ transcripts RustQC uses, so both profile the same transcripts.
 benchmark on one Linux machine: it installs the tools, downloads the
 data, runs every step, records CPU and memory as it goes, and packs the
 results into one archive. It resumes where it stopped if interrupted, and
-the full run takes about 18 hours, most of it in `tin.py`.
+the full run takes about 16 hours, most of it in `tin.py`.
 
 ```sh
 python3 scripts/benchmark_all.py start --workdir /path/to/local/ssd/rustqc-benchmark
