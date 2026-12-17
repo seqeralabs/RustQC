@@ -375,6 +375,7 @@ mod tests {
             stat_no_features: 10,
             stat_total_fragments: 200,
             stat_singleton_unmapped_mates: 0,
+            stat_unpaired_skipped: 0,
             stat_total_mapped: 200,
             stat_total_dup: 0,
             stat_total_multi: 0,

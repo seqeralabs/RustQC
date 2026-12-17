@@ -5,12 +5,12 @@
 //! model. Tags (CIGAR M-blocks) are classified by midpoint with priority
 //! CDS > UTR > Intron > Intergenic.
 
-use std::collections::HashMap;
 use std::io::Write;
 use std::path::Path;
 
 use anyhow::{Context, Result};
 use indexmap::IndexMap;
+use rustc_hash::FxHashMap;
 
 use crate::gtf::Gene;
 
@@ -124,25 +124,25 @@ impl ChromIntervals {
 #[derive(Debug, Default)]
 pub struct RegionSets {
     /// CDS exon intervals per chromosome.
-    pub cds_exon: HashMap<String, ChromIntervals>,
+    pub cds_exon: FxHashMap<String, ChromIntervals>,
     /// 5' UTR intervals per chromosome.
-    pub utr_5: HashMap<String, ChromIntervals>,
+    pub utr_5: FxHashMap<String, ChromIntervals>,
     /// 3' UTR intervals per chromosome.
-    pub utr_3: HashMap<String, ChromIntervals>,
+    pub utr_3: FxHashMap<String, ChromIntervals>,
     /// Intron intervals per chromosome.
-    pub intron: HashMap<String, ChromIntervals>,
+    pub intron: FxHashMap<String, ChromIntervals>,
     /// 1 kb upstream of TSS intervals per chromosome.
-    pub tss_up_1kb: HashMap<String, ChromIntervals>,
+    pub tss_up_1kb: FxHashMap<String, ChromIntervals>,
     /// 5 kb upstream of TSS intervals per chromosome.
-    pub tss_up_5kb: HashMap<String, ChromIntervals>,
+    pub tss_up_5kb: FxHashMap<String, ChromIntervals>,
     /// 10 kb upstream of TSS intervals per chromosome.
-    pub tss_up_10kb: HashMap<String, ChromIntervals>,
+    pub tss_up_10kb: FxHashMap<String, ChromIntervals>,
     /// 1 kb downstream of TES intervals per chromosome.
-    pub tes_down_1kb: HashMap<String, ChromIntervals>,
+    pub tes_down_1kb: FxHashMap<String, ChromIntervals>,
     /// 5 kb downstream of TES intervals per chromosome.
-    pub tes_down_5kb: HashMap<String, ChromIntervals>,
+    pub tes_down_5kb: FxHashMap<String, ChromIntervals>,
     /// 10 kb downstream of TES intervals per chromosome.
-    pub tes_down_10kb: HashMap<String, ChromIntervals>,
+    pub tes_down_10kb: FxHashMap<String, ChromIntervals>,
 }
 
 /// Build all region sets from GTF gene annotations.
@@ -315,8 +315,8 @@ pub fn build_regions_from_genes(genes: &IndexMap<String, Gene>) -> RegionSets {
 
 /// Subtract `sub` regions from `target` regions for all chromosomes.
 fn subtract_regions(
-    target: &mut HashMap<String, ChromIntervals>,
-    sub: &HashMap<String, ChromIntervals>,
+    target: &mut FxHashMap<String, ChromIntervals>,
+    sub: &FxHashMap<String, ChromIntervals>,
 ) {
     for (chrom, intervals) in target.iter_mut() {
         if let Some(sub_intervals) = sub.get(chrom) {

@@ -226,7 +226,9 @@ fn test_preseq_skipped_status_write_error_is_not_swallowed() {
 }
 
 fn estimable_fixture() -> Fixture {
-    let multiplicities: Vec<_> = [(1, 100), (2, 50), (3, 25), (4, 12), (5, 6), (6, 3), (7, 1)]
+    // Not an exact halving (100, 50, 25, ...): equal count ratios give a zero
+    // QD denominator, and preseq rejects that curve.
+    let multiplicities: Vec<_> = [(1, 100), (2, 45), (3, 20), (4, 10), (5, 5), (6, 3), (7, 1)]
         .into_iter()
         .flat_map(|(copies, molecules)| std::iter::repeat_n(copies, molecules))
         .collect();

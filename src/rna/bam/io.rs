@@ -394,12 +394,16 @@ impl Reader {
     pub fn set_reference<P: AsRef<Path>>(&mut self, path: P) -> Result<()> {
         let path = path.as_ref().to_path_buf();
         self.cram_reference = Some(path.clone());
-        if matches!(self.backend, ReaderBackend::Cram { .. }) {
+        if self.is_cram() {
             let repository = load_fasta_repository(&path)?;
             self.cram_tags.set_repository(repository.clone());
             self.backend = Self::open_cram(&self.source_path, repository)?;
         }
         Ok(())
+    }
+
+    pub(crate) fn is_cram(&self) -> bool {
+        matches!(self.backend, ReaderBackend::Cram { .. })
     }
 
     /// Choose which of `NM`/`MD` to regenerate on CRAM input (default: none).
@@ -569,6 +573,25 @@ impl IndexedReader {
             decompression_threads: 0,
             cram_tags: CramTagState::default(),
         })
+    }
+
+    /// Records on each reference and unplaced unmapped records, from the BAM
+    /// index metadata (what `samtools idxstats` reports). `None` for CRAM or an
+    /// index without that metadata.
+    pub fn index_record_counts(&self) -> Option<(Vec<u64>, u64)> {
+        let IndexedBackend::Bam { index, .. } = &self.backend else {
+            return None;
+        };
+        // htslib writes the metadata pseudo-bin only for references with records.
+        let per_reference: Vec<u64> = index
+            .reference_sequences()
+            .map(|rs| {
+                rs.metadata()
+                    .map_or(0, |m| m.mapped_record_count() + m.unmapped_record_count())
+            })
+            .collect();
+        let unplaced = index.unplaced_unmapped_record_count().unwrap_or(0);
+        (per_reference.iter().any(|&n| n > 0)).then_some((per_reference, unplaced))
     }
 
     /// Set the reference FASTA for CRAM decoding.

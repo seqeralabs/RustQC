@@ -6,6 +6,8 @@
 //! preparation or sequencing.
 
 use std::collections::{BTreeMap, HashMap};
+
+use rustc_hash::FxHashMap;
 use std::io::Write;
 use std::path::Path;
 
@@ -26,11 +28,12 @@ use crate::rna::bam_flags::{BAM_FQCFAIL, BAM_FUNMAP};
 /// Secondary alignments and duplicates are deliberately *not* filtered —
 /// upstream does not filter them either.
 #[derive(Debug, Clone)]
+#[doc(hidden)]
 pub struct ReadGcAccum {
     /// Read counts keyed by `(G+C bases, sequence length)`. Binning waits for
     /// [`Self::into_result`], so the percentage is formatted once per distinct
     /// pair rather than once per read.
-    counts: HashMap<(u32, u32), u64>,
+    counts: FxHashMap<(u32, u32), u64>,
     /// MAPQ cutoff below which reads are ignored.
     mapq_cut: u8,
     /// Reads skipped because they carried no query sequence.
@@ -41,7 +44,7 @@ impl ReadGcAccum {
     /// Create an accumulator with the given MAPQ cutoff.
     pub fn new(mapq_cut: u8) -> Self {
         Self {
-            counts: HashMap::new(),
+            counts: FxHashMap::default(),
             mapq_cut,
             missing_sequence: 0,
         }
@@ -195,6 +198,7 @@ pub fn write_gc_r_script(
     // Emit the distribution as rep(values, times=counts) rather than one entry
     // per read: identical to upstream's vector, but linear in the number of
     // distinct GC values instead of the number of reads.
+    let output_prefix = super::common::r_string(output_prefix);
     writeln!(out, "pdf(\"{output_prefix}.GC_plot.pdf\")")?;
     writeln!(
         out,

@@ -8,7 +8,8 @@
 use coitrees::{COITree, Interval, IntervalTree};
 use indexmap::IndexMap;
 use log::debug;
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxHashMap, FxHashSet};
+use std::collections::HashMap;
 
 use crate::gtf::Gene;
 
@@ -206,14 +207,14 @@ fn merge_intervals(intervals: &[(i32, i32)]) -> Vec<(i32, i32)> {
 pub struct QualimapIndex {
     /// Per-chromosome exon COITrees (key = chromosome name).
     /// Individual per-transcript exons — used for coverage tracking.
-    pub exon_trees: HashMap<String, ExonTree>,
+    pub exon_trees: FxHashMap<String, ExonTree>,
     /// Per-chromosome merged exon COITrees (key = chromosome name).
     /// Merged per-gene exons — used for enclosure-based gene assignment.
     /// Matches Qualimap Java's `GenomicRegionSet.addRegion()` which merges
     /// overlapping/abutting exons per gene via `concatenateIntervals()`.
-    pub merged_exon_trees: HashMap<String, MergedExonTree>,
+    pub merged_exon_trees: FxHashMap<String, MergedExonTree>,
     /// Per-chromosome intron COITrees (key = chromosome name).
-    pub intron_trees: HashMap<String, IntronTree>,
+    pub intron_trees: FxHashMap<String, IntronTree>,
     /// All transcript metadata, indexed by a flat transcript ID.
     /// The index is `(gene_idx, transcript_idx)` mapped to a flat position.
     pub transcripts: Vec<TranscriptInfo>,
@@ -229,7 +230,7 @@ pub struct QualimapIndex {
     ///
     /// Positions are stored in Qualimap's coordinate system (1-based, matching
     /// `alignmentStart + posInRead` from Java's SAMRecord).
-    pub junction_locations: HashMap<String, HashSet<i32>>,
+    pub junction_locations: FxHashMap<String, FxHashSet<i32>>,
 }
 
 impl QualimapIndex {
@@ -244,7 +245,7 @@ impl QualimapIndex {
         // Collect exon intervals and intron intervals per chromosome
         let mut exon_intervals: HashMap<String, Vec<Interval<ExonMeta>>> = HashMap::new();
         let mut intron_intervals: HashMap<String, Vec<Interval<IntronMeta>>> = HashMap::new();
-        let mut junction_positions: HashMap<String, HashSet<i32>> = HashMap::new();
+        let mut junction_positions: FxHashMap<String, FxHashSet<i32>> = FxHashMap::default();
         let mut transcripts = Vec::new();
         let mut gene_transcript_ranges = Vec::with_capacity(genes.len());
 
@@ -391,17 +392,17 @@ impl QualimapIndex {
             transcripts.len(),
             gene_transcript_ranges.len()
         );
-        let exon_trees: HashMap<String, ExonTree> = exon_intervals
+        let exon_trees: FxHashMap<String, ExonTree> = exon_intervals
             .into_iter()
             .map(|(chrom, intervals)| (chrom, COITree::new(&intervals)))
             .collect();
 
-        let merged_exon_trees: HashMap<String, MergedExonTree> = merged_exon_intervals
+        let merged_exon_trees: FxHashMap<String, MergedExonTree> = merged_exon_intervals
             .into_iter()
             .map(|(chrom, intervals)| (chrom, COITree::new(&intervals)))
             .collect();
 
-        let intron_trees: HashMap<String, IntronTree> = intron_intervals
+        let intron_trees: FxHashMap<String, IntronTree> = intron_intervals
             .into_iter()
             .map(|(chrom, intervals)| (chrom, COITree::new(&intervals)))
             .collect();
