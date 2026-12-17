@@ -282,6 +282,13 @@ impl BgzfInput {
     /// Switch to `threads` decompression threads (0 = inline), continuing from
     /// the current virtual position so a header that was already read is kept.
     fn set_threads(&mut self, path: &Path, threads: usize) -> Result<()> {
+        // noodles' helper threads are OS threads, which the browser build cannot
+        // start; its rayon workers inflate inline instead.
+        let threads = if cfg!(target_family = "wasm") {
+            0
+        } else {
+            threads
+        };
         let current = match self {
             Self::Inline(_) => 0,
             Self::Threaded { workers, .. } => *workers,

@@ -340,7 +340,7 @@ impl SplitBamAccum {
 /// * `prefix` - Output prefix shown in the `.in.bam` / `.ex.bam` / `.junk.bam` labels
 /// * `path` - File to write
 pub fn write_split_bam_stats(counts: &SplitBamCounts, prefix: &str, path: &Path) -> Result<()> {
-    let out = std::fs::File::create(path)
+    let out = crate::fs::File::create(path)
         .with_context(|| format!("Failed to create split_bam output: {}", path.display()))?;
     let mut out = std::io::BufWriter::new(out);
     let lines = [

@@ -142,7 +142,7 @@ fn ratio_f32(a: u64, b: u64) -> f64 {
 /// * `result` - The computed BAM statistics
 /// * `output_path` - Path to write the stats file
 pub fn write_stats(result: &BamStatResult, output_path: &Path) -> Result<()> {
-    let file = std::fs::File::create(output_path)
+    let file = crate::fs::File::create(output_path)
         .with_context(|| format!("Failed to create stats file: {}", output_path.display()))?;
     let mut out = std::io::BufWriter::new(file);
 

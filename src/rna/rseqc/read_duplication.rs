@@ -40,7 +40,7 @@ pub struct ReadDuplicationResult {
 /// * `histogram` - The duplication histogram to write
 /// * `path` - Output file path
 fn write_histogram(histogram: &DupHistogram, path: &Path) -> Result<()> {
-    let file = std::fs::File::create(path)
+    let file = crate::fs::File::create(path)
         .with_context(|| format!("Failed to create output file: {}", path.display()))?;
     let mut file = std::io::BufWriter::new(file);
 
@@ -113,7 +113,7 @@ fn write_r_script(
     path: &Path,
 ) -> Result<()> {
     use std::io::Write;
-    let f = std::fs::File::create(path)?;
+    let f = crate::fs::File::create(path)?;
     let mut f = std::io::BufWriter::new(f);
 
     let r_stem = super::common::r_string(stem);

@@ -10,7 +10,6 @@
 //! This implements a simplified featureCounts-compatible counting strategy.
 
 use crate::gtf::Gene;
-use crate::io::format_count;
 use crate::rna::bam::{self, FetchDefinition, Read as BamRead};
 use crate::rna::bigwig::GenomeCovAccum;
 use crate::rna::qualimap::QualimapAccum;
@@ -22,7 +21,6 @@ use crate::Strandedness;
 use anyhow::{Context, Result};
 use coitrees::{COITree, Interval, IntervalTree};
 use indexmap::IndexMap;
-use indicatif::ProgressBar;
 use log::{debug, warn};
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -1136,7 +1134,7 @@ fn process_chromosome_batch(
     gene_to_biotype: &[u16],
     num_biotypes: usize,
     fc_options: FeatureCountsOptions,
-    progress: Option<&ProgressBar>,
+    progress: Option<&(dyn Fn(u64) + Sync)>,
     sweep_unmapped: bool,
 ) -> Result<(ChromResult, Option<RseqcAccumulators>)> {
     let mut result = ChromResult::new(num_genes, num_biotypes);
@@ -1188,8 +1186,8 @@ fn process_chromosome_batch(
             // Periodic progress update (approximate, using atomic counter)
             let prev = global_read_counter.fetch_add(1, Ordering::Relaxed);
             if (prev + 1).is_multiple_of(500_000) {
-                if let Some(pb) = progress {
-                    pb.set_message(format!("{} reads processed", format_count(prev + 1)));
+                if let Some(report) = progress {
+                    report(prev + 1);
                 }
             }
 
@@ -1489,6 +1487,7 @@ fn sample_infer_experiment(
 /// * `skip_dup_check` - If true, skip duplicate-flag validation
 /// * `count_genes` - If false, skip gene overlap, featureCounts / dupRadar
 ///   counting and mate pairing; only the other accumulators run
+/// * `progress` - Called with the running read total every 500,000 reads
 #[allow(clippy::too_many_arguments)]
 pub fn count_reads(
     bam_path: &str,
@@ -1508,7 +1507,7 @@ pub fn count_reads(
     bigwig: Option<&crate::config::BigwigConfig>,
     cram_tags: bam::CramTags,
     fc_options: FeatureCountsOptions,
-    progress: Option<&ProgressBar>,
+    progress: Option<&(dyn Fn(u64) + Sync)>,
 ) -> Result<CountResult> {
     // Build gene ID interner for allocation-free lookups in the hot loop
     let interner = GeneIdInterner::from_genes(genes);
@@ -1675,13 +1674,6 @@ pub fn count_reads(
             sweep_worker
         );
 
-        // Configure rayon thread pool
-        let pool = rayon::ThreadPoolBuilder::new()
-            .num_threads(num_workers)
-            .stack_size(crate::rna::bam::READER_THREAD_STACK_SIZE)
-            .build()
-            .context("Failed to build rayon thread pool")?;
-
         // Global read counter for progress logging across threads
         let global_read_counter = AtomicU64::new(0);
 
@@ -1703,8 +1695,8 @@ pub fn count_reads(
             .unwrap_or(0);
 
         // Process chromosome batches in parallel
-        let results: Vec<Result<(ChromResult, Option<RseqcAccumulators>)>> = pool.install(|| {
-            batches
+        crate::io::with_pool(num_workers, || -> Result<_> {
+            let results: Vec<Result<(ChromResult, Option<RseqcAccumulators>)>> = batches
                 .par_iter()
                 .enumerate()
                 .map(|(worker, batch)| {
@@ -1735,15 +1727,13 @@ pub fn count_reads(
                         worker == sweep_worker,
                     )
                 })
-                .collect()
-        });
+                .collect();
 
-        // Merge all chromosome results (both dupRadar and RSeQC), one worker
-        // at a time into the running total, which keeps each hash-map merge a
-        // small map into a large one. Within each step, the gene counts and
-        // the RSeQC accumulators (and the RSeQC tools among themselves) are
-        // merged concurrently.
-        pool.install(|| -> Result<_> {
+            // Merge all chromosome results (both dupRadar and RSeQC), one worker
+            // at a time into the running total, which keeps each hash-map merge a
+            // small map into a large one. Within each step, the gene counts and
+            // the RSeQC accumulators (and the RSeQC tools among themselves) are
+            // merged concurrently.
             let mut merged = ChromResult::new(interner.len(), num_biotypes);
             let mut merged_rseqc: Option<RseqcAccumulators> =
                 rseqc_config.map(|cfg| RseqcAccumulators::new(cfg, rseqc_annotations));
@@ -1759,7 +1749,8 @@ pub fn count_reads(
                 );
             }
             Ok((merged, merged_rseqc))
-        })?
+        })
+        .context("Failed to build rayon thread pool")??
     } else {
         // --- Single-threaded fallback (no index or threads=1) ---
         //
@@ -1809,8 +1800,8 @@ pub fn count_reads(
 
             let prev = global_read_counter.fetch_add(1, Ordering::Relaxed);
             if (prev + 1).is_multiple_of(500_000) {
-                if let Some(pb) = progress {
-                    pb.set_message(format!("{} reads processed", format_count(prev + 1)));
+                if let Some(report) = progress {
+                    report(prev + 1);
                 }
             }
 

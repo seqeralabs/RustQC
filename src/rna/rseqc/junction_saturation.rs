@@ -37,7 +37,7 @@ pub struct SaturationResult {
 pub fn write_r_script(result: &SaturationResult, prefix: &str) -> Result<()> {
     let r_path = format!("{prefix}.junctionSaturation_plot.r");
     let f =
-        std::fs::File::create(&r_path).with_context(|| format!("creating R script: {r_path}"))?;
+        crate::fs::File::create(&r_path).with_context(|| format!("creating R script: {r_path}"))?;
     let mut f = std::io::BufWriter::new(f);
 
     let stem = std::path::Path::new(prefix)
@@ -90,7 +90,7 @@ pub fn write_r_script(result: &SaturationResult, prefix: &str) -> Result<()> {
 
 /// Write a summary text file with junction saturation statistics.
 pub fn write_summary(result: &SaturationResult, path: &str) -> Result<()> {
-    let f = std::fs::File::create(path).with_context(|| format!("creating summary: {path}"))?;
+    let f = crate::fs::File::create(path).with_context(|| format!("creating summary: {path}"))?;
     let mut f = std::io::BufWriter::new(f);
 
     writeln!(

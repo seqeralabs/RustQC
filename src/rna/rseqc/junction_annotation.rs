@@ -128,7 +128,7 @@ fn format_chrom(chrom: &str) -> String {
 ///
 /// Format matches RSeQC's `.junction.xls` output.
 pub fn write_junction_xls(results: &JunctionResults, path: &Path) -> Result<()> {
-    let f = std::fs::File::create(path)
+    let f = crate::fs::File::create(path)
         .with_context(|| format!("Failed to create file: {}", path.display()))?;
     let mut f = std::io::BufWriter::new(f);
 
@@ -161,7 +161,7 @@ pub fn write_junction_xls(results: &JunctionResults, path: &Path) -> Result<()> 
 /// Each junction is represented with 1bp exon blocks flanking the intron,
 /// matching the reference output format.
 pub fn write_junction_bed(results: &JunctionResults, path: &Path) -> Result<()> {
-    let f = std::fs::File::create(path)
+    let f = crate::fs::File::create(path)
         .with_context(|| format!("Failed to create file: {}", path.display()))?;
     let mut f = std::io::BufWriter::new(f);
 
@@ -201,7 +201,7 @@ pub fn write_junction_interact_bed(
     bam_file: &str,
     path: &Path,
 ) -> Result<()> {
-    let f = std::fs::File::create(path)
+    let f = crate::fs::File::create(path)
         .with_context(|| format!("Failed to create file: {}", path.display()))?;
     let mut f = std::io::BufWriter::new(f);
 
@@ -251,7 +251,7 @@ pub fn write_junction_interact_bed(
 ///
 /// Generates two pie charts: splice events and splice junctions.
 pub fn write_junction_plot_r(results: &JunctionResults, prefix: &str, path: &Path) -> Result<()> {
-    let f = std::fs::File::create(path)
+    let f = crate::fs::File::create(path)
         .with_context(|| format!("Failed to create file: {}", path.display()))?;
     let mut f = std::io::BufWriter::new(f);
 
@@ -321,7 +321,7 @@ pub fn write_junction_plot_r(results: &JunctionResults, prefix: &str, path: &Pat
 /// header lines ("Reading reference gene model …", "Load BAM file …") and
 /// footer lines ("Create BED file …", "Create Interact file …").
 pub fn write_summary(results: &JunctionResults, path: &Path, gtf_path: &str) -> Result<()> {
-    let f = std::fs::File::create(path)
+    let f = crate::fs::File::create(path)
         .with_context(|| format!("Failed to create file: {}", path.display()))?;
     let mut f = std::io::BufWriter::new(f);
 

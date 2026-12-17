@@ -19,3 +19,6 @@ pnpm-debug.log*
 
 # macOS-specific files
 .DS_Store
+
+# Browser build output, written by ../web/build.sh
+public/run/pkg/

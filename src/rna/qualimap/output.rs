@@ -264,7 +264,7 @@ fn compute_mean_coverage_histogram(
 /// Format: tab-separated, header line starting with `#`, 100 rows (0.0–99.0).
 /// Values are written with Rust's `Debug` format (shortest round-trip digits, `0.0` for whole numbers).
 fn write_coverage_profile(profile: &[f64; NUM_BINS], path: &Path) -> Result<()> {
-    use std::fs::File;
+    use crate::fs::File;
 
     let f = File::create(path)
         .with_context(|| format!("Failed to create coverage profile: {}", path.display()))?;
@@ -300,7 +300,7 @@ pub fn write_qualimap_results(
 ) -> Result<()> {
     // Auto-detect paired mode from the data
     let paired = result.left_proper_in_pair > 0 || result.right_proper_in_pair > 0;
-    use std::fs;
+    use crate::fs;
 
     fs::create_dir_all(output_dir)
         .with_context(|| format!("Failed to create output dir: {}", output_dir.display()))?;
@@ -557,7 +557,7 @@ fn write_results_file(
     five_three_bias: f64,
     path: &Path,
 ) -> Result<()> {
-    use std::fs::File;
+    use crate::fs::File;
 
     let f = File::create(path).with_context(|| format!("Failed to create {}", path.display()))?;
     let mut f = std::io::BufWriter::new(f);

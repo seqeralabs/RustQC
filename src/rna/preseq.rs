@@ -1229,7 +1229,7 @@ fn quantile(sorted: &[f64], q: f64) -> f64 {
 
 /// Write a skipped-status TSV when the estimator rejects an analysis, without predictions.
 pub fn write_skipped_output(output_path: &Path, reason: &str) -> Result<()> {
-    let mut f = std::fs::File::create(output_path).with_context(|| {
+    let mut f = crate::fs::File::create(output_path).with_context(|| {
         format!(
             "Failed to create preseq skipped-status output: {}",
             output_path.display()
@@ -1264,7 +1264,7 @@ pub fn write_output(
     output_path: &Path,
     confidence_level: f64,
 ) -> Result<()> {
-    let f = std::fs::File::create(output_path)
+    let f = crate::fs::File::create(output_path)
         .with_context(|| format!("Failed to create preseq output: {}", output_path.display()))?;
     let mut f = std::io::BufWriter::new(f);
 

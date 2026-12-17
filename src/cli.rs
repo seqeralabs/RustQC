@@ -542,13 +542,9 @@ pub struct RnaArgs {
     pub bigwig_fragment_size: Option<u32>,
 }
 
-/// Parse command-line arguments and return the Cli struct.
-///
-/// Sets a `long_version` that includes the git commit, build timestamp,
-/// and CPU info line, shown when the user runs `rustqc --version`.
-pub fn parse_args() -> Cli {
-    use clap::FromArgMatches;
-
+/// The `rustqc` command, with a `long_version` that includes the git commit,
+/// build timestamp, and CPU info line, shown when the user runs `rustqc --version`.
+pub fn command() -> clap::Command {
     let long_version: &'static str = Box::leak(
         format!(
             "{} ({}, built {})\n{}",
@@ -559,8 +555,15 @@ pub fn parse_args() -> Cli {
         )
         .into_boxed_str(),
     );
-    let cmd = Cli::command().long_version(long_version);
-    let matches = cmd.get_matches();
+    Cli::command().long_version(long_version)
+}
+
+/// Parse command-line arguments and return the Cli struct.
+#[cfg(not(target_family = "wasm"))]
+pub fn parse_args() -> Cli {
+    use clap::FromArgMatches;
+
+    let matches = command().get_matches();
     Cli::from_arg_matches(&matches).expect("clap arg matching failed")
 }
 

@@ -2,7 +2,7 @@
 //! B+ tree, zlib-compressed bedGraph sections with an R-tree index, and zoom
 //! levels (chosen and summarised the same way) with a total summary.
 
-use std::fs::File;
+use crate::fs::File;
 use std::io::{BufWriter, Seek, SeekFrom, Write};
 use std::path::Path;
 

@@ -1,0 +1,80 @@
+---
+title: Run in your browser
+description: Run RustQC's RNA-Seq quality control on your own BAM files in the browser, without installing anything. Your files stay on your computer.
+tableOfContents: false
+head:
+  - tag: style
+    content: |
+      .main-pane { --sl-content-width: 56rem; }
+---
+
+import RunInBrowser from "../../components/RunInBrowser.astro";
+
+Run `rustqc rna` on this page, without installing anything. Your files are read
+where they are, on your computer, and are never uploaded. Drop in a BAM with its
+index and a GTF, check the options, and press **Run**. The results appear below
+the terminal, ready to open or download.
+
+<RunInBrowser />
+
+## How it works
+
+This page runs the same Rust code as the `rustqc` command line tool, compiled
+to WebAssembly. It is not a simplified version: every tool and option is
+available, and the result files are the same as the CLI's.
+
+- Your files stay on your computer
+  - When you choose files, the browser lets this page read them, nothing more.
+  - RustQC reads each file in small pieces as it needs them, so a BAM file
+    does not have to fit in memory.
+  - No data leaves your computer. The page itself comes from GitHub Pages and
+    uses no other server.
+- It uses several CPU cores
+  - Each run starts a Web Worker, and RustQC runs on as many threads as the
+    **CPU threads** option says, as on the command line: up to 8, or the
+    number of cores your computer has if that is lower.
+  - Threads that share memory need a _cross-origin isolated_ page. GitHub
+    Pages can't send the headers for that, so the first visit installs a small
+    service worker that adds them, and reloads the page once.
+- It can use up to 16 GB of memory
+  - The page uses 64-bit WebAssembly (Memory64), which raises the browser's
+    usual 4 GB limit to 16 GB.
+  - That is enough for a full run on a typical RNA-Seq BAM file.
+- Results stay in the tab until you save them
+  - RustQC writes its results into the browser tab's memory.
+  - View them on this page, download them one by one, or download a zip of
+    the whole results folder.
+  - They are lost when you close or reload this page.
+
+The terminal shows what the CLI prints in a terminal. The command line above
+the output is the equivalent `rustqc` command, so you can copy it to run the
+same analysis on a server.
+
+## Browser support
+
+The page needs WebAssembly Memory64 and shared memory between threads:
+
+- **Chrome and Edge:** version 133 or later.
+- **Firefox:** version 134 or later. Private windows do not allow service
+  workers, so the page cannot run in them.
+- **Safari:** not supported yet, because it has no Memory64.
+
+## Speed and limits
+
+- **Speed:** a run takes about twice as long as the command line tool with the
+  same number of threads. In one test, 45 million reads with every tool took
+  52 s in Chrome and 29 s on the command line.
+- **Memory:** a run can use at most 16 GB, results included. Very large BAM
+  files with every tool enabled can run out. Select fewer tools, or use the
+  command line.
+- **Zip download:** the results zip must be smaller than 4 GB. Download larger
+  files, such as bigWig tracks, one by one.
+- **Small numerical differences:** the browser's maths functions can differ
+  from your computer's in the last bit. A few values, such as the dupRadar fit
+  and TIN scores, can differ from the CLI's at about the 14th significant
+  digit. Plot images look identical but are encoded differently.
+- **No config file search:** a config file is used only when you add it to the
+  files.
+
+For many samples, or as part of a pipeline, [install RustQC](../getting-started/installation/)
+and run it on the command line.

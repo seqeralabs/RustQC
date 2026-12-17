@@ -33,7 +33,7 @@ pub fn write_bigwig_tracks(
     scale: f32,
     bga: bool,
 ) -> Result<Vec<(BigwigTrack, PathBuf, bool)>> {
-    std::fs::create_dir_all(outdir).with_context(|| {
+    crate::fs::create_dir_all(outdir).with_context(|| {
         format!(
             "Failed to create bigwig output directory: {}",
             outdir.display()
@@ -41,23 +41,18 @@ pub fn write_bigwig_tracks(
     })?;
     // Each track is written by its own single-threaded writer, so write them
     // side by side (at most three, like the dupRadar plot threads).
-    std::thread::scope(|s| {
-        let handles: Vec<_> = result
-            .tracks
-            .iter()
-            .map(|track| {
-                s.spawn(move || {
-                    let path = outdir.join(track_file_name(sample_name, track.track));
-                    let written = write_track(&path, track, &result.chrom_sizes, scale, bga)?;
-                    Ok((track.track, path, written))
-                })
+    let tasks: Vec<crate::io::Task<'_, Result<_>>> = result
+        .tracks
+        .iter()
+        .map(|track| -> crate::io::Task<'_, Result<_>> {
+            Box::new(move || {
+                let path = outdir.join(track_file_name(sample_name, track.track));
+                let written = write_track(&path, track, &result.chrom_sizes, scale, bga)?;
+                Ok((track.track, path, written))
             })
-            .collect();
-        handles
-            .into_iter()
-            .map(|h| h.join().expect("bigWig writer thread panicked"))
-            .collect()
-    })
+        })
+        .collect();
+    crate::io::run_parallel(tasks)?.into_iter().collect()
 }
 
 fn write_track(

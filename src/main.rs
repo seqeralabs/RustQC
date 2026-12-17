@@ -11,9 +11,24 @@
 //! nf-core/rnaseq-compatible bigWig coverage tracks.
 //! Individual tools can be disabled via the YAML config file.
 
+// The browser build has no stderr; terminal output goes to the page instead.
+#[cfg(target_family = "wasm")]
+macro_rules! eprintln {
+    () => {
+        $crate::web::print_line(String::new())
+    };
+    ($($arg:tt)*) => {
+        $crate::web::print_line(format!($($arg)*))
+    };
+}
+
 mod citations;
 mod cli;
 mod ui;
+#[cfg(target_family = "wasm")]
+mod web;
+#[cfg(target_family = "wasm")]
+use web::console;
 
 use anyhow::{ensure, Context, Result};
 use clap::ValueEnum;
@@ -22,7 +37,10 @@ use log::debug;
 use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+#[cfg(not(target_family = "wasm"))]
 use std::time::Instant;
+#[cfg(target_family = "wasm")]
+use web_time::Instant;
 
 use rustqc::config::Tool;
 use rustqc::io::{format_count, format_duration, format_pct, remove_stale_file};
@@ -40,13 +58,21 @@ fn format_utc_now() -> String {
         .to_string()
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn main() -> Result<()> {
     // Guard against running a SIMD-optimized binary on incompatible hardware.
     // Must run before any auto-vectorized code to prevent SIGILL.
     cpu::check_cpu_compat()?;
 
-    let cli = cli::parse_args();
+    run(cli::parse_args())
+}
 
+/// The browser build starts through [`web::run`] instead.
+#[cfg(target_family = "wasm")]
+fn main() {}
+
+/// Set up logging and terminal output for `cli`, then run its subcommand.
+fn run(cli: cli::Cli) -> Result<()> {
     // Determine verbosity from CLI flags
     let verbosity = match &cli.command {
         cli::Commands::Rna(args) if args.quiet => Verbosity::Quiet,
@@ -61,9 +87,12 @@ fn main() -> Result<()> {
         Verbosity::Normal => "warn",
         Verbosity::Verbose => "debug",
     };
+    #[cfg(not(target_family = "wasm"))]
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(log_level))
         .format_timestamp(None)
         .init();
+    #[cfg(target_family = "wasm")]
+    web::init_logger(log_level);
 
     let ui = Ui::new(verbosity);
 
@@ -623,7 +652,7 @@ fn run_rna(args: cli::RnaArgs, ui: &Ui) -> Result<()> {
 
     // Create output directory
     let outdir = Path::new(&args.outdir);
-    std::fs::create_dir_all(outdir)
+    rustqc::fs::create_dir_all(outdir)
         .with_context(|| format!("Failed to create output directory: {}", outdir.display()))?;
 
     // Determine if biotype attribute was found in the GTF
@@ -692,13 +721,7 @@ fn run_rna(args: cli::RnaArgs, ui: &Ui) -> Result<()> {
         )]
     } else {
         // Multiple files: process in parallel with a dedicated rayon pool
-        let pool = rayon::ThreadPoolBuilder::new()
-            .num_threads(n_parallel)
-            .stack_size(crate::rna::bam::READER_THREAD_STACK_SIZE)
-            .build()
-            .context("Failed to create rayon thread pool for parallel BAM processing")?;
-
-        pool.install(|| {
+        rustqc::io::with_pool(n_parallel, || {
             args.input
                 .par_iter()
                 .map(|bam_path| {
@@ -709,6 +732,7 @@ fn run_rna(args: cli::RnaArgs, ui: &Ui) -> Result<()> {
                 })
                 .collect()
         })
+        .context("Failed to create rayon thread pool for parallel BAM processing")?
     };
 
     // Collect results for summary
@@ -789,7 +813,7 @@ fn run_rna(args: cli::RnaArgs, ui: &Ui) -> Result<()> {
             } else {
                 Path::new(json_path).to_path_buf()
             };
-            std::fs::write(&path, &json)
+            rustqc::fs::write(&path, &json)
                 .with_context(|| format!("Failed to write JSON summary to {}", path.display()))?;
             ui.output_item("JSON summary", &path.display().to_string());
         }
@@ -1195,6 +1219,7 @@ fn process_single_bam(
     ui.blank();
     ui.section(&format!("Processing {}", bam_path));
     let pb = ui.progress_bar();
+    let report_progress = |n: u64| pb.set_message(format!("{} reads processed", format_count(n)));
     let count_start = Instant::now();
     let mut count_result = rna::dupradar::counting::count_reads(
         bam_path,
@@ -1225,7 +1250,7 @@ fn process_single_bam(
             count_multi_mapping: config.featurecounts.count_multi_mapping,
             count_multi_overlapping: config.featurecounts.count_multi_overlapping,
         },
-        Some(&pb),
+        Some(&report_progress),
     )?;
     let count_duration = count_start.elapsed();
     ui.finish_progress(&pb, count_result.stat_total_reads, count_duration);
@@ -1253,6 +1278,8 @@ fn process_single_bam(
         ));
         qm_index.hold_pairs_without_nh = true;
         let pb = ui.progress_bar();
+        let report_progress =
+            |n: u64| pb.set_message(format!("{} reads processed", format_count(n)));
         let start = Instant::now();
         let regrouped = rna::dupradar::counting::count_reads(
             bam_path,
@@ -1272,7 +1299,7 @@ fn process_single_bam(
             None,
             rna::bam::CramTags::NONE,
             rna::dupradar::counting::FeatureCountsOptions::default(),
-            Some(&pb),
+            Some(&report_progress),
         )?;
         ui.finish_progress(&pb, regrouped.stat_total_reads, start.elapsed());
         count_result.qualimap = regrouped.qualimap;
@@ -1357,7 +1384,7 @@ fn process_single_bam(
     // === featureCounts outputs ===
     ui.section("Writing outputs...");
     if config.any_featurecounts_output() || (params.biotype_in_gtf && config.any_biotype_output()) {
-        std::fs::create_dir_all(&fc_dir).with_context(|| {
+        rustqc::fs::create_dir_all(&fc_dir).with_context(|| {
             format!(
                 "Failed to create featurecounts output directory: {}",
                 fc_dir.display()
@@ -1454,7 +1481,7 @@ fn process_single_bam(
     let mut dupradar_genes_with_dups: u64 = 0;
 
     if config.any_dupradar_output() {
-        std::fs::create_dir_all(&dr_dir).with_context(|| {
+        rustqc::fs::create_dir_all(&dr_dir).with_context(|| {
             format!(
                 "Failed to create dupradar output directory: {}",
                 dr_dir.display()
@@ -1554,69 +1581,38 @@ fn process_single_bam(
             });
 
             let sample_name_str = sample_name.as_str();
-            std::thread::scope(|s| -> Result<()> {
-                // Density scatter plot (only if fit succeeded and enabled)
-                let density_handle = if config.dupradar.density_scatter_plot {
-                    fit_ok.as_ref().map(|fit| {
-                        let dm_ref = &dup_matrix;
-                        let thresh = rpkm_threshold_rpk;
-                        let path = &density_path;
-                        s.spawn(move || {
-                            rna::dupradar::plots::density_scatter_plot(
-                                dm_ref,
-                                fit,
-                                thresh,
-                                rpkm_threshold,
-                                sample_name_str,
-                                path,
-                            )
-                        })
-                    })
-                } else {
-                    None
-                };
-
-                // Boxplot
-                let boxplot_handle = if config.dupradar.boxplot {
-                    let dm_ref = &dup_matrix;
-                    let path = &boxplot_path;
-                    Some(s.spawn(move || {
-                        rna::dupradar::plots::duprate_boxplot(dm_ref, sample_name_str, path)
-                    }))
-                } else {
-                    None
-                };
-
-                // Histogram
-                let histogram_handle = if config.dupradar.expression_histogram {
-                    let dm_ref = &dup_matrix;
-                    let path = &histogram_path;
-                    Some(s.spawn(move || {
-                        rna::dupradar::plots::expression_histogram(dm_ref, sample_name_str, path)
-                    }))
-                } else {
-                    None
-                };
-
-                // Collect results
-                if let Some(handle) = density_handle {
-                    handle
-                        .join()
-                        .map_err(|_| anyhow::anyhow!("density scatter plot thread panicked"))??;
+            let dm_ref = &dup_matrix;
+            let mut plots: Vec<rustqc::io::Task<'_, Result<()>>> = Vec::new();
+            if config.dupradar.density_scatter_plot {
+                if let Some(fit) = fit_ok.as_ref() {
+                    let path = &density_path;
+                    plots.push(Box::new(move || {
+                        rna::dupradar::plots::density_scatter_plot(
+                            dm_ref,
+                            fit,
+                            rpkm_threshold_rpk,
+                            rpkm_threshold,
+                            sample_name_str,
+                            path,
+                        )
+                    }));
                 }
-                if let Some(handle) = boxplot_handle {
-                    handle
-                        .join()
-                        .map_err(|_| anyhow::anyhow!("boxplot thread panicked"))??;
-                }
-                if let Some(handle) = histogram_handle {
-                    handle
-                        .join()
-                        .map_err(|_| anyhow::anyhow!("histogram thread panicked"))??;
-                }
-
-                Ok(())
-            })?;
+            }
+            if config.dupradar.boxplot {
+                let path = &boxplot_path;
+                plots.push(Box::new(move || {
+                    rna::dupradar::plots::duprate_boxplot(dm_ref, sample_name_str, path)
+                }));
+            }
+            if config.dupradar.expression_histogram {
+                let path = &histogram_path;
+                plots.push(Box::new(move || {
+                    rna::dupradar::plots::expression_histogram(dm_ref, sample_name_str, path)
+                }));
+            }
+            rustqc::io::run_parallel(plots)?
+                .into_iter()
+                .collect::<Result<()>>()?;
 
             let plots_dir = dr_dir.display().to_string();
             written_outputs.push(("dupRadar plots".into(), plots_dir));
@@ -2324,6 +2320,6 @@ fn write_rseqc_outputs(
 
 /// Create an output directory, naming it in the error.
 fn create_out_dir(dir: &Path) -> Result<()> {
-    std::fs::create_dir_all(dir)
+    rustqc::fs::create_dir_all(dir)
         .with_context(|| format!("Failed to create output directory: {}", dir.display()))
 }

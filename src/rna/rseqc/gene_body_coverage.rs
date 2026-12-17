@@ -329,7 +329,7 @@ pub fn write_gene_body_coverage(
     sample_name: &str,
     output_path: &Path,
 ) -> Result<()> {
-    let out = std::fs::File::create(output_path).with_context(|| {
+    let out = crate::fs::File::create(output_path).with_context(|| {
         format!(
             "Failed to create gene body coverage file: {}",
             output_path.display()
@@ -375,7 +375,7 @@ pub fn write_gene_body_r_script(
     output_prefix: &str,
     output_path: &Path,
 ) -> Result<()> {
-    let out = std::fs::File::create(output_path).with_context(|| {
+    let out = crate::fs::File::create(output_path).with_context(|| {
         format!(
             "Failed to create gene body coverage R script: {}",
             output_path.display()
