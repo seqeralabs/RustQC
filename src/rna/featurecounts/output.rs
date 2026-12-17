@@ -29,7 +29,7 @@ pub fn write_counts_file(
     bam_path: &str,
     command_line: &str,
 ) -> Result<()> {
-    let file = std::fs::File::create(path)?;
+    let file = crate::fs::File::create(path)?;
     let mut w = std::io::BufWriter::new(file);
 
     // Line 1: comment header with program info (matches featureCounts format)
@@ -104,7 +104,7 @@ pub fn write_counts_file(
 /// behaviour), since this summary accompanies the gene-level counts file.
 /// Biotype-level stats are reported separately via the biotype counts outputs.
 pub fn write_summary_file(path: &Path, counts: &CountResult, bam_path: &str) -> Result<()> {
-    let file = std::fs::File::create(path)?;
+    let file = crate::fs::File::create(path)?;
     let mut w = std::io::BufWriter::new(file);
 
     let bam_name = Path::new(bam_path)
@@ -142,7 +142,7 @@ pub fn write_summary_file(path: &Path, counts: &CountResult, bam_path: &str) -> 
 /// behaviour). Reads overlapping multiple genes of the same biotype are Assigned,
 /// not Ambiguous, because they map to a single biotype meta-feature.
 pub fn write_biotype_summary_file(path: &Path, counts: &CountResult, bam_path: &str) -> Result<()> {
-    let file = std::fs::File::create(path)?;
+    let file = crate::fs::File::create(path)?;
     let mut w = std::io::BufWriter::new(file);
 
     let bam_name = Path::new(bam_path)
@@ -199,7 +199,7 @@ pub fn aggregate_biotype_counts(counts: &CountResult) -> IndexMap<String, u64> {
 ///
 /// Two columns: biotype name and count, tab-separated.
 pub fn write_biotype_counts(path: &Path, biotype_counts: &IndexMap<String, u64>) -> Result<()> {
-    let file = std::fs::File::create(path)?;
+    let file = crate::fs::File::create(path)?;
     let mut w = std::io::BufWriter::new(file);
 
     writeln!(w, "Biotype\tCount")?;
@@ -216,7 +216,7 @@ pub fn write_biotype_counts(path: &Path, biotype_counts: &IndexMap<String, u64>)
 /// This matches the format used by the nf-core/rnaseq pipeline's
 /// `MULTIQC_CUSTOM_BIOTYPE` process.
 pub fn write_biotype_counts_mqc(path: &Path, biotype_counts: &IndexMap<String, u64>) -> Result<()> {
-    let file = std::fs::File::create(path)?;
+    let file = crate::fs::File::create(path)?;
     let mut w = std::io::BufWriter::new(file);
 
     // MultiQC YAML header
@@ -256,7 +256,7 @@ pub fn write_biotype_rrna_mqc(
     total_assigned: u64,
     sample_name: &str,
 ) -> Result<()> {
-    let file = std::fs::File::create(path)?;
+    let file = crate::fs::File::create(path)?;
     let mut w = std::io::BufWriter::new(file);
 
     let rrna_count = biotype_counts.get("rRNA").copied().unwrap_or(0);

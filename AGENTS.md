@@ -61,14 +61,17 @@ cargo test --test integration_test test_intercept_slope_match
 
 ```
 src/
-  lib.rs            — Library root: exposes config, cpu, gtf, io, rna, summary and `Strandedness`
+  lib.rs            — Library root: exposes config, cpu, fs, gtf, io, rna, summary and `Strandedness`
   main.rs           — Binary entry point: `run_rna` pipeline orchestrator, dispatches subcommands
   cli.rs            — CLI argument parsing (clap derive, subcommand structure; binary only)
   ui.rs             — Terminal UI: styled output, progress bars, verbosity (binary only)
+  web.rs            — Browser entry point and console/indicatif stand-ins (binary, wasm only)
   citations.rs      — CITATIONS.md generation (binary only)
   config.rs         — YAML configuration loading (serde), nested tool configs
   cpu.rs            — CPU feature detection and binary target identification
-  io.rs             — Shared I/O utilities (gzip-transparent file reading)
+  io.rs             — Shared I/O utilities (gzip-transparent file reading, thread pool helpers)
+  fs/               — Every file read or written: `std::fs` natively, blob-URL inputs and
+                      in-memory outputs in the browser build (web.rs)
   gtf.rs            — GTF annotation file parser (with configurable attribute extraction)
   summary.rs        — Machine-readable JSON summary output
   rna/
@@ -77,6 +80,7 @@ src/
     bam/            — BAM/SAM/CRAM layer on noodles with a rust-htslib-shaped API
                       (align_header, align_record, cigar, io, md_nm, writer)
     fonts.rs        — Bundled DejaVu Sans for plot text
+    plot_file.rs    — `write_png` / `write_svg`: every plot is written through these
     dupradar/
       mod.rs        — Re-exports counting, dupmatrix, fitting, plots
       counting.rs   — BAM read counting engine (largest module)
@@ -123,6 +127,8 @@ src/
       stats.rs              — samtools stats full output (SN + all histogram sections)
       stats_coverage.rs     — COV section of samtools stats
       tin.rs                — TIN (Transcript Integrity Number) analysis
+web/                 — Browser build script and notes (see web/README.md); the page
+                       itself is docs/src/content/docs/run.mdx
 tests/
   integration_test.rs  — Integration tests that run the binary and compare against
                          R dupRadar and upstream-tool reference outputs
@@ -316,6 +322,16 @@ forwarded to `count_reads()` as the `skip_dup_check: bool` parameter), and when 
 is not running (only dupRadar needs duplicate-marked input).
 
 ## Notes for Agents
+
+- RustQC also builds for the browser (`wasm64-unknown-unknown`, nightly, `./web/build.sh`;
+  see `web/README.md`; it runs on the docs site's `/run/` page). To keep that build working, library and binary code must:
+  open and create files through `crate::fs` (`rustqc::fs` in the binary), never
+  `std::fs` (tests may use `std::fs`); write plots with `rna::plot_file::{write_png,
+  write_svg}`, not plotters' path-based backends; get threads from
+  `io::with_pool` / `io::run_parallel` rather than `ThreadPoolBuilder` or
+  `std::thread`; and use noodles' reader-based constructors (`build_from_reader`,
+  `bai::io::Reader`) rather than its `fs` helpers or `build_from_path`.
+  Check with `cargo +nightly build --release --target wasm64-unknown-unknown -Z build-std=panic_abort,std`.
 
 - A `.pre-commit-config.yaml` is provided for local git hooks (fmt, clippy, file hygiene).
   Use [prek](https://github.com/j178/prek) (`prek install`) or the original

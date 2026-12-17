@@ -11,6 +11,7 @@ pub mod bigwig;
 pub mod dupradar;
 pub mod featurecounts;
 pub(crate) mod fonts;
+pub(crate) mod plot_file;
 pub mod preseq;
 pub mod qualimap;
 #[doc(hidden)]

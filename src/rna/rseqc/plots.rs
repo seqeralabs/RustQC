@@ -4,11 +4,10 @@
 //! R script intermediate step. Visual output matches the original RSeQC Python
 //! tool plots as closely as possible.
 
-use crate::rna::fonts::TextBackend;
+use crate::rna::plot_file::{write_png, write_svg};
 use anyhow::{Context, Result};
 use log::debug;
 use plotters::prelude::*;
-use plotters_svg::SVGBackend;
 use std::path::Path;
 
 use super::gene_body_coverage::GeneBodyCoverageResult;
@@ -65,36 +64,35 @@ pub fn inner_distance_plot(
 ) -> Result<()> {
     // PNG (high-res)
     {
-        let root = TextBackend::new(BitMapBackend::new(output_path, (s(WIDTH), s(HEIGHT))))
-            .into_drawing_area();
-        render_inner_distance(
-            &root,
-            result,
-            step,
-            lower_bound,
-            upper_bound,
-            sample_name,
-            SCALE as f64,
-        )?;
-        root.present()
-            .context("Failed to write inner distance PNG")?;
+        write_png(output_path, (s(WIDTH), s(HEIGHT)), |root| {
+            render_inner_distance(
+                root,
+                result,
+                step,
+                lower_bound,
+                upper_bound,
+                sample_name,
+                SCALE as f64,
+            )
+        })
+        .context("Failed to write inner distance PNG")?;
     }
 
     // SVG
     let svg_path = output_path.with_extension("svg");
     {
-        let root = SVGBackend::new(&svg_path, (WIDTH, HEIGHT)).into_drawing_area();
-        render_inner_distance(
-            &root,
-            result,
-            step,
-            lower_bound,
-            upper_bound,
-            sample_name,
-            1.0,
-        )?;
-        root.present()
-            .context("Failed to write inner distance SVG")?;
+        write_svg(&svg_path, (WIDTH, HEIGHT), |root| {
+            render_inner_distance(
+                root,
+                result,
+                step,
+                lower_bound,
+                upper_bound,
+                sample_name,
+                1.0,
+            )
+        })
+        .context("Failed to write inner distance SVG")?;
     }
 
     debug!("Wrote inner distance plot: {}", output_path.display());
@@ -397,25 +395,24 @@ pub fn junction_annotation_plot(
 
         // PNG
         {
-            let root = TextBackend::new(BitMapBackend::new(events_path, (s(WIDTH), s(HEIGHT))))
-                .into_drawing_area();
-            render_pie_chart(
-                &root,
-                "Splicing Events",
-                sample_name,
-                &events_slices,
-                SCALE as f64,
-            )?;
-            root.present()
-                .context("Failed to write splice events PNG")?;
+            write_png(events_path, (s(WIDTH), s(HEIGHT)), |root| {
+                render_pie_chart(
+                    root,
+                    "Splicing Events",
+                    sample_name,
+                    &events_slices,
+                    SCALE as f64,
+                )
+            })
+            .context("Failed to write splice events PNG")?;
         }
         // SVG
         {
             let svg_path = events_path.with_extension("svg");
-            let root = SVGBackend::new(&svg_path, (WIDTH, HEIGHT)).into_drawing_area();
-            render_pie_chart(&root, "Splicing Events", sample_name, &events_slices, 1.0)?;
-            root.present()
-                .context("Failed to write splice events SVG")?;
+            write_svg(&svg_path, (WIDTH, HEIGHT), |root| {
+                render_pie_chart(root, "Splicing Events", sample_name, &events_slices, 1.0)
+            })
+            .context("Failed to write splice events SVG")?;
         }
 
         debug!("Wrote splice events plot: {}", events_png);
@@ -446,31 +443,30 @@ pub fn junction_annotation_plot(
 
         // PNG
         {
-            let root = TextBackend::new(BitMapBackend::new(junctions_path, (s(WIDTH), s(HEIGHT))))
-                .into_drawing_area();
-            render_pie_chart(
-                &root,
-                "Splicing Junctions",
-                sample_name,
-                &junctions_slices,
-                SCALE as f64,
-            )?;
-            root.present()
-                .context("Failed to write splice junctions PNG")?;
+            write_png(junctions_path, (s(WIDTH), s(HEIGHT)), |root| {
+                render_pie_chart(
+                    root,
+                    "Splicing Junctions",
+                    sample_name,
+                    &junctions_slices,
+                    SCALE as f64,
+                )
+            })
+            .context("Failed to write splice junctions PNG")?;
         }
         // SVG
         {
             let svg_path = junctions_path.with_extension("svg");
-            let root = SVGBackend::new(&svg_path, (WIDTH, HEIGHT)).into_drawing_area();
-            render_pie_chart(
-                &root,
-                "Splicing Junctions",
-                sample_name,
-                &junctions_slices,
-                1.0,
-            )?;
-            root.present()
-                .context("Failed to write splice junctions SVG")?;
+            write_svg(&svg_path, (WIDTH, HEIGHT), |root| {
+                render_pie_chart(
+                    root,
+                    "Splicing Junctions",
+                    sample_name,
+                    &junctions_slices,
+                    1.0,
+                )
+            })
+            .context("Failed to write splice junctions SVG")?;
         }
 
         debug!("Wrote splice junctions plot: {}", junctions_png);
@@ -672,20 +668,19 @@ pub fn junction_saturation_plot(
 ) -> Result<()> {
     // PNG (high-res)
     {
-        let root = TextBackend::new(BitMapBackend::new(output_path, (s(WIDTH), s(HEIGHT))))
-            .into_drawing_area();
-        render_junction_saturation(&root, result, sample_name, SCALE as f64)?;
-        root.present()
-            .context("Failed to write junction saturation PNG")?;
+        write_png(output_path, (s(WIDTH), s(HEIGHT)), |root| {
+            render_junction_saturation(root, result, sample_name, SCALE as f64)
+        })
+        .context("Failed to write junction saturation PNG")?;
     }
 
     // SVG
     let svg_path = output_path.with_extension("svg");
     {
-        let root = SVGBackend::new(&svg_path, (WIDTH, HEIGHT)).into_drawing_area();
-        render_junction_saturation(&root, result, sample_name, 1.0)?;
-        root.present()
-            .context("Failed to write junction saturation SVG")?;
+        write_svg(&svg_path, (WIDTH, HEIGHT), |root| {
+            render_junction_saturation(root, result, sample_name, 1.0)
+        })
+        .context("Failed to write junction saturation SVG")?;
     }
 
     debug!("Wrote junction saturation plot: {}", output_path.display());
@@ -941,20 +936,19 @@ pub fn read_duplication_plot(
 ) -> Result<()> {
     // PNG (high-res)
     {
-        let root = TextBackend::new(BitMapBackend::new(output_path, (s(WIDTH), s(HEIGHT))))
-            .into_drawing_area();
-        render_read_duplication(&root, result, sample_name, SCALE as f64)?;
-        root.present()
-            .context("Failed to write read duplication PNG")?;
+        write_png(output_path, (s(WIDTH), s(HEIGHT)), |root| {
+            render_read_duplication(root, result, sample_name, SCALE as f64)
+        })
+        .context("Failed to write read duplication PNG")?;
     }
 
     // SVG
     let svg_path = output_path.with_extension("svg");
     {
-        let root = SVGBackend::new(&svg_path, (WIDTH, HEIGHT)).into_drawing_area();
-        render_read_duplication(&root, result, sample_name, 1.0)?;
-        root.present()
-            .context("Failed to write read duplication SVG")?;
+        write_svg(&svg_path, (WIDTH, HEIGHT), |root| {
+            render_read_duplication(root, result, sample_name, 1.0)
+        })
+        .context("Failed to write read duplication SVG")?;
     }
 
     debug!("Wrote read duplication plot: {}", output_path.display());
@@ -1316,19 +1310,18 @@ pub fn gene_body_coverage_plot(
     output_path: &Path,
 ) -> Result<()> {
     {
-        let root = TextBackend::new(BitMapBackend::new(output_path, (s(WIDTH), s(HEIGHT))))
-            .into_drawing_area();
-        render_gene_body_coverage(&root, result, sample_name, SCALE as f64)?;
-        root.present()
-            .context("Failed to write gene body coverage PNG")?;
+        write_png(output_path, (s(WIDTH), s(HEIGHT)), |root| {
+            render_gene_body_coverage(root, result, sample_name, SCALE as f64)
+        })
+        .context("Failed to write gene body coverage PNG")?;
     }
 
     let svg_path = output_path.with_extension("svg");
     {
-        let root = SVGBackend::new(&svg_path, (WIDTH, HEIGHT)).into_drawing_area();
-        render_gene_body_coverage(&root, result, sample_name, 1.0)?;
-        root.present()
-            .context("Failed to write gene body coverage SVG")?;
+        write_svg(&svg_path, (WIDTH, HEIGHT), |root| {
+            render_gene_body_coverage(root, result, sample_name, 1.0)
+        })
+        .context("Failed to write gene body coverage SVG")?;
     }
 
     debug!("Wrote gene body coverage plot: {}", output_path.display());
@@ -1404,17 +1397,18 @@ where
 /// * `output_path` - PNG output path (the SVG uses the same stem)
 pub fn read_gc_plot(result: &ReadGcResult, sample_name: &str, output_path: &Path) -> Result<()> {
     {
-        let root = TextBackend::new(BitMapBackend::new(output_path, (s(WIDTH), s(HEIGHT))))
-            .into_drawing_area();
-        render_read_gc(&root, result, sample_name, SCALE as f64)?;
-        root.present().context("Failed to write read GC PNG")?;
+        write_png(output_path, (s(WIDTH), s(HEIGHT)), |root| {
+            render_read_gc(root, result, sample_name, SCALE as f64)
+        })
+        .context("Failed to write read GC PNG")?;
     }
 
     let svg_path = output_path.with_extension("svg");
     {
-        let root = SVGBackend::new(&svg_path, (WIDTH, HEIGHT)).into_drawing_area();
-        render_read_gc(&root, result, sample_name, 1.0)?;
-        root.present().context("Failed to write read GC SVG")?;
+        write_svg(&svg_path, (WIDTH, HEIGHT), |root| {
+            render_read_gc(root, result, sample_name, 1.0)
+        })
+        .context("Failed to write read GC SVG")?;
     }
 
     debug!("Wrote read GC plot: {}", output_path.display());

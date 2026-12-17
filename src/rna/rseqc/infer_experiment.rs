@@ -10,7 +10,6 @@ use anyhow::{Context, Result};
 use indexmap::IndexMap;
 use log::debug;
 use rustc_hash::FxHashMap;
-use std::fs;
 use std::io::Write;
 use std::path::Path;
 
@@ -193,7 +192,7 @@ pub fn write_infer_experiment<P: AsRef<Path>>(
     output_path: P,
 ) -> Result<()> {
     let output_path = output_path.as_ref();
-    let writer = fs::File::create(output_path)
+    let writer = crate::fs::File::create(output_path)
         .with_context(|| format!("Failed to create output file: {}", output_path.display()))?;
     let mut writer = std::io::BufWriter::new(writer);
 
@@ -363,7 +362,7 @@ mod tests {
             "rustqc-infer-unknown-{}-{nonce}",
             std::process::id()
         ));
-        fs::create_dir(&root).unwrap();
+        std::fs::create_dir(&root).unwrap();
         for (library_type, total_sampled) in [("Undetermined", 0), ("Mixture", 2)] {
             let result = InferExperimentResult {
                 total_sampled,
@@ -374,9 +373,12 @@ mod tests {
             };
             let path = root.join(format!("{library_type}.txt"));
             write_infer_experiment(&result, &path).unwrap();
-            assert_eq!(fs::read(path).unwrap(), b"Unknown Data type\n".to_vec());
+            assert_eq!(
+                std::fs::read(path).unwrap(),
+                b"Unknown Data type\n".to_vec()
+            );
         }
-        fs::remove_dir_all(root).unwrap();
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     /// Helper to create a simple Gene for testing.

@@ -4,6 +4,9 @@
 //! runtime CPU feature detection, upgrade hints when a faster binary is available,
 //! and a startup compatibility guard to prevent SIGILL on mismatched binaries.
 
+// Feature detection is x86_64/aarch64 only, leaving the wasm build nothing to detect.
+#![cfg_attr(target_family = "wasm", allow(unused_imports, unused_mut))]
+
 use anyhow::{bail, Result};
 
 // ============================================================================

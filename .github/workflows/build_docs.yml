@@ -44,6 +44,21 @@ jobs:
       - name: Install dependencies
         run: npm ci
         working-directory: ${{ env.BUILD_PATH }}
+
+      # The "Run in your browser" page serves the WebAssembly build of RustQC.
+      - name: Install Rust nightly toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: nightly
+          components: rust-src
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # The CLI must match the wasm-bindgen version in Cargo.lock.
+      - name: Install wasm-bindgen
+        run: |
+          version=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"$/\1/p')
+          cargo install wasm-bindgen-cli --version "$version" --locked
+      - name: Build RustQC for the browser
+        run: ./web/build.sh
       - name: Build with Astro
         env:
           PAGES_ORIGIN: ${{ steps.pages.outputs.origin }}

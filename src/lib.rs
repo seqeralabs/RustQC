@@ -76,6 +76,8 @@ use serde::Deserialize;
 pub mod config;
 #[doc(hidden)]
 pub mod cpu;
+#[doc(hidden)]
+pub mod fs;
 pub mod gtf;
 #[doc(hidden)]
 pub mod io;

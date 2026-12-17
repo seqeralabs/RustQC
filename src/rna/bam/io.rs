@@ -1,7 +1,7 @@
 //! BAM/SAM/CRAM readers with a rust-htslib-compatible API.
 
+use crate::fs::File;
 use std::collections::{HashMap, HashSet};
-use std::fs::File;
 use std::io::BufRead;
 use std::num::NonZero;
 use std::path::{Path, PathBuf};
@@ -72,7 +72,7 @@ static BUILT_FASTA_INDEXES: OnceLock<Mutex<HashMap<PathBuf, noodles_fasta::fai::
     OnceLock::new();
 
 fn built_fasta_index(path: &Path) -> Result<noodles_fasta::fai::Index> {
-    let key = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let key = crate::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let mut indexes = BUILT_FASTA_INDEXES
         .get_or_init(|| Mutex::new(HashMap::new()))
         .lock()
@@ -80,10 +80,46 @@ fn built_fasta_index(path: &Path) -> Result<noodles_fasta::fai::Index> {
     if let Some(index) = indexes.get(&key) {
         return Ok(index.clone());
     }
-    let index = noodles_fasta::fs::index(path)
+    let index = index_fasta(path)
         .with_context(|| format!("failed to index reference FASTA {}", path.display()))?;
     indexes.insert(key, index.clone());
     Ok(index)
+}
+
+/// `noodles_fasta::fs::index`, reading through [`crate::fs`].
+fn index_fasta(path: &Path) -> std::io::Result<noodles_fasta::fai::Index> {
+    let mut indexer = noodles_fasta::io::Indexer::new(std::io::BufReader::new(File::open(path)?));
+    let mut records = Vec::new();
+    while let Some(record) = indexer.index_record()? {
+        records.push(record);
+    }
+    Ok(noodles_fasta::fai::Index::from(records))
+}
+
+/// noodles' indexed FASTA `build_from_path`, reading through [`crate::fs`]:
+/// the `.fai` (unless given) and, for bgzipped FASTA, the `.gzi` come from
+/// beside `path`.
+fn open_indexed_fasta(
+    path: &Path,
+    index: Option<noodles_fasta::fai::Index>,
+) -> std::io::Result<noodles_fasta::io::IndexedReader<noodles_fasta::io::BufReader<File>>> {
+    let index = match index {
+        Some(index) => index,
+        None => noodles_fasta::fai::io::Reader::new(std::io::BufReader::new(File::open(
+            path.with_added_extension("fai"),
+        )?))
+        .read_index()?,
+    };
+    let file = File::open(path)?;
+    let reader = match path.extension().and_then(|ext| ext.to_str()) {
+        Some("gz" | "bgz") => {
+            let gzi = bgzf::gzi::io::Reader::new(File::open(path.with_added_extension("gzi"))?)
+                .read_index()?;
+            noodles_fasta::io::BufReader::Bgzf(bgzf::io::IndexedReader::new(file, gzi))
+        }
+        _ => noodles_fasta::io::BufReader::Uncompressed(std::io::BufReader::new(file)),
+    };
+    Ok(noodles_fasta::io::IndexedReader::new(reader, index))
 }
 
 /// Open a reference repository that loads sequences lazily.
@@ -99,8 +135,7 @@ fn built_fasta_index(path: &Path) -> Result<noodles_fasta::fai::Index> {
 fn load_fasta_repository(path: &Path) -> Result<noodles_fasta::Repository> {
     use noodles_fasta::repository::adapters::IndexedReader;
 
-    if let Ok(reader) = noodles_fasta::io::indexed_reader::Builder::default().build_from_path(path)
-    {
+    if let Ok(reader) = open_indexed_fasta(path, None) {
         return Ok(noodles_fasta::Repository::new(IndexedReader::new(reader)));
     }
 
@@ -109,16 +144,14 @@ fn load_fasta_repository(path: &Path) -> Result<noodles_fasta::Repository> {
         Some("gz" | "bgz")
     );
     if !compressed {
-        let reader = noodles_fasta::io::indexed_reader::Builder::default()
-            .set_index(built_fasta_index(path)?)
-            .build_from_path(path)
+        let reader = open_indexed_fasta(path, Some(built_fasta_index(path)?))
             .with_context(|| format!("failed to open reference FASTA {}", path.display()))?;
         return Ok(noodles_fasta::Repository::new(IndexedReader::new(reader)));
     }
 
-    let mut reader = noodles_fasta::io::reader::Builder
-        .build_from_path(path)
+    let file = File::open(path)
         .with_context(|| format!("failed to open reference FASTA {}", path.display()))?;
+    let mut reader = noodles_fasta::io::Reader::new(bgzf::io::Reader::new(file));
     let mut records = Vec::new();
     for result in reader.records() {
         records.push(result.context("failed to read reference FASTA record")?);
@@ -151,6 +184,13 @@ impl BgzfInput {
     /// Switch to `threads` decompression threads (0 = inline), continuing from
     /// the current virtual position so a header that was already read is kept.
     fn set_threads(&mut self, path: &Path, threads: usize) -> Result<()> {
+        // noodles' helper threads are OS threads, which the browser build cannot
+        // start; its rayon workers inflate inline instead.
+        let threads = if cfg!(target_family = "wasm") {
+            0
+        } else {
+            threads
+        };
         let current = match self {
             Self::Inline(_) => 0,
             Self::Threaded { workers, .. } => *workers,
@@ -239,10 +279,14 @@ fn read_bam_index(path: &Path) -> Result<Box<dyn BinningIndex>> {
         p.push(ext);
         PathBuf::from(p)
     };
-    match noodles_bam::bai::fs::read(sibling("bai")) {
+    let read_bai = |p: PathBuf| {
+        noodles_bam::bai::io::Reader::new(std::io::BufReader::new(File::open(p)?)).read_index()
+    };
+    match read_bai(sibling("bai")) {
         Ok(index) => Ok(Box::new(index)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            let index = noodles::csi::fs::read(sibling("csi"))
+            let index = File::open(sibling("csi"))
+                .and_then(|f| noodles::csi::io::Reader::new(f).read_index())
                 .with_context(|| format!("failed to read BAM index for {}", path.display()))?;
             Ok(Box::new(index))
         }
@@ -255,12 +299,14 @@ fn read_bam_index(path: &Path) -> Result<Box<dyn BinningIndex>> {
 fn cram_container_query_index(path: &Path) -> Result<noodles_cram::crai::Index> {
     let mut index_path = path.as_os_str().to_os_string();
     index_path.push(".crai");
-    let mut index = noodles_cram::crai::fs::read(&index_path).with_context(|| {
-        format!(
-            "failed to read CRAM index {}",
-            Path::new(&index_path).display()
-        )
-    })?;
+    let mut index = File::open(&index_path)
+        .and_then(|f| noodles_cram::crai::io::Reader::new(f).read_index())
+        .with_context(|| {
+            format!(
+                "failed to read CRAM index {}",
+                Path::new(&index_path).display()
+            )
+        })?;
     // noodles decodes the whole container for each CRAI slice entry.
     // Keep one entry per reference/container, preserving other references'
     // queries and all physical records, including repeated read names.
@@ -361,8 +407,15 @@ impl Reader {
     }
 
     fn open_sam(path: &Path) -> Result<ReaderBackend> {
-        let mut reader = noodles_sam::io::reader::Builder::default()
-            .build_from_path(path)
+        let mut builder = noodles_sam::io::reader::Builder::default();
+        if matches!(
+            path.extension().and_then(|ext| ext.to_str()),
+            Some("gz" | "bgz")
+        ) {
+            builder = builder.set_compression_method(noodles_sam::io::CompressionMethod::Bgzf);
+        }
+        let mut reader = File::open(path)
+            .and_then(|f| builder.build_from_reader(f))
             .with_context(|| format!("failed to open SAM file {}", path.display()))?;
         let header =
             Header::from_noodles(reader.read_header().context("failed to read SAM header")?);
@@ -532,7 +585,7 @@ impl IndexedReader {
         let backend = if path.to_string_lossy().ends_with(".cram") {
             let mut reader = noodles_cram::io::indexed_reader::Builder::default()
                 .set_index(cram_container_query_index(&path)?)
-                .build_from_path(&path)
+                .build_from_reader(File::open(&path)?)
                 .with_context(|| format!("failed to open indexed CRAM {}", path.display()))?;
             let sam_header = reader
                 .read_header()
@@ -606,7 +659,7 @@ impl IndexedReader {
             let mut reader = noodles_cram::io::indexed_reader::Builder::default()
                 .set_reference_sequence_repository(repository)
                 .set_index(cram_container_query_index(&cram_path)?)
-                .build_from_path(&cram_path)?;
+                .build_from_reader(File::open(&cram_path)?)?;
             let sam_header = reader.read_header()?;
             *header = Header::from_noodles(sam_header.clone());
             *cursor = Some(

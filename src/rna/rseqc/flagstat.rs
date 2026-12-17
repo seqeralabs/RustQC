@@ -160,7 +160,7 @@ fn percent(n: u64, total: u64) -> String {
 pub fn write_flagstat(result: &BamStatResult, output_path: &Path) -> Result<()> {
     use std::io::Write;
 
-    let mut out = std::fs::File::create(output_path)
+    let mut out = crate::fs::File::create(output_path)
         .with_context(|| format!("Failed to create flagstat file: {}", output_path.display()))?;
     out.write_all(format_flagstat(&result.flagstat).as_bytes())?;
 
