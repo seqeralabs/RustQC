@@ -1460,8 +1460,12 @@ fn process_single_bam(
         let any_plot = config.dupradar.density_scatter_plot
             || config.dupradar.boxplot
             || config.dupradar.expression_histogram;
+        let any_expressed = dup_matrix.rows.iter().any(|r| r.rpk > 0.0);
+        if any_plot && !any_expressed {
+            ui.warn("Skipping dupRadar plots: no reads were counted on any gene");
+        }
 
-        if any_plot {
+        if any_plot && any_expressed {
             let rpkm_threshold = 0.5;
             let rpkm_threshold_rpk = fit_ok.as_ref().and_then(|_fit| {
                 let rpk_values: Vec<f64> = dup_matrix.rows.iter().map(|r| r.rpk).collect();

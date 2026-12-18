@@ -106,6 +106,8 @@ A default run also takes less than half the time it did in 0.2, even with the ne
   - The strandedness warning only mentions `--stranded` when you set it.
   - The featureCounts header records the command line exactly as it was run.
   - GTF errors give the line number.
+- An empty BAM, a BAM with only unmapped reads, or `--paired` on single-end reads no longer fails the whole sample ([#273])
+  - RustQC warns and skips the dupRadar plots, which have nothing to show, and every other tool still writes its output.
 
 ### Installation and performance
 
@@ -188,6 +190,7 @@ A default run also takes less than half the time it did in 0.2, even with the ne
 [#265]: https://github.com/seqeralabs/RustQC/pull/265
 [#266]: https://github.com/seqeralabs/RustQC/pull/266
 [#268]: https://github.com/seqeralabs/RustQC/pull/268
+[#273]: https://github.com/seqeralabs/RustQC/issues/273
 [#280]: https://github.com/seqeralabs/RustQC/issues/280
 [#281]: https://github.com/seqeralabs/RustQC/issues/281
 

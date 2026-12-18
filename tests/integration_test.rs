@@ -3321,6 +3321,79 @@ fn test_paired_mode_on_single_end_bam_warns() {
     fs::remove_dir_all(dir).unwrap();
 }
 
+/// A sample with no reads on any gene (empty BAM, unmapped reads only, or
+/// `--paired` on single-end data) skips the dupRadar plots but still succeeds
+/// and writes every other tool's output.
+#[test]
+fn test_no_counted_reads_skips_dupradar_plots() {
+    let root = unique_test_dir("no-counted-reads");
+    let chroms = [("chr1", 20000), ("chr2", 20000)];
+    let empty = root.join("empty.bam");
+    write_bam_fixture(&empty, &chroms, &[]);
+    let unmapped = root.join("unmapped.bam");
+    write_bam_fixture(
+        &unmapped,
+        &chroms,
+        &["u1\t4\t*\t0\t0\t*\t*\t0\t0\tACGT\tIIII"],
+    );
+
+    let cases = [
+        (
+            empty.display().to_string(),
+            "empty",
+            vec!["--skip-dup-check"],
+        ),
+        (
+            unmapped.display().to_string(),
+            "unmapped",
+            vec!["--skip-dup-check"],
+        ),
+        ("tests/data/test.bam".to_string(), "test", vec!["--paired"]),
+    ];
+    for (input, stem, extra) in &cases {
+        for threads in ["1", "2"] {
+            let summary = root.join(format!("{stem}-{threads}.json"));
+            let mut args = vec![
+                "--gtf".to_string(),
+                "tests/data/test.gtf".to_string(),
+                "--threads".to_string(),
+                threads.to_string(),
+                format!("--json-summary={}", summary.display()),
+            ];
+            args.extend(extra.iter().map(|s| s.to_string()));
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            let (dir, out) = run_tools(&format!("no-reads-{stem}"), input, &args);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "{input} -t {threads}: {stderr}");
+            assert!(stderr.contains("Skipping dupRadar plots"), "{stderr}");
+
+            let json: serde_json::Value =
+                serde_json::from_str(&fs::read_to_string(&summary).unwrap()).unwrap();
+            assert_eq!(json["inputs"][0]["status"], "success", "{json}");
+
+            for f in [
+                format!("dupradar/{stem}_dupMatrix.txt"),
+                format!("featurecounts/{stem}.featureCounts.tsv"),
+                format!("samtools/{stem}.flagstat"),
+                format!("samtools/{stem}.stats"),
+                format!("rseqc/bam_stat/{stem}.bam_stat.txt"),
+                format!("rseqc/tin/{stem}.tin.xls"),
+                "qualimap/rnaseq_qc_results.txt".to_string(),
+            ] {
+                assert!(dir.join(&f).exists(), "{input}: missing {f}");
+            }
+            for f in ["duprateExpDens", "duprateExpBoxplot", "expressionHist"] {
+                assert!(
+                    !dir.join(format!("dupradar/{stem}_{f}.png")).exists(),
+                    "{input}: {f} should be skipped"
+                );
+            }
+            fs::remove_dir_all(dir).unwrap();
+        }
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
 // ===================================================================
 // junction_annotation names junctions after the BAM reference, like RSeQC
 // (`samfile.get_reference_name(read.tid).upper()`), even when
