@@ -3,15 +3,19 @@
 //! Reimplements Qualimap's RNA-Seq quality control analysis with enclosure-based
 //! gene assignment, per-transcript coverage tracking, and Qualimap-compatible output.
 
+#[doc(hidden)]
 pub mod accumulator;
 pub mod coverage;
 mod format;
+#[doc(hidden)]
 pub mod index;
 pub mod output;
 pub mod plots;
 pub mod report;
 
+#[doc(hidden)]
 pub use accumulator::QualimapAccum;
+#[doc(hidden)]
 pub use index::QualimapIndex;
 
 use std::collections::HashMap;

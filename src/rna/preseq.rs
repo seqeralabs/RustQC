@@ -48,6 +48,9 @@ const LANCZOS_COEFFS: [f64; 9] = [
 /// Lanczos g parameter.
 const LANCZOS_G: f64 = 7.0;
 
+/// ln(sqrt(2π)), the literal preseq uses.
+const LN_SQRT_2PI: f64 = 0.918_938_533_204_672_7;
+
 /// Tolerance for numerical comparisons.
 const TOLERANCE: f64 = 1e-20;
 
@@ -97,6 +100,7 @@ struct MateInfo {
 /// processing. During merge, dangling mates from different chromosomes are
 /// matched and merged or promoted to individual fragments.
 #[derive(Debug)]
+#[doc(hidden)]
 pub struct PreseqAccum {
     /// Maps fragment key hash to observation count.
     /// PE keys use `(tid, start, end)`; SE keys use `(tid, start)` only.
@@ -345,6 +349,10 @@ fn fragment_hash_se(tid: i32, start: i64) -> u64 {
 ///
 /// Uses the Lanczos approximation with g=7, n=9 coefficients.
 /// Accurate to ~15 significant digits for positive arguments.
+///
+/// The terms are grouped as in preseq's `factorial()`. `interpolate` subtracts values of
+/// about 1e9 for large libraries, so a different grouping rounds differently and moves
+/// the interpolated counts by a few reads.
 fn ln_gamma(x: f64) -> f64 {
     if x <= 0.0 {
         return f64::INFINITY;
@@ -355,7 +363,7 @@ fn ln_gamma(x: f64) -> f64 {
         sum += coeff / (x + i as f64);
     }
     let t = x + LANCZOS_G + 0.5;
-    0.5 * (2.0 * std::f64::consts::PI).ln() + (t.ln() * (x + 0.5)) - t + sum.ln()
+    (x + 0.5) * (t / std::f64::consts::E).ln() + ((LN_SQRT_2PI + sum.ln()) - LANCZOS_G)
 }
 
 /// Log binomial coefficient: ln(C(n, k)).
@@ -475,7 +483,8 @@ fn power_series_coeffs(histogram: &[(u64, u64)], max_terms: usize) -> Vec<f64> {
 /// * `ps_coeffs` - Power series coefficients `[a_0, a_1, ...]`.
 ///
 /// # Returns
-/// Vector of continued fraction coefficients, or `None` if the algorithm fails.
+/// Vector of continued fraction coefficients, or `None` for empty input. The
+/// coefficients can be inf/NaN when a QD denominator is zero, as in preseq.
 fn qd_algorithm(ps_coeffs: &[f64]) -> Option<Vec<f64>> {
     let n = ps_coeffs.len();
     if n < 2 {
@@ -494,13 +503,12 @@ fn qd_algorithm(ps_coeffs: &[f64]) -> Option<Vec<f64>> {
     let idx = |row: usize, col: usize| -> usize { row * width + col };
 
     // Initialize first row of quotients: q[1][j] = ps[j+1]/ps[j]
+    //
+    // Like preseq, none of the divisions in this table are guarded. A zero
+    // denominator gives inf/NaN coefficients, and `select_degree` then rejects
+    // the curve, so that bootstrap draw is discarded as it is upstream.
     for j in 0..depth.saturating_sub(1) {
-        if ps_coeffs[j].abs() < TOLERANCE {
-            return None;
-        }
-        if j + 1 < n {
-            q_table[idx(1, j)] = ps_coeffs[j + 1] / ps_coeffs[j];
-        }
+        q_table[idx(1, j)] = ps_coeffs[j + 1] / ps_coeffs[j];
     }
     // e_table[0][j] = 0 (already initialized)
 
@@ -513,11 +521,8 @@ fn qd_algorithm(ps_coeffs: &[f64]) -> Option<Vec<f64>> {
     for i in 2..depth {
         // q[i][j] = q[i-1][j+1] * e[i-1][j+1] / e[i-1][j]
         for j in 0..depth {
-            let denom = e_table[idx(i - 1, j)];
-            if denom.abs() < TOLERANCE {
-                break;
-            }
-            q_table[idx(i, j)] = q_table[idx(i - 1, j + 1)] * e_table[idx(i - 1, j + 1)] / denom;
+            q_table[idx(i, j)] =
+                q_table[idx(i - 1, j + 1)] * e_table[idx(i - 1, j + 1)] / e_table[idx(i - 1, j)];
         }
         // e[i][j] = q[i][j+1] - q[i][j] + e[i-1][j+1]
         for j in 0..depth {
@@ -1664,6 +1669,20 @@ mod tests {
         );
         let cf = cf.unwrap();
         assert!(!cf.is_empty(), "CF coefficients should not be empty");
+    }
+
+    #[test]
+    fn test_qd_algorithm_zero_denominator_is_not_finite() {
+        // Equal counts give equal quotients, so the first e-row starts with an
+        // exact zero. preseq divides by it and gets a NaN coefficient, which
+        // makes select_degree reject the curve. RustQC must do the same rather
+        // than stop the row early and keep a finite continued fraction.
+        let cf = qd_algorithm(&[2.0, -2.0, 2.0, -2.0]).unwrap();
+        assert!(
+            cf.iter().any(|c| !c.is_finite()),
+            "expected a non-finite coefficient, got {cf:?}"
+        );
+        assert_eq!(select_degree(&cf, 8, 4, 1e10), None);
     }
 
     #[test]

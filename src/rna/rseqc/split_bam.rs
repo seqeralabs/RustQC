@@ -301,6 +301,7 @@ impl SplitBamCounts {
 
 /// Single-pass split_bam accumulator; one per worker, merged afterwards.
 #[derive(Debug, Default)]
+#[doc(hidden)]
 pub struct SplitBamAccum {
     counts: SplitBamCounts,
 }
@@ -397,6 +398,7 @@ pub fn write_split_bams(
     reader
         .set_threads(threads)
         .context("Failed to set decompression threads")?;
+    let from_cram = reader.is_cram();
 
     let header = reader.header().clone();
     let target_names: Vec<String> = (0..header.target_count())
@@ -425,6 +427,10 @@ pub fn write_split_bams(
             SplitBamClass::Ex => &mut ex_writer,
             SplitBamClass::Junk => &mut junk_writer,
         };
+        if from_cram {
+            // Match htslib when CRAM omits mapping quality for an unmapped read.
+            record.set_missing_unmapped_mapq_to_zero();
+        }
         writer
             .write(&record)
             .context("Failed to write split_bam record")?;

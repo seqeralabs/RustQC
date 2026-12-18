@@ -7,6 +7,7 @@ use anyhow::{Context, Result};
 use noodles::bam as noodles_bam;
 use noodles::sam::alignment::record::data::field::Tag;
 use noodles::sam::alignment::record::Flags;
+use noodles::sam::alignment::record::MappingQuality;
 use noodles::sam::alignment::record_buf::data::field::Value;
 use noodles::sam::alignment::Record as AlignmentRecord;
 use noodles::sam::alignment::RecordBuf;
@@ -249,6 +250,12 @@ impl Record {
             .mapping_quality()
             .map(|mq| mq.get())
             .unwrap_or(255)
+    }
+
+    pub(crate) fn set_missing_unmapped_mapq_to_zero(&mut self) {
+        if self.is_unmapped() && self.inner.mapping_quality().is_none() {
+            *self.inner.mapping_quality_mut() = Some(MappingQuality::MIN);
+        }
     }
 
     pub fn qname(&self) -> &[u8] {

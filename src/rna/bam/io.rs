@@ -394,12 +394,16 @@ impl Reader {
     pub fn set_reference<P: AsRef<Path>>(&mut self, path: P) -> Result<()> {
         let path = path.as_ref().to_path_buf();
         self.cram_reference = Some(path.clone());
-        if matches!(self.backend, ReaderBackend::Cram { .. }) {
+        if self.is_cram() {
             let repository = load_fasta_repository(&path)?;
             self.cram_tags.set_repository(repository.clone());
             self.backend = Self::open_cram(&self.source_path, repository)?;
         }
         Ok(())
+    }
+
+    pub(crate) fn is_cram(&self) -> bool {
+        matches!(self.backend, ReaderBackend::Cram { .. })
     }
 
     /// Choose which of `NM`/`MD` to regenerate on CRAM input (default: none).

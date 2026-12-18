@@ -4,6 +4,7 @@ description: Genome-wide bigWig coverage tracks matching bedtools genomecov and 
 ---
 
 import { Aside, FileTree } from "@astrojs/starlight/components";
+import ToolTiming from "../../../components/ToolTiming.astro";
 
 <Aside type="note" title="About bedtools genomecov">
 [nf-core/rnaseq](https://nf-co.re/rnaseq) makes its genome-wide coverage
@@ -93,7 +94,7 @@ bedGraphToBigWig sample.clip.reverse.bedGraph chrom.sizes sample.reverse.bigWig
 
 ## Options
 
-Every option is available in the [YAML config](../usage/configuration/#bigwig)
+Every option is available in the [YAML config](../../usage/configuration/#bigwig)
 under `rna.bigwig`, as a CLI flag, and as an environment variable. CLI flags
 take precedence over the config file. The options apply to all tracks of a run.
 
@@ -169,7 +170,16 @@ Use `--stranded forward`, `reverse` or `unstranded` to match the sample's
 `strandedness`. The tracks are in `results/bigwig/`. The other bigWig options
 must keep their defaults (`split: true`, `du: true`, `scale: 1.0`,
 `bga: false`, no `read_end` or `fragment_size`). To make only the bigWig
-files, turn the other tools off in the config file.
+files, run with `--tools bigwig`, which needs no GTF.
+
+## Performance
+
+nf-core/rnaseq makes each track with `bedtools genomecov`, sorts the
+bedGraph, clips it with `bedClip` and converts it with `bedGraphToBigWig`,
+reading the BAM once per track. RustQC builds all three tracks in its one
+pass over the BAM.
+
+<ToolTiming rows={[["bigwig", "bigwig"]]} />
 
 ## Requirements and limits
 

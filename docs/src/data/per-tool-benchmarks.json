@@ -1,0 +1,346 @@
+{
+  "versions": [
+    "0.2.1",
+    "1.0.0"
+  ],
+  "configs": {
+    "all_tools": {
+      "0.2.1": {
+        "wall_s": 293.4,
+        "cpu_s": 1257.26,
+        "cores": 4.29,
+        "rss_gb": 7.47,
+        "instructions_t": 14.78,
+        "cycles_t": 3.74
+      },
+      "1.0.0": {
+        "wall_s": 109.84,
+        "cpu_s": 650.13,
+        "cores": 6.01,
+        "rss_gb": 7.46,
+        "instructions_t": 5.83,
+        "cycles_t": 1.9
+      }
+    },
+    "tin": {
+      "0.2.1": {
+        "wall_s": 102.84,
+        "cpu_s": 593.62,
+        "cores": 5.77,
+        "rss_gb": 2.68,
+        "instructions_t": 6.94,
+        "cycles_t": 1.74
+      },
+      "1.0.0": {
+        "wall_s": 33.18,
+        "cpu_s": 225.72,
+        "cores": 6.8,
+        "rss_gb": 2.42,
+        "instructions_t": 1.85,
+        "cycles_t": 0.65
+      }
+    },
+    "junction_annotation": {
+      "0.2.1": {
+        "wall_s": 95.79,
+        "cpu_s": 315.3,
+        "cores": 3.31,
+        "rss_gb": 1.23,
+        "instructions_t": 2.58,
+        "cycles_t": 0.93
+      },
+      "1.0.0": {
+        "wall_s": 27.5,
+        "cpu_s": 194.27,
+        "cores": 7.09,
+        "rss_gb": 0.58,
+        "instructions_t": 1.48,
+        "cycles_t": 0.56
+      }
+    },
+    "inner_distance": {
+      "0.2.1": {
+        "wall_s": 65.1,
+        "cpu_s": 290.92,
+        "cores": 4.47,
+        "rss_gb": 1.89,
+        "instructions_t": 2.2,
+        "cycles_t": 0.85
+      },
+      "1.0.0": {
+        "wall_s": 28.04,
+        "cpu_s": 199.52,
+        "cores": 7.12,
+        "rss_gb": 1.65,
+        "instructions_t": 1.56,
+        "cycles_t": 0.57
+      }
+    },
+    "samtools_stats": {
+      "0.2.1": {
+        "wall_s": 61.31,
+        "cpu_s": 399.6,
+        "cores": 6.5,
+        "rss_gb": 1.03,
+        "instructions_t": 3.83,
+        "cycles_t": 1.16
+      },
+      "1.0.0": {
+        "wall_s": 32.48,
+        "cpu_s": 264.04,
+        "cores": 8.18,
+        "rss_gb": 0.19,
+        "instructions_t": 2.53,
+        "cycles_t": 0.76
+      }
+    },
+    "bam_stat": {
+      "0.2.1": {
+        "wall_s": 60.86,
+        "cpu_s": 402.7,
+        "cores": 6.62,
+        "rss_gb": 1.03,
+        "instructions_t": 3.82,
+        "cycles_t": 1.17
+      },
+      "1.0.0": {
+        "wall_s": 25.79,
+        "cpu_s": 191.65,
+        "cores": 7.46,
+        "rss_gb": 0.1,
+        "instructions_t": 1.47,
+        "cycles_t": 0.55
+      }
+    },
+    "idxstats": {
+      "0.2.1": {
+        "wall_s": 60.71,
+        "cpu_s": 401.89,
+        "cores": 6.6,
+        "rss_gb": 1.04,
+        "instructions_t": 3.82,
+        "cycles_t": 1.17
+      },
+      "1.0.0": {
+        "wall_s": 25.72,
+        "cpu_s": 191.28,
+        "cores": 7.41,
+        "rss_gb": 0.09,
+        "instructions_t": 1.47,
+        "cycles_t": 0.55
+      }
+    },
+    "read_duplication": {
+      "0.2.1": {
+        "wall_s": 60.25,
+        "cpu_s": 346.91,
+        "cores": 5.75,
+        "rss_gb": 5.67,
+        "instructions_t": 2.75,
+        "cycles_t": 1.01
+      },
+      "1.0.0": {
+        "wall_s": 38.64,
+        "cpu_s": 224.48,
+        "cores": 5.85,
+        "rss_gb": 6.04,
+        "instructions_t": 1.64,
+        "cycles_t": 0.65
+      }
+    },
+    "flagstat": {
+      "0.2.1": {
+        "wall_s": 60.12,
+        "cpu_s": 397.55,
+        "cores": 6.6,
+        "rss_gb": 1.03,
+        "instructions_t": 3.82,
+        "cycles_t": 1.15
+      },
+      "1.0.0": {
+        "wall_s": 25.48,
+        "cpu_s": 194.25,
+        "cores": 7.63,
+        "rss_gb": 0.09,
+        "instructions_t": 1.47,
+        "cycles_t": 0.56
+      }
+    },
+    "qualimap": {
+      "0.2.1": {
+        "wall_s": 58.75,
+        "cpu_s": 394.48,
+        "cores": 6.76,
+        "rss_gb": 3.5,
+        "instructions_t": 3.06,
+        "cycles_t": 1.14
+      },
+      "1.0.0": {
+        "wall_s": 36.73,
+        "cpu_s": 277.91,
+        "cores": 7.64,
+        "rss_gb": 3.83,
+        "instructions_t": 2.33,
+        "cycles_t": 0.8
+      }
+    },
+    "infer_experiment": {
+      "0.2.1": {
+        "wall_s": 53.77,
+        "cpu_s": 362.59,
+        "cores": 6.74,
+        "rss_gb": 1.03,
+        "instructions_t": 3.28,
+        "cycles_t": 1.05
+      },
+      "1.0.0": {
+        "wall_s": 27.25,
+        "cpu_s": 194.32,
+        "cores": 7.03,
+        "rss_gb": 0.5,
+        "instructions_t": 1.49,
+        "cycles_t": 0.56
+      }
+    },
+    "preseq": {
+      "0.2.1": {
+        "wall_s": 45.22,
+        "cpu_s": 284.52,
+        "cores": 6.31,
+        "rss_gb": 2.76,
+        "instructions_t": 1.86,
+        "cycles_t": 0.82
+      },
+      "1.0.0": {
+        "wall_s": 28.95,
+        "cpu_s": 204.38,
+        "cores": 7.09,
+        "rss_gb": 1.96,
+        "instructions_t": 1.52,
+        "cycles_t": 0.59
+      }
+    },
+    "read_distribution": {
+      "0.2.1": {
+        "wall_s": 39.5,
+        "cpu_s": 261.99,
+        "cores": 6.68,
+        "rss_gb": 1.26,
+        "instructions_t": 1.75,
+        "cycles_t": 0.76
+      },
+      "1.0.0": {
+        "wall_s": 27.45,
+        "cpu_s": 195.98,
+        "cores": 7.15,
+        "rss_gb": 0.54,
+        "instructions_t": 1.5,
+        "cycles_t": 0.56
+      }
+    },
+    "junction_saturation": {
+      "0.2.1": {
+        "wall_s": 39.49,
+        "cpu_s": 260.81,
+        "cores": 6.6,
+        "rss_gb": 1.42,
+        "instructions_t": 1.72,
+        "cycles_t": 0.75
+      },
+      "1.0.0": {
+        "wall_s": 27.44,
+        "cpu_s": 192.32,
+        "cores": 7.01,
+        "rss_gb": 0.79,
+        "instructions_t": 1.47,
+        "cycles_t": 0.56
+      }
+    },
+    "dupradar": {
+      "0.2.1": {
+        "wall_s": 39.3,
+        "cpu_s": 256.85,
+        "cores": 6.55,
+        "rss_gb": 1.14,
+        "instructions_t": 1.67,
+        "cycles_t": 0.74
+      },
+      "1.0.0": {
+        "wall_s": 32.75,
+        "cpu_s": 248.37,
+        "cores": 7.58,
+        "rss_gb": 1.28,
+        "instructions_t": 2.05,
+        "cycles_t": 0.72
+      }
+    },
+    "none": {
+      "0.2.1": {
+        "wall_s": 39.1,
+        "cpu_s": 256.71,
+        "cores": 6.55,
+        "rss_gb": 1.17,
+        "instructions_t": 1.67,
+        "cycles_t": 0.75
+      }
+    },
+    "featurecounts": {
+      "0.2.1": {
+        "wall_s": 38.88,
+        "cpu_s": 256.9,
+        "cores": 6.61,
+        "rss_gb": 1.2,
+        "instructions_t": 1.67,
+        "cycles_t": 0.74
+      },
+      "1.0.0": {
+        "wall_s": 32.75,
+        "cpu_s": 249.58,
+        "cores": 7.68,
+        "rss_gb": 1.31,
+        "instructions_t": 2.05,
+        "cycles_t": 0.72
+      }
+    },
+    "bigwig": {
+      "1.0.0": {
+        "wall_s": 38.27,
+        "cpu_s": 230.72,
+        "cores": 6.03,
+        "rss_gb": 1.04,
+        "instructions_t": 1.91,
+        "cycles_t": 0.67
+      }
+    },
+    "gene_body_coverage": {
+      "1.0.0": {
+        "wall_s": 28.98,
+        "cpu_s": 213.73,
+        "cores": 7.37,
+        "rss_gb": 0.91,
+        "instructions_t": 1.67,
+        "cycles_t": 0.62
+      }
+    },
+    "read_gc": {
+      "1.0.0": {
+        "wall_s": 26.6,
+        "cpu_s": 205.31,
+        "cores": 7.75,
+        "rss_gb": 0.11,
+        "instructions_t": 1.67,
+        "cycles_t": 0.59
+      }
+    },
+    "split_bam": {
+      "1.0.0": {
+        "wall_s": 25.35,
+        "cpu_s": 192.44,
+        "cores": 7.59,
+        "rss_gb": 0.1,
+        "instructions_t": 1.47,
+        "cycles_t": 0.55
+      }
+    }
+  }
+}

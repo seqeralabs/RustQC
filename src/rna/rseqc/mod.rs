@@ -3,7 +3,9 @@
 //! Standalone reimplementations of selected RSeQC Python quality control scripts
 //! for RNA-Seq data analysis.
 
+#[doc(hidden)]
 pub mod accumulators;
+#[doc(hidden)]
 pub mod common;
 pub mod plots;
 
