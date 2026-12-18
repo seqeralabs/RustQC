@@ -319,7 +319,8 @@ To prepare a release:
 | `clap` v4              | CLI argument parsing (derive)         |
 | `noodles`              | BAM/SAM/CRAM file I/O (pure Rust)     |
 | `plotters`             | Chart generation (PNG + SVG)          |
-| `serde`                | YAML config deserialization           |
+| `serde`                | Config deserialization                |
+| `serde-saphyr`         | YAML config parsing (pure Rust)       |
 | `serde_ignored`        | Warnings for unknown config keys      |
 | `anyhow`               | Error handling                        |
 | `log`                  | Logging facade                        |

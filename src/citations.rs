@@ -183,7 +183,7 @@ mod tests {
             qualimap:
                 enabled: false
         "#;
-        let config: RnaConfig = serde_yaml_ng::from_str(yaml).unwrap();
+        let config: RnaConfig = serde_saphyr::from_str(yaml).unwrap();
         let content = read_citations(&config);
 
         assert!(!content.contains("## dupRadar"));
@@ -244,7 +244,7 @@ mod tests {
             qualimap:
                 enabled: false
         "#;
-        let config: RnaConfig = serde_yaml_ng::from_str(yaml).unwrap();
+        let config: RnaConfig = serde_saphyr::from_str(yaml).unwrap();
         let content = read_citations(&config);
 
         assert!(content.contains("# RustQC Citations"));

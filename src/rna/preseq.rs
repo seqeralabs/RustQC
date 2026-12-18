@@ -2011,7 +2011,7 @@ mod tests {
 
     #[test]
     fn test_seed_above_u32_is_rejected() {
-        let parse = |yaml| serde_yaml_ng::from_str::<PreseqConfig>(yaml);
+        let parse = |yaml| crate::config::parse_yaml::<PreseqConfig>(yaml);
         assert_eq!(parse("seed: 4294967295").unwrap().seed, u32::MAX);
         assert!(parse("seed: 4294967704").is_err());
     }
