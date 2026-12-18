@@ -57,7 +57,7 @@ The page needs WebAssembly Memory64 and shared memory between threads:
 - **Chrome and Edge:** version 133 or later.
 - **Firefox:** version 134 or later. Private windows do not allow service
   workers, so the page cannot run in them.
-- **Safari:** not supported yet, because it has no Memory64.
+- **Safari:** version 27.3 or later, the first with Memory64.
 
 ## Speed and limits
 
@@ -65,14 +65,15 @@ The page needs WebAssembly Memory64 and shared memory between threads:
   same number of threads. In one test, 45 million reads with every tool took
   52 s in Chrome and 29 s on the command line.
 - **Memory:** a run can use at most 16 GB, results included. Very large BAM
-  files with every tool enabled can run out. Select fewer tools, or use the
+  files with every tool enabled can run out. Use fewer CPU threads, leave the
+  heaviest tools (`read_duplication`, `bigwig` and `tin`) off, or use the
   command line.
 - **Zip download:** the results zip must be smaller than 4 GB. Download larger
   files, such as bigWig tracks, one by one.
 - **Small numerical differences:** the browser's maths functions can differ
   from your computer's in the last bit. A few values, such as the dupRadar fit
   and TIN scores, can differ from the CLI's at about the 14th significant
-  digit. Plot images look identical but are encoded differently.
+  digit.
 - **No config file search:** a config file is used only when you add it to the
   files.
 

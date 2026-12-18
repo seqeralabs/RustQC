@@ -555,14 +555,18 @@ const tools = [
       update();
     };
     worker.onmessage = ({ data }) => {
-      outputs = data.outputs.map(([name, bytes]: [string, Uint8Array]) => ({
-        name,
-        bytes,
-        url: URL.createObjectURL(new Blob([bytes], { type: mime(name) })),
-      }));
-      if (outputs.length) renderResults();
       // Let the last BroadcastChannel messages land before the summary.
-      setTimeout(() => finish(data.code, data.error, data.peakBytes), 50);
+      setTimeout(() => {
+        // finish() terminates the worker first, which frees the wasm memory
+        // (up to 16 GiB) before the outputs are copied into blobs.
+        finish(data.code, data.error, data.peakBytes);
+        outputs = data.outputs.map(([name, bytes]: [string, Uint8Array]) => ({
+          name,
+          bytes,
+          url: URL.createObjectURL(new Blob([bytes], { type: mime(name) })),
+        }));
+        if (outputs.length) renderResults();
+      }, 50);
     };
     worker.onerror = (e) => finish(1, `Could not start RustQC: ${e.message || "is the browser build in public/run/pkg?"}`);
     worker.postMessage({ files, args, channel, threads: Number($<HTMLInputElement>("rq-threads").value) || 1 });

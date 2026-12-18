@@ -619,7 +619,7 @@ fn run_rna(args: cli::RnaArgs, ui: &Ui) -> Result<()> {
     // Note: the outer pool threads are mostly blocked waiting on inner pools, so
     // actual CPU-active threads stay close to `args.threads`. However, the total
     // OS thread count may briefly exceed `--threads` due to the outer pool threads
-    // and temporary plot-generation threads (3 per BAM via std::thread::scope).
+    // and temporary plot-generation threads (3 per BAM via `rustqc::io::run_parallel`).
     // Integer division may leave up to `n_parallel - 1` threads unused.
     let n_parallel = n_bams.min(args.threads).max(1);
     let threads_per_bam = (args.threads / n_parallel).max(1);
