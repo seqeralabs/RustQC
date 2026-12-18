@@ -292,15 +292,8 @@ fn run_rna(args: cli::RnaArgs, ui: &Ui) -> Result<()> {
             Ok(rna::bam::AlignmentFormat::Cram)
         )
     };
-    if args.input.iter().any(is_cram)
-        && args.reference.is_none()
-        && std::env::var("REF_PATH").is_err()
-        && std::env::var("REF_CACHE").is_err()
-    {
-        anyhow::bail!(
-            "CRAM input requires a reference FASTA. \
-             Pass --reference <FASTA> or set the REF_PATH environment variable."
-        );
+    if args.input.iter().any(is_cram) && args.reference.is_none() {
+        anyhow::bail!("CRAM input requires a reference FASTA. Pass --reference <FASTA>.");
     }
 
     // Validate all input alignment files before expensive GTF parsing
