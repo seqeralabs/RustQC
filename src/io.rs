@@ -4,9 +4,9 @@
 //! handles `.gz` (gzip) compressed files by detecting the gzip magic bytes.
 //! Also provides [`median`] for computing the median of an `f64` slice.
 
+use crate::fs::File;
 use anyhow::{Context, Result};
 use flate2::read::MultiGzDecoder;
-use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek};
 use std::path::Path;
 use std::time::Duration;
@@ -177,6 +177,52 @@ pub fn median(values: &[f64]) -> f64 {
     } else {
         sorted[n / 2]
     }
+}
+
+/// Run `op` on a rayon pool of `threads` threads with stacks big enough for
+/// reading alignments.
+///
+/// The browser build cannot start threads on demand, so there `op` runs on the
+/// global pool the page set up before the run.
+pub fn with_pool<R: Send>(
+    threads: usize,
+    op: impl FnOnce() -> R + Send,
+) -> std::result::Result<R, rayon::ThreadPoolBuildError> {
+    #[cfg(target_family = "wasm")]
+    {
+        let _ = threads;
+        Ok(op())
+    }
+    #[cfg(not(target_family = "wasm"))]
+    Ok(rayon::ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .stack_size(crate::rna::bam::READER_THREAD_STACK_SIZE)
+        .build()?
+        .install(op))
+}
+
+/// A unit of work for [`run_parallel`].
+pub type Task<'a, T> = Box<dyn FnOnce() -> T + Send + 'a>;
+
+/// Run each task on its own thread (rayon's pool in the browser build) and
+/// return the results in task order.
+pub fn run_parallel<T: Send>(tasks: Vec<Task<'_, T>>) -> Result<Vec<T>> {
+    #[cfg(target_family = "wasm")]
+    {
+        use rayon::prelude::*;
+        Ok(tasks.into_par_iter().map(|task| task()).collect())
+    }
+    #[cfg(not(target_family = "wasm"))]
+    std::thread::scope(|s| {
+        let handles: Vec<_> = tasks.into_iter().map(|task| s.spawn(task)).collect();
+        handles
+            .into_iter()
+            .map(|h| {
+                h.join()
+                    .map_err(|_| anyhow::anyhow!("worker thread panicked"))
+            })
+            .collect()
+    })
 }
 
 #[cfg(test)]

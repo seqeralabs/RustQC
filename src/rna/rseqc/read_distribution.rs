@@ -341,7 +341,7 @@ pub struct ReadDistributionResult {
 /// Write read distribution results to a file in RSeQC-compatible format.
 pub fn write_read_distribution(result: &ReadDistributionResult, output_path: &Path) -> Result<()> {
     let mut writer = std::io::BufWriter::new(
-        std::fs::File::create(output_path)
+        crate::fs::File::create(output_path)
             .with_context(|| format!("Failed to create output file: {}", output_path.display()))?,
     );
 

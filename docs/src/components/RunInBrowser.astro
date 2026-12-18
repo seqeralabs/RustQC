@@ -1,0 +1,1541 @@
+---
+import "@fontsource/fira-code/400.css";
+import "@fontsource/fira-code/700.css";
+import { Icon } from "@astrojs/starlight/components";
+
+// The in-browser runner on the /run/ page. Its files are in public/run/:
+// sw.js (cross-origin isolation), worker.js, and pkg/ from web/build.sh.
+const tools = [
+  ["dupRadar", [["dupradar", true]]],
+  ["featureCounts", [["featurecounts", true]]],
+  ["Qualimap", [["qualimap", true]]],
+  [
+    "RSeQC",
+    [
+      ["bam_stat", false],
+      ["infer_experiment", true],
+      ["read_duplication", false],
+      ["read_distribution", true],
+      ["junction_annotation", true],
+      ["junction_saturation", true],
+      ["inner_distance", true],
+      ["tin", true],
+      ["gene_body_coverage", true],
+      ["read_gc", false],
+      ["split_bam", false],
+    ],
+  ],
+  ["preseq", [["preseq", false]]],
+  [
+    "samtools",
+    [
+      ["flagstat", false],
+      ["idxstats", false],
+      ["samtools_stats", false],
+    ],
+  ],
+  ["bigWig", [["bigwig", false]]],
+] as const;
+---
+
+<div class="rq not-content">
+  <p id="rq-unsupported" class="rq-notice" hidden></p>
+
+  <section id="rq-setup" class="rq-panel">
+    <div class="rq-panel-head">
+      <button type="button" class="rq-panel-toggle" aria-expanded="true" aria-controls="rq-setup-body">
+        <svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"></path></svg>
+        <strong>Files and options</strong>
+        <span id="rq-setup-summary" class="rq-muted"></span>
+      </button>
+    </div>
+    <div id="rq-setup-body" class="rq-panel-body">
+      <div>
+      <label id="rq-drop" class="rq-drop">
+        <input type="file" id="rq-input" multiple />
+        <svg aria-hidden="true" viewBox="0 0 24 24" width="40" height="40" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4m0 0-4 4m4-4 4 4"></path><path d="M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"></path></svg>
+        <strong>Drop files here, or click to choose</strong>
+        <span class="rq-muted">
+          BAM, CRAM or SAM with their indexes, a GTF, and optionally a reference
+          FASTA, config YAML or BED file
+        </span>
+      </label>
+      <p class="rq-example">
+        No files to hand? <button type="button" id="rq-example" class="rq-link">Try an example</button>: 400,000 RNA-Seq reads from human chromosome 1 (25 MB)
+      </p>
+
+      <section id="rq-staged" class="rq-card" hidden>
+        <header>
+          <h3>Files</h3>
+          <button type="button" id="rq-clear" class="rq-link">Remove all</button>
+        </header>
+        <ul id="rq-file-list" class="rq-files"></ul>
+        <ul id="rq-warnings" class="rq-warnings"></ul>
+      </section>
+
+      <section class="rq-card">
+        <header><h3>Options</h3></header>
+        <div class="rq-options">
+          <label for="rq-stranded">Strandedness</label>
+          <select id="rq-stranded">
+            <option value="">Unstranded (default)</option>
+            <option value="forward">Forward</option>
+            <option value="reverse">Reverse</option>
+          </select>
+          <label for="rq-threads">CPU threads</label>
+          <span class="rq-slider">
+            <input type="range" id="rq-threads" min="1" step="1" />
+            <output id="rq-threads-value" for="rq-threads"></output>
+          </span>
+          <label for="rq-paired">Paired-end reads</label>
+          <input type="checkbox" id="rq-paired" />
+          <label for="rq-skip-dup">Skip duplicate check</label>
+          <input type="checkbox" id="rq-skip-dup" />
+        </div>
+        <fieldset class="rq-tools">
+          <legend>
+            Tools <button type="button" id="rq-all-tools" class="rq-link">select all</button>
+            <button type="button" id="rq-no-tools" class="rq-link">select none</button>
+          </legend>
+          <div class="rq-chips">
+            {
+              tools.flatMap(([group, items]) =>
+                items.map(([name, gtf]) => (
+                  <label class="rq-chip" data-group={group.toLowerCase()}>
+                    <input type="checkbox" value={name} data-gtf={gtf ? "" : undefined} checked />
+                    {name}
+                  </label>
+                )),
+              )
+            }
+          </div>
+          <p class="rq-legend">
+            {
+              tools.map(([group]) => (
+                <span data-group={group.toLowerCase()}>
+                  <i />
+                  {group}
+                </span>
+              ))
+            }
+          </p>
+          <div id="rq-tools-note" class="rq-tools-note" hidden></div>
+        </fieldset>
+        <label class="rq-extra">
+          <span>Extra arguments</span>
+          <input type="text" id="rq-extra" spellcheck="false" placeholder="Any other rustqc options, e.g. --mapq 20" />
+        </label>
+      </section>
+      </div>
+    </div>
+  </section>
+
+  <div class="rq-run-row">
+    <button type="button" id="rq-run" class="rq-button" disabled>
+      <svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M8 5.14v13.72a1 1 0 0 0 1.52.85l11-6.86a1 1 0 0 0 0-1.7l-11-6.86A1 1 0 0 0 8 5.14Z"></path></svg>
+      Run RustQC
+    </button>
+    <span id="rq-status" class="rq-muted"></span>
+  </div>
+
+  <div class="rq-terminal">
+    <div class="rq-titlebar">
+      <span class="rq-dots"><i></i><i></i><i></i></span>
+      <span>rustqc</span>
+      <span id="rq-clock"></span>
+    </div>
+    <pre id="rq-log"><span class="rq-prompt">$ </span><span id="rq-command"></span><span class="rq-cursor"></span></pre>
+  </div>
+
+  <section id="rq-results" class="rq-panel" hidden>
+    <div class="rq-panel-head">
+      <button type="button" class="rq-panel-toggle" aria-expanded="true" aria-controls="rq-results-body">
+        <svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"></path></svg>
+        <strong>Results</strong>
+        <span id="rq-results-summary" class="rq-muted"></span>
+      </button>
+      <button type="button" id="rq-zip" class="rq-button rq-small">Download all (.zip)</button>
+    </div>
+    <div id="rq-results-body" class="rq-panel-body">
+      <div>
+        <div id="rq-gallery" class="rq-gallery"></div>
+        <div id="rq-tree" class="rq-tree"></div>
+      </div>
+    </div>
+  </section>
+
+  <dialog id="rq-viewer" class="rq-viewer">
+    <header>
+      <span class="rq-viewer-title">
+        <strong id="rq-viewer-name"></strong>
+        <span id="rq-viewer-size" class="rq-muted"></span>
+      </span>
+      <button type="button" id="rq-prev" class="rq-icon-button" title="Previous (←)" aria-label="Previous file">
+        <Icon name="left-arrow" />
+      </button>
+      <button type="button" id="rq-next" class="rq-icon-button" title="Next (→)" aria-label="Next file">
+        <Icon name="right-arrow" />
+      </button>
+      <a id="rq-newtab" class="rq-button rq-small rq-outline" target="_blank" rel="noopener">Open in new tab</a>
+      <a id="rq-download" class="rq-button rq-small">Download</a>
+      <button type="button" id="rq-close" class="rq-icon-button" autofocus title="Close (Esc)" aria-label="Close">
+        <Icon name="close" />
+      </button>
+    </header>
+    <div id="rq-viewer-body" class="rq-viewer-body"></div>
+  </dialog>
+
+  <template id="rq-icons">
+    <Icon name="seti:folder" class="rq-i-folder" />
+    <Icon name="seti:default" class="rq-i-default" />
+    <Icon name="seti:image" class="rq-i-image" />
+    <Icon name="seti:svg" class="rq-i-svg" />
+    <Icon name="seti:html" class="rq-i-html" />
+    <Icon name="seti:json" class="rq-i-json" />
+    <Icon name="seti:markdown" class="rq-i-markdown" />
+    <Icon name="seti:csv" class="rq-i-csv" />
+    <Icon name="seti:yml" class="rq-i-yml" />
+    <Icon name="seti:db" class="rq-i-db" />
+  </template>
+</div>
+
+<script>
+  const base = import.meta.env.BASE_URL.replace(/\/?$/, "/");
+  const app = `${base}run/`;
+  const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+  const unsupported = $("rq-unsupported");
+
+  type Output = { name: string; bytes: Uint8Array; url: string };
+  let files: File[] = [];
+  let outputs: Output[] = [];
+  let running = false;
+
+  function showProblem(text: string) {
+    unsupported.textContent = text;
+    unsupported.hidden = false;
+  }
+
+  function memory64() {
+    try {
+      // @ts-ignore: `address` is newer than the DOM types.
+      new WebAssembly.Memory({ initial: 1n, maximum: 1n, address: "i64" });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  // GitHub Pages cannot send the COOP/COEP headers that threads need, so a
+  // service worker scoped to this page adds them. The first visit loads the
+  // page without them, registers the worker and reloads once.
+  async function isolate() {
+    if (crossOriginIsolated) return true;
+    if (!("serviceWorker" in navigator)) return false;
+    if (navigator.serviceWorker.controller) return false;
+    await navigator.serviceWorker.register(`${app}sw.js`, { scope: app });
+    await navigator.serviceWorker.ready;
+    location.reload();
+    return false;
+  }
+
+  const supported = memory64();
+  if (!supported) {
+    showProblem(
+      "This browser lacks WebAssembly Memory64, which RustQC needs. Use a current Chrome, Edge or Firefox.",
+    );
+  } else {
+    isolate()
+      .then((ok) => {
+        if (!ok && navigator.serviceWorker?.controller) {
+          showProblem("This page could not enable the shared memory RustQC needs for threads. Try reloading it.");
+        }
+      })
+      .catch(() =>
+        showProblem("This page could not start its service worker, which RustQC needs (private windows block it)."),
+      );
+  }
+
+  // ===== Files =====
+
+  const roles: [RegExp, string, string][] = [
+    [/\.(bam|cram|sam)(\.gz)?$/i, "alignment", "Alignments"],
+    [/\.(bai|csi|crai)$/i, "index", "Index"],
+    [/\.gtf(\.gz)?$/i, "gtf", "Annotation"],
+    [/\.(fa|fasta|fna)(\.b?gz)?$/i, "reference", "Reference"],
+    [/\.(fai|gzi)$/i, "index", "Reference index"],
+    [/\.ya?ml$/i, "config", "Config"],
+    [/\.bed$/i, "bed", "BED"],
+  ];
+  const roleOf = (name: string) => roles.find(([re]) => re.test(name)) ?? [null, "other", "Not used"];
+  const named = (kind: string) => files.filter((f) => roleOf(f.name)[1] === kind).map((f) => f.name);
+
+  const size = (n: number) =>
+    n < 1024
+      ? `${n} B`
+      : n < 2 ** 20
+        ? `${(n / 1024).toFixed(1)} KB`
+        : n < 2 ** 30
+          ? `${(n / 2 ** 20).toFixed(1)} MB`
+          : `${(n / 2 ** 30).toFixed(2)} GB`;
+
+  function addFiles(added: Iterable<File>) {
+    const byName = new Map(files.map((f) => [f.name, f]));
+    for (const f of added) byName.set(f.name, f);
+    files = [...byName.values()];
+    update();
+  }
+
+  function el<K extends keyof HTMLElementTagNameMap>(tag: K, props: Partial<HTMLElementTagNameMap[K]> = {}, ...children: (Node | string)[]) {
+    const e = Object.assign(document.createElement(tag), props);
+    e.append(...children);
+    return e;
+  }
+
+  function renderFiles() {
+    $("rq-staged").hidden = !files.length;
+    $("rq-file-list").replaceChildren(
+      ...files.map((f) => {
+        const [, kind, label] = roleOf(f.name);
+        const remove = el("button", { type: "button", className: "rq-remove", title: `Remove ${f.name}`, textContent: "×" });
+        remove.addEventListener("click", () => {
+          files = files.filter((x) => x !== f);
+          update();
+        });
+        return el(
+          "li",
+          {},
+          el("span", { className: `rq-badge rq-${kind}`, textContent: label }),
+          el("span", { className: "rq-name", textContent: f.name }),
+          el("span", { className: "rq-muted", textContent: size(f.size) }),
+          remove,
+        );
+      }),
+    );
+    const names = new Set(files.map((f) => f.name));
+    const warnings = [];
+    for (const a of named("alignment")) {
+      const indexes = a.endsWith(".cram") ? [`${a}.crai`] : [`${a}.bai`, `${a}.csi`, a.replace(/\.bam$/, ".bai")];
+      if (!a.endsWith(".sam") && !indexes.some((i) => names.has(i))) {
+        warnings.push(`${a} has no index, so it will be read on one thread. Add its ${a.endsWith(".cram") ? ".crai" : ".bai"} file.`);
+      }
+      if (a.endsWith(".cram") && !named("reference").length) {
+        warnings.push(`${a} is a CRAM file: most need the reference FASTA they were made with.`);
+      }
+    }
+    if (files.length && !named("alignment").length) warnings.push("Add at least one BAM, CRAM or SAM file.");
+    $("rq-warnings").replaceChildren(...warnings.map((w) => el("li", { textContent: w })));
+  }
+
+  // ===== Command =====
+
+  const toolBoxes = () => [...document.querySelectorAll<HTMLInputElement>(".rq-tools input")];
+  const quote = (s: string) => (/[\s"'\\$`]/.test(s) ? `'${s.replace(/'/g, `'\\''`)}'` : s);
+
+  function splitArgs(line: string) {
+    return [...line.matchAll(/'((?:[^']|'\\'')*)'|"([^"]*)"|(\S+)/g)].map((m) =>
+      m[1] !== undefined ? m[1].replace(/'\\''/g, "'") : (m[2] ?? m[3]),
+    );
+  }
+
+  /** The arguments for `rustqc`, or null when no tool can run. */
+  function buildArgs() {
+    const gtf = named("gtf")[0];
+    const bed = named("bed")[0];
+    // Only once alignments are staged: before that, nothing is missing yet.
+    // Without a GTF, the CLI runs only the tools listed in --tools.
+    const staged = named("alignment").length > 0;
+    const noGtf = staged && !gtf;
+    const boxes = toolBoxes();
+    const tooltip = { gtf: "Needs a GTF annotation", bed: "Needs a BED file of regions" };
+    const notes = {
+      gtf: "Greyed-out tools need a GTF annotation: add one to the files.",
+      bed: "split_bam needs a BED file of regions to split the reads by.",
+    };
+    const missing = new Set<keyof typeof notes>();
+    for (const box of boxes) {
+      const need = box.dataset.gtf !== undefined && noGtf ? "gtf" : box.value === "split_bam" && staged && !bed ? "bed" : null;
+      // Unticked while disabled; `wanted` keeps the choice for when it comes back.
+      if (need && !box.disabled) {
+        box.dataset.wanted = String(box.checked);
+        box.checked = false;
+      } else if (!need && box.disabled) {
+        box.checked = box.dataset.wanted !== "false";
+      }
+      box.disabled = !!need;
+      if (need) box.parentElement!.dataset.tip = tooltip[need];
+      else delete box.parentElement!.dataset.tip;
+      if (need) missing.add(need);
+    }
+    const note = $("rq-tools-note");
+    note.hidden = !missing.size;
+    note.replaceChildren(...[...missing].map((k) => el("p", { textContent: notes[k] })));
+    const available = boxes.filter((b) => !b.disabled);
+    const chosen = available.filter((b) => b.checked).map((b) => b.value);
+    const args = ["rna", ...named("alignment")];
+    if (gtf) args.push("--gtf", gtf);
+    const ref = named("reference")[0];
+    if (ref) args.push("--reference", ref);
+    const config = named("config")[0];
+    if (config) args.push("-c", config);
+    if (bed) args.push("--split-bam-bed", bed);
+    const stranded = $<HTMLSelectElement>("rq-stranded").value;
+    if (stranded) args.push("-s", stranded);
+    if ($<HTMLInputElement>("rq-paired").checked) args.push("-p");
+    if ($<HTMLInputElement>("rq-skip-dup").checked) args.push("--skip-dup-check");
+    if (noGtf || chosen.length < available.length) args.push("--tools", chosen.join(","));
+    args.push("-t", $<HTMLInputElement>("rq-threads").value || "1");
+    args.push(...splitArgs($<HTMLInputElement>("rq-extra").value));
+    return chosen.length ? args : null;
+  }
+
+  function update() {
+    $("rq-threads-value").textContent = $<HTMLInputElement>("rq-threads").value;
+    renderFiles();
+    const args = buildArgs();
+    // The command preview is only there until the first run replaces it.
+    const preview = document.getElementById("rq-command");
+    if (preview && !running) preview.textContent = `rustqc ${(args ?? ["rna"]).map(quote).join(" ")}`;
+    const tools = [...document.querySelectorAll<HTMLInputElement>(".rq-chip input:checked")].length;
+    $("rq-setup-summary").textContent = `${files.length} ${files.length === 1 ? "file" : "files"}, ${tools} ${tools === 1 ? "tool" : "tools"}`;
+    $<HTMLButtonElement>("rq-run").disabled =
+      running || !supported || !crossOriginIsolated || !args || !named("alignment").length;
+  }
+
+  // ===== Inputs =====
+
+  function expand(panel: HTMLElement, open: boolean) {
+    panel.classList.toggle("rq-collapsed", !open);
+    panel.querySelector(".rq-panel-toggle")!.setAttribute("aria-expanded", String(open));
+    (panel.querySelector(".rq-panel-body > div") as HTMLElement).inert = !open;
+  }
+  for (const panel of document.querySelectorAll<HTMLElement>(".rq-panel")) {
+    panel.querySelector(".rq-panel-toggle")!.addEventListener("click", () => expand(panel, panel.classList.contains("rq-collapsed")));
+  }
+
+  const drop = $("rq-drop");
+  const input = $<HTMLInputElement>("rq-input");
+  input.addEventListener("change", () => {
+    addFiles(input.files ?? []);
+    input.value = "";
+  });
+  drop.addEventListener("dragover", (e) => {
+    e.preventDefault();
+    drop.classList.add("rq-over");
+  });
+  drop.addEventListener("dragleave", () => drop.classList.remove("rq-over"));
+  drop.addEventListener("drop", (e) => {
+    e.preventDefault();
+    drop.classList.remove("rq-over");
+    addFiles(e.dataTransfer?.files ?? []);
+  });
+  // Pinned to a commit, so the example never changes under the page.
+  const EXAMPLE = "https://raw.githubusercontent.com/seqeralabs/RustQC-benchmarks/d9f95a0bb414db939ceaad3277ce3ead8f51a3c9";
+  $("rq-example").addEventListener("click", async () => {
+    const button = $<HTMLButtonElement>("rq-example");
+    const label = button.textContent;
+    Object.assign(button, { disabled: true, textContent: "Downloading the example (25 MB)…" });
+    try {
+      const names = ["example.bam", "example.bam.bai", "example.gtf.gz", "example.bed"];
+      const blobs = await Promise.all(
+        names.map(async (n) => {
+          const res = await fetch(`${EXAMPLE}/${n}`);
+          if (!res.ok) throw new Error(`${n}: HTTP ${res.status}`);
+          return res.blob();
+        }),
+      );
+      $<HTMLSelectElement>("rq-stranded").value = "reverse";
+      $<HTMLInputElement>("rq-paired").checked = true;
+      addFiles(blobs.map((b, i) => new File([b], names[i])));
+    } finally {
+      Object.assign(button, { disabled: false, textContent: label });
+    }
+  });
+  $("rq-clear").addEventListener("click", () => {
+    files = [];
+    update();
+  });
+  for (const [id, checked] of [["rq-all-tools", true], ["rq-no-tools", false]] as const) {
+    $(id).addEventListener("click", () => {
+      for (const box of toolBoxes()) {
+        if (box.disabled) box.dataset.wanted = String(checked);
+        else box.checked = checked;
+      }
+      update();
+    });
+  }
+  // More threads than this rarely helps, and each one costs a worker and its stack.
+  const maxThreads = String(Math.min(navigator.hardwareConcurrency || 4, 8));
+  $<HTMLInputElement>("rq-threads").max = maxThreads;
+  $<HTMLInputElement>("rq-threads").value = maxThreads;
+  document.querySelector(".rq")!.addEventListener("input", update);
+  update();
+
+  // ===== Run =====
+
+  const log = $("rq-log");
+  const ANSI = /\x1b\[([\d;]*)m/;
+
+  /** Spans for text with ANSI SGR codes, as the CLI writes to a colour terminal. */
+  function ansi(text: string) {
+    const parts = text.split(ANSI);
+    const nodes: Node[] = [];
+    let codes: string[] = [];
+    parts.forEach((part, i) => {
+      if (i % 2) {
+        codes = part === "" || part === "0" ? [] : [...codes, ...part.split(";")];
+      } else if (part) {
+        nodes.push(codes.length ? el("span", { className: codes.map((c) => `rq-sgr${c}`).join(" "), textContent: part }) : part);
+      }
+    });
+    return nodes;
+  }
+
+  function print(kind: string, text: string) {
+    const line = el("span", { className: `rq-${kind}` }, ...ansi(`${text}\n`));
+    const progress = log.querySelector(".rq-progress-line");
+    log.insertBefore(line, progress);
+  }
+
+  function setProgress(text: string) {
+    let line = log.querySelector(".rq-progress-line");
+    if (!line) {
+      line = el("span", { className: "rq-progress-line" });
+      log.append(line);
+    }
+    line.textContent = `⠿ ${text.replace(new RegExp(ANSI, "g"), "")}`;
+  }
+
+  function setStatus(text: string, cls = "rq-muted") {
+    $("rq-status").textContent = text;
+    $("rq-status").className = cls;
+  }
+
+  $("rq-run").addEventListener("click", () => {
+    const args = buildArgs();
+    if (!args) return;
+    expand($("rq-setup"), false);
+    for (const o of outputs) URL.revokeObjectURL(o.url);
+    outputs = [];
+    $("rq-results").hidden = true;
+    running = true;
+    update();
+    log.replaceChildren(
+      el("span", { className: "rq-prompt", textContent: "$ " }),
+      el("span", { textContent: `rustqc ${args.map(quote).join(" ")}\n` }),
+    );
+    setStatus("Starting…");
+    const started = performance.now();
+    const clock = setInterval(() => {
+      const s = Math.floor((performance.now() - started) / 1000);
+      $("rq-clock").textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+    }, 250);
+
+    const channel = `rustqc-${crypto.randomUUID()}`;
+    const bc = new BroadcastChannel(channel);
+    bc.onmessage = ({ data: [kind, text] }) => {
+      if (kind === "progress") setProgress(text || "Working…");
+      else print(kind, text);
+    };
+
+    const worker = new Worker(`${app}worker.js`, { type: "module" });
+    const finish = (code: number, error?: string, peakBytes?: number) => {
+      worker.terminate();
+      bc.close();
+      clearInterval(clock);
+      log.querySelector(".rq-progress-line")?.remove();
+      if (error) print("error", error);
+      const secs = ((performance.now() - started) / 1000).toFixed(1);
+      const peak = peakBytes ? `, peak memory ${size(peakBytes)}` : "";
+      setStatus(
+        code === 0 ? `Finished in ${secs} s${peak}` : `Failed (exit code ${code}) after ${secs} s`,
+        code === 0 ? "rq-ok" : "rq-fail",
+      );
+      log.append(el("span", { className: "rq-prompt", textContent: "$ " }), el("span", { className: "rq-cursor" }));
+      running = false;
+      update();
+    };
+    worker.onmessage = ({ data }) => {
+      outputs = data.outputs.map(([name, bytes]: [string, Uint8Array]) => ({
+        name,
+        bytes,
+        url: URL.createObjectURL(new Blob([bytes], { type: mime(name) })),
+      }));
+      if (outputs.length) renderResults();
+      // Let the last BroadcastChannel messages land before the summary.
+      setTimeout(() => finish(data.code, data.error, data.peakBytes), 50);
+    };
+    worker.onerror = (e) => finish(1, `Could not start RustQC: ${e.message || "is the browser build in public/run/pkg?"}`);
+    worker.postMessage({ files, args, channel, threads: Number($<HTMLInputElement>("rq-threads").value) || 1 });
+    setStatus("Running…");
+  });
+
+  // ===== Results =====
+
+  const types: [RegExp, string][] = [
+    [/\.png$/i, "image/png"],
+    [/\.svg$/i, "image/svg+xml"],
+    [/\.html?$/i, "text/html"],
+    [/\.json$/i, "application/json"],
+    [/\.(txt|tsv|csv|xls|md|r|log|bed|bedgraph|summary|stats|flagstat|idxstats|yaml|yml|xml)$/i, "text/plain"],
+  ];
+  const mime = (name: string) => types.find(([re]) => re.test(name))?.[1] ?? "application/octet-stream";
+
+  /** Resolve `.` and `..` in a slash-separated path. */
+  function normalise(path: string) {
+    const parts: string[] = [];
+    for (const p of path.split("/")) {
+      if (p === "..") parts.pop();
+      else if (p && p !== ".") parts.push(p);
+    }
+    return parts.join("/");
+  }
+
+  const icons: [RegExp, string][] = [
+    [/\.(png|jpe?g|gif)$/i, "image"],
+    [/\.svg$/i, "svg"],
+    [/\.html?$/i, "html"],
+    [/\.json$/i, "json"],
+    [/\.md$/i, "markdown"],
+    [/\.(tsv|csv|xls|txt)$/i, "csv"],
+    [/\.ya?ml$/i, "yml"],
+    [/\.(bigwig|bw|bam|cram)$/i, "db"],
+  ];
+  function icon(kind: string) {
+    const tpl = $<HTMLTemplateElement>("rq-icons").content.querySelector(`.rq-i-${kind}`)!;
+    return tpl.cloneNode(true) as Element;
+  }
+  const iconFor = (name: string) => icon(icons.find(([re]) => re.test(name))?.[1] ?? "default");
+  const fileName = (name: string) => name.slice(name.lastIndexOf("/") + 1);
+
+  /** An HTML report with its relative links (its plot images) pointed at the other outputs. */
+  function reportUrl(o: Output) {
+    const byName = new Map(outputs.map((x) => [x.name, x]));
+    const dir = o.name.slice(0, o.name.lastIndexOf("/") + 1);
+    const doc = new DOMParser().parseFromString(new TextDecoder().decode(o.bytes), "text/html");
+    for (const node of doc.querySelectorAll("[src], [href]")) {
+      for (const attr of ["src", "href"]) {
+        const value = node.getAttribute(attr);
+        if (!value || /^([a-z][a-z0-9+.-]*:|#|\/)/i.test(value)) continue;
+        const hit = byName.get(normalise(dir + decodeURIComponent(value)));
+        if (hit) node.setAttribute(attr, hit.url);
+      }
+    }
+    const html = `<!DOCTYPE html>\n${doc.documentElement.outerHTML}`;
+    return URL.createObjectURL(new Blob([html], { type: "text/html" }));
+  }
+
+  // ===== Viewer =====
+
+  const viewer = $<HTMLDialogElement>("rq-viewer");
+  const PREVIEW_BYTES = 2 << 20;
+  let shown: Output[] = [];
+  let at = 0;
+  let viewUrl = "";
+
+  function show(list: Output[], index: number) {
+    shown = list;
+    if (index < 0 || index >= list.length) return;
+    at = index;
+    const o = list[at];
+    $("rq-viewer-name").textContent = o.name;
+    $("rq-viewer-size").textContent = size(o.bytes.length);
+    Object.assign($<HTMLAnchorElement>("rq-download"), { href: o.url, download: fileName(o.name) });
+    $<HTMLButtonElement>("rq-prev").hidden = $<HTMLButtonElement>("rq-next").hidden = list.length < 2;
+    $<HTMLButtonElement>("rq-prev").disabled = at === 0;
+    $<HTMLButtonElement>("rq-next").disabled = at === list.length - 1;
+    if (viewUrl) URL.revokeObjectURL(viewUrl);
+    viewUrl = "";
+    const type = mime(o.name);
+    let body: Node;
+    if (type.startsWith("image/")) {
+      body = el("img", { src: o.url, alt: fileName(o.name) });
+    } else if (type === "text/html") {
+      viewUrl = reportUrl(o);
+      body = el("iframe", { src: viewUrl, title: o.name });
+    } else if (type !== "application/octet-stream") {
+      const text = new TextDecoder().decode(o.bytes.subarray(0, PREVIEW_BYTES));
+      body = el("pre", { textContent: text });
+      if (o.bytes.length > PREVIEW_BYTES) {
+        body = el("div", {}, el("p", { className: "rq-muted", textContent: `Showing the first ${size(PREVIEW_BYTES)}. Download the file to see all of it.` }), body);
+      }
+    } else {
+      body = el("p", { className: "rq-viewer-empty", textContent: "This file has no preview. Download it to open it in another program." });
+    }
+    $<HTMLAnchorElement>("rq-newtab").href = viewUrl || o.url;
+    $("rq-viewer-body").replaceChildren(body);
+    if (!viewer.open) viewer.showModal();
+  }
+
+  $("rq-prev").addEventListener("click", () => show(shown, at - 1));
+  $("rq-next").addEventListener("click", () => show(shown, at + 1));
+  $("rq-close").addEventListener("click", () => viewer.close());
+  viewer.addEventListener("click", (e) => {
+    if (e.target === viewer) viewer.close();
+  });
+  document.addEventListener("keydown", (e) => {
+    if (!viewer.open) return;
+    if (e.key === "ArrowLeft") show(shown, at - 1);
+    if (e.key === "ArrowRight") show(shown, at + 1);
+  });
+  viewer.addEventListener("close", () => {
+    $("rq-viewer-body").replaceChildren();
+    if (viewUrl) URL.revokeObjectURL(viewUrl);
+    viewUrl = "";
+  });
+
+  // ===== Results =====
+
+  type Dir = { dirs: Map<string, Dir>; files: Output[] };
+
+  function renderTree(dir: Dir, files: Output[]): HTMLElement {
+    const ul = el("ul");
+    for (const [name, child] of [...dir.dirs].sort(([a], [b]) => a.localeCompare(b))) {
+      const details = el("details", {}, el("summary", {}, el("span", { className: "rq-entry" }, icon("folder"), name)));
+      details.append(renderTree(child, files));
+      ul.append(el("li", { className: "rq-directory" }, details));
+    }
+    for (const o of [...dir.files].sort((a, b) => a.name.localeCompare(b.name))) {
+      const button = el("button", { type: "button", className: "rq-entry" }, iconFor(o.name), fileName(o.name));
+      button.addEventListener("click", () => show(files, files.indexOf(o)));
+      ul.append(el("li", { className: "rq-file" }, button, el("span", { className: "rq-muted", textContent: size(o.bytes.length) })));
+    }
+    return ul;
+  }
+
+  function renderResults() {
+    const plots = outputs.filter((o) => o.name.endsWith(".png") && !o.name.includes("images_qualimapReport/"));
+    $("rq-gallery").replaceChildren(
+      ...plots.map((o, i) => {
+        const b = el("button", { type: "button", title: o.name }, el("img", { src: o.url, alt: fileName(o.name), loading: "lazy" }), el("span", { textContent: fileName(o.name) }));
+        b.addEventListener("click", () => show(plots, i));
+        return b;
+      }),
+    );
+    const root: Dir = { dirs: new Map(), files: [] };
+    for (const o of outputs) {
+      const parts = o.name.split("/");
+      let dir = root;
+      for (const part of parts.slice(0, -1)) {
+        if (!dir.dirs.has(part)) dir.dirs.set(part, { dirs: new Map(), files: [] });
+        dir = dir.dirs.get(part)!;
+      }
+      dir.files.push(o);
+    }
+    // Viewer order follows the tree: folders first, alphabetically.
+    const ordered: Output[] = [];
+    const walk = (d: Dir) => {
+      [...d.dirs].sort(([a], [b]) => a.localeCompare(b)).forEach(([, c]) => walk(c));
+      ordered.push(...[...d.files].sort((a, b) => a.name.localeCompare(b.name)));
+    };
+    walk(root);
+    $("rq-tree").replaceChildren(renderTree(root, ordered));
+    const total = outputs.reduce((n, o) => n + o.bytes.length, 0);
+    $("rq-results-summary").textContent = `${outputs.length} ${outputs.length === 1 ? "file" : "files"}, ${size(total)}`;
+    $("rq-zip").textContent = `Download all (.zip, ${size(total)})`;
+    expand($("rq-results"), true);
+    $("rq-results").hidden = false;
+  }
+
+  // Store-only ZIP. ponytail: no ZIP64, so the archive must stay under 4 GiB.
+  const crcTable = Array.from({ length: 256 }, (_, n) => {
+    for (let k = 0; k < 8; k++) n = n & 1 ? 0xedb88320 ^ (n >>> 1) : n >>> 1;
+    return n >>> 0;
+  });
+  function crc32(bytes: Uint8Array) {
+    let c = 0xffffffff;
+    for (const b of bytes) c = crcTable[(c ^ b) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  }
+  function zip(entries: [string, Uint8Array][]) {
+    const enc = new TextEncoder();
+    const local: BlobPart[] = [];
+    const central: BlobPart[] = [];
+    let offset = 0;
+    for (const [name, data] of entries) {
+      const n = enc.encode(name);
+      const crc = crc32(data);
+      const h = new DataView(new ArrayBuffer(30));
+      h.setUint32(0, 0x04034b50, true);
+      h.setUint16(4, 20, true);
+      h.setUint16(6, 0x0800, true);
+      h.setUint16(12, 0x0021, true);
+      h.setUint32(14, crc, true);
+      h.setUint32(18, data.length, true);
+      h.setUint32(22, data.length, true);
+      h.setUint16(26, n.length, true);
+      local.push(h, n, data as BlobPart);
+      const c = new DataView(new ArrayBuffer(46));
+      c.setUint32(0, 0x02014b50, true);
+      c.setUint16(4, 20, true);
+      c.setUint16(6, 20, true);
+      c.setUint16(8, 0x0800, true);
+      c.setUint16(14, 0x0021, true);
+      c.setUint32(16, crc, true);
+      c.setUint32(20, data.length, true);
+      c.setUint32(24, data.length, true);
+      c.setUint16(28, n.length, true);
+      c.setUint32(42, offset, true);
+      central.push(c, n);
+      offset += 30 + n.length + data.length;
+    }
+    const centralSize = central.reduce((s, p) => s + (p as ArrayBufferView).byteLength, 0);
+    const end = new DataView(new ArrayBuffer(22));
+    end.setUint32(0, 0x06054b50, true);
+    end.setUint16(8, entries.length, true);
+    end.setUint16(10, entries.length, true);
+    end.setUint32(12, centralSize, true);
+    end.setUint32(16, offset, true);
+    return new Blob([...local, ...central, end], { type: "application/zip" });
+  }
+
+  $("rq-zip").addEventListener("click", () => {
+    const a = el("a", {
+      href: URL.createObjectURL(zip(outputs.map((o) => [`rustqc_results/${o.name}`, o.bytes]))),
+      download: "rustqc_results.zip",
+    });
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  });
+</script>
+
+<style is:global>
+  .rq {
+    --rq-line: var(--sl-color-gray-5);
+    --rq-panel: var(--sl-color-gray-6);
+    --rq-muted: var(--sl-color-gray-3);
+    display: grid;
+    gap: 1rem;
+    margin-block: 1.5rem;
+    font-size: var(--sl-text-sm);
+  }
+  .rq h3 {
+    font-size: var(--sl-text-base);
+    font-weight: 600;
+    margin: 0;
+    color: var(--sl-color-white);
+  }
+  .rq-muted {
+    color: var(--rq-muted);
+  }
+  .rq-notice {
+    border: 1px solid var(--sl-color-red);
+    background: var(--sl-color-red-low);
+    color: var(--sl-color-red-high);
+    border-radius: 0.5rem;
+    padding: 0.75rem 1rem;
+    margin: 0;
+  }
+  .rq-drop {
+    display: grid;
+    justify-items: center;
+    gap: 0.4rem;
+    padding: 2.25rem 1rem;
+    text-align: center;
+    border: 2px dashed var(--rq-line);
+    border-radius: 0.75rem;
+    cursor: pointer;
+    transition:
+      border-color 0.15s,
+      background 0.15s;
+  }
+  .rq-drop:hover,
+  .rq-drop.rq-over,
+  .rq-drop:focus-within {
+    border-color: var(--sl-color-text-accent);
+    background: var(--sl-color-accent-low);
+  }
+  .rq-drop svg {
+    color: var(--sl-color-text-accent);
+  }
+  .rq-drop strong {
+    font-size: var(--sl-text-lg);
+    color: var(--sl-color-white);
+  }
+  .rq-drop input {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    opacity: 0;
+  }
+  .rq-example {
+    margin: -0.5rem 0 0;
+    text-align: center;
+    color: var(--rq-muted);
+  }
+  .rq-link {
+    font: inherit;
+    background: none;
+    border: 0;
+    padding: 0;
+    color: var(--sl-color-text-accent);
+    text-decoration: underline;
+    cursor: pointer;
+  }
+  .rq-panel {
+    border: 1px solid var(--rq-line);
+    border-radius: 0.75rem;
+  }
+  .rq-panel-head {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    padding-right: 1.1rem;
+  }
+  .rq-panel-toggle {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.8rem 1.1rem;
+    border: 0;
+    background: none;
+    color: var(--sl-color-white);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+  .rq-panel-toggle svg {
+    transform: rotate(90deg);
+    transition: transform 0.35s ease;
+  }
+  .rq-collapsed .rq-panel-toggle svg {
+    transform: none;
+  }
+  .rq-panel-toggle .rq-muted {
+    margin-left: auto;
+    font-size: var(--sl-text-sm);
+    opacity: 0;
+    transition: opacity 0.35s ease;
+  }
+  .rq-collapsed .rq-panel-toggle .rq-muted {
+    opacity: 1;
+  }
+  .rq-panel-body {
+    display: grid;
+    grid-template-rows: 1fr;
+    transition: grid-template-rows 0.45s ease;
+  }
+  .rq-collapsed .rq-panel-body {
+    grid-template-rows: 0fr;
+  }
+  .rq-panel-body > div {
+    display: grid;
+    gap: 1rem;
+    min-height: 0;
+    overflow: hidden;
+    padding: 0 1.1rem;
+  }
+  .rq-panel-body > div > :last-child {
+    margin-bottom: 1.1rem;
+  }
+  .rq-panel-body > div > [hidden] {
+    display: none;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .rq-panel *,
+    .rq-panel-body {
+      transition: none !important;
+    }
+  }
+  .rq-card {
+    border: 1px solid var(--rq-line);
+    border-radius: 0.75rem;
+    padding: 1rem 1.25rem;
+  }
+  .rq-card > header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    margin-bottom: 0.75rem;
+  }
+  .rq-files {
+    list-style: none;
+    padding: 0;
+    margin: 0;
+  }
+  .rq-files li {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    padding: 0.4rem 0;
+    border-top: 1px solid var(--rq-line);
+  }
+  .rq-files li:first-child {
+    border-top: 0;
+  }
+  .rq-name {
+    flex: 1;
+    overflow-wrap: anywhere;
+    font-family: var(--sl-font-mono, var(--sl-font-system-mono));
+  }
+  .rq-badge {
+    flex: none;
+    width: 7.5rem;
+    font-size: var(--sl-text-xs);
+    text-align: center;
+    padding: 0.1rem 0.5rem;
+    border-radius: 999px;
+    background: var(--rq-panel);
+    color: var(--rq-muted);
+  }
+  .rq-badge.rq-alignment,
+  .rq-badge.rq-gtf {
+    background: var(--sl-color-accent-low);
+    color: var(--sl-color-white);
+  }
+  .rq-remove {
+    font-size: 1.25rem;
+    line-height: 1;
+    background: none;
+    border: 0;
+    color: var(--rq-muted);
+    cursor: pointer;
+  }
+  .rq-remove:hover {
+    color: var(--sl-color-red);
+  }
+  .rq-warnings {
+    margin: 0.5rem 0 0;
+    padding-left: 1.25rem;
+    color: var(--sl-color-orange-high);
+  }
+  .rq-warnings:empty {
+    display: none;
+  }
+  .rq-options {
+    display: grid;
+    grid-template-columns: 10rem minmax(0, 18rem);
+    gap: 0.6rem 1rem;
+    align-items: center;
+  }
+  .rq-options input[type="checkbox"] {
+    justify-self: start;
+    width: 1.1rem;
+    height: 1.1rem;
+    margin: 0;
+    accent-color: var(--sl-color-text-accent);
+  }
+  .rq-slider {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+  }
+  .rq-slider input {
+    flex: 1;
+    accent-color: var(--sl-color-text-accent);
+  }
+  .rq-slider output {
+    min-width: 2ch;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+    font-weight: 600;
+  }
+  .rq-extra {
+    display: grid;
+    gap: 0.25rem;
+  }
+  .rq-options label,
+  .rq-extra > span,
+  .rq-tools legend {
+    font-weight: 600;
+    color: var(--sl-color-white);
+  }
+  .rq select,
+  .rq input[type="text"] {
+    box-sizing: border-box;
+    height: 2.4rem;
+    font: inherit;
+    padding: 0.4rem 0.6rem;
+    border: 1px solid var(--rq-line);
+    border-radius: 0.4rem;
+    background: var(--sl-color-black);
+    color: var(--sl-color-white);
+  }
+  .rq input[type="text"] {
+    font-family: var(--sl-font-mono, var(--sl-font-system-mono));
+  }
+  .rq input::placeholder {
+    font-family: var(--__sl-font, var(--sl-font-system));
+    font-style: italic;
+    color: var(--rq-muted);
+    opacity: 0.8;
+  }
+  .rq select {
+    appearance: none;
+    padding-right: 2.25rem;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%238c8fa1' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 0.6rem center;
+    background-size: 1rem;
+  }
+  .rq-tools {
+    border: 0;
+    padding: 0;
+    margin: 1rem 0 0;
+  }
+  .rq-tools legend {
+    padding: 0;
+    margin-bottom: 0.4rem;
+  }
+  .rq-tools legend .rq-link {
+    font-weight: 400;
+    margin-left: 0.5rem;
+  }
+  /* Catppuccin Mocha (dark) and Latte (light), as the rest of the site. */
+  .rq [data-group="dupradar"] { --rq-g: #fab387; }
+  .rq [data-group="featurecounts"] { --rq-g: #f9e2af; }
+  .rq [data-group="qualimap"] { --rq-g: #a6e3a1; }
+  .rq [data-group="rseqc"] { --rq-g: #89b4fa; }
+  .rq [data-group="preseq"] { --rq-g: #cba6f7; }
+  .rq [data-group="samtools"] { --rq-g: #94e2d5; }
+  .rq [data-group="bigwig"] { --rq-g: #f5c2e7; }
+  :root[data-theme="light"] .rq [data-group="dupradar"] { --rq-g: #fe640b; }
+  :root[data-theme="light"] .rq [data-group="featurecounts"] { --rq-g: #df8e1d; }
+  :root[data-theme="light"] .rq [data-group="qualimap"] { --rq-g: #40a02b; }
+  :root[data-theme="light"] .rq [data-group="rseqc"] { --rq-g: #1e66f5; }
+  :root[data-theme="light"] .rq [data-group="preseq"] { --rq-g: #8839ef; }
+  :root[data-theme="light"] .rq [data-group="samtools"] { --rq-g: #179299; }
+  :root[data-theme="light"] .rq [data-group="bigwig"] { --rq-g: #ea76cb; }
+  .rq-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+  }
+  .rq-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    padding: 0.1rem 0.6rem 0.1rem 0.4rem;
+    border: 1px solid color-mix(in srgb, var(--rq-g) 40%, transparent);
+    border-radius: 999px;
+    font-family: var(--sl-font-mono, var(--sl-font-system-mono));
+    font-size: var(--sl-text-xs);
+    cursor: pointer;
+  }
+  .rq-chip input {
+    accent-color: var(--rq-g);
+  }
+  .rq-chip[data-tip] {
+    position: relative;
+  }
+  .rq-chip[data-tip]:hover::after {
+    content: attr(data-tip);
+    position: absolute;
+    bottom: calc(100% + 0.4rem);
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 10;
+    padding: 0.3rem 0.6rem;
+    border-radius: 0.4rem;
+    background: var(--sl-color-gray-1);
+    color: var(--sl-color-black);
+    font-family: var(--__sl-font, var(--sl-font-system));
+    white-space: nowrap;
+    pointer-events: none;
+    box-shadow: var(--sl-shadow-sm);
+  }
+  .rq-chip:has(input:checked) {
+    border-color: var(--rq-g);
+    background: color-mix(in srgb, var(--rq-g) 18%, transparent);
+  }
+  .rq-chip:has(input:disabled) {
+    color: color-mix(in srgb, currentColor 45%, transparent);
+    border-style: dashed;
+    background: none;
+    cursor: not-allowed;
+  }
+  .rq-legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.25rem 1rem;
+    margin: 0.6rem 0 0;
+    font-size: var(--sl-text-xs);
+    color: var(--rq-muted);
+  }
+  .rq-legend span {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+  }
+  .rq-legend i {
+    width: 0.6rem;
+    height: 0.6rem;
+    border-radius: 50%;
+    background: var(--rq-g);
+  }
+  .rq-tools-note p {
+    margin: 0;
+  }
+  .rq-tools-note {
+    margin: 0.75rem 0 0;
+    padding: 0.6rem 0.9rem;
+    border: 1px solid var(--sl-color-orange);
+    border-left-width: 4px;
+    border-radius: 0.4rem;
+    background: var(--sl-color-orange-low);
+    color: var(--sl-color-orange-high);
+  }
+  .rq-extra {
+    margin-top: 1rem;
+  }
+  .rq-run-row {
+    display: flex;
+    align-items: center;
+    gap: 1rem;
+    flex-wrap: wrap;
+  }
+  .rq-button {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    font: inherit;
+    font-size: var(--sl-text-lg);
+    font-weight: 600;
+    padding: 0.6rem 1.6rem;
+    border: 0;
+    border-radius: 999px;
+    background: var(--sl-color-text-accent);
+    color: var(--sl-color-black);
+    cursor: pointer;
+  }
+  .rq-button.rq-small {
+    font-size: var(--sl-text-sm);
+    padding: 0.35rem 1rem;
+  }
+  .rq-button.rq-outline {
+    background: none;
+    color: var(--sl-color-white);
+    box-shadow: inset 0 0 0 1px var(--rq-line);
+  }
+  .rq-button.rq-outline:hover {
+    box-shadow: inset 0 0 0 1px var(--sl-color-text-accent);
+  }
+  .rq-button:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+  .rq-ok {
+    color: var(--sl-color-green);
+  }
+  .rq-fail {
+    color: var(--sl-color-red);
+  }
+  .rq-terminal {
+    border-radius: 0.75rem;
+    overflow: hidden;
+    background: #1e1e2e;
+    color: #cdd6f4;
+    box-shadow: var(--sl-shadow-md);
+  }
+  .rq-titlebar {
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
+    align-items: center;
+    padding: 0.5rem 0.9rem;
+    background: #181825;
+    color: #a6adc8;
+    font-size: var(--sl-text-xs);
+  }
+  .rq-titlebar > :last-child {
+    justify-self: end;
+    font-variant-numeric: tabular-nums;
+  }
+  .rq-dots {
+    display: flex;
+    gap: 0.4rem;
+  }
+  .rq-dots i {
+    width: 0.7rem;
+    height: 0.7rem;
+    border-radius: 50%;
+    background: #f38ba8;
+  }
+  .rq-dots i:nth-child(2) {
+    background: #f9e2af;
+  }
+  .rq-dots i:nth-child(3) {
+    background: #a6e3a1;
+  }
+  .rq-terminal pre {
+    margin: 0;
+    padding: 0.9rem 1rem;
+    min-height: 8rem;
+    overflow-x: auto;
+    /* Fira Code's own line height joins the box-drawing lines. */
+    font: 13px/normal "Fira Code", var(--sl-font-system-mono);
+    font-variant-ligatures: none;
+    white-space: pre;
+    background: none;
+    border: 0;
+  }
+  .rq-prompt {
+    color: #a6e3a1;
+  }
+  .rq-sgr1 {
+    font-weight: 700;
+  }
+  .rq-sgr2 {
+    color: #7f849c;
+  }
+  .rq-sgr31 {
+    color: #f38ba8;
+  }
+  .rq-sgr32 {
+    color: #a6e3a1;
+  }
+  .rq-sgr33 {
+    color: #f9e2af;
+  }
+  .rq-sgr36 {
+    color: #89dceb;
+  }
+  .rq-log {
+    color: #9399b2;
+  }
+  .rq-error {
+    color: #f38ba8;
+  }
+  .rq-progress-line {
+    color: #fab387;
+  }
+  .rq-cursor {
+    display: inline-block;
+    width: 0.55em;
+    height: 1.1em;
+    vertical-align: text-bottom;
+    background: #cdd6f4;
+    animation: rq-blink 1s steps(1) infinite;
+  }
+  @keyframes rq-blink {
+    50% {
+      opacity: 0;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .rq-cursor {
+      animation: none;
+    }
+  }
+  .rq-gallery {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(9.5rem, 1fr));
+    gap: 0.75rem;
+    margin-bottom: 1rem;
+  }
+  .rq-gallery:empty {
+    display: none;
+  }
+  .rq-gallery button {
+    display: grid;
+    gap: 0.3rem;
+    padding: 0;
+    border: 0;
+    background: none;
+    font: inherit;
+    text-align: left;
+    color: var(--rq-muted);
+    font-size: var(--sl-text-xs);
+    overflow-wrap: anywhere;
+    cursor: zoom-in;
+  }
+  .rq-gallery img {
+    width: 100%;
+    aspect-ratio: 4 / 3;
+    object-fit: contain;
+    background: #fff;
+    border: 1px solid var(--rq-line);
+    border-radius: 0.4rem;
+  }
+  .rq-gallery button:hover img {
+    border-color: var(--sl-color-text-accent);
+  }
+
+  /* After Starlight's <FileTree>, which only renders at build time. */
+  .rq-tree {
+    border: 1px solid var(--sl-color-gray-5);
+    padding: 1rem;
+    background-color: var(--sl-color-gray-6);
+    font-size: var(--sl-text-xs);
+    font-family: var(--__sl-font-mono, var(--sl-font-system-mono));
+    overflow-x: auto;
+  }
+  .rq-tree ul {
+    margin: 0 0 0 0.5rem;
+    border-inline-start: 1px solid var(--sl-color-gray-5);
+    padding: 0 0 0 0.125rem;
+    list-style: none;
+  }
+  .rq-tree > ul {
+    margin: 0;
+    border: 0;
+    padding: 0;
+  }
+  .rq-tree li {
+    margin: 0.125rem 0;
+  }
+  .rq-directory > details {
+    padding-inline-start: 1.5rem;
+  }
+  .rq-directory > details > summary {
+    margin-inline-start: -1.5rem;
+    padding: 0 0.625rem;
+    color: var(--sl-color-white);
+    cursor: pointer;
+  }
+  .rq-directory > details > summary::marker {
+    color: var(--sl-color-gray-3);
+  }
+  .rq-directory > details > summary:hover,
+  .rq-directory > details > summary:hover svg {
+    color: var(--sl-color-text-accent);
+    fill: currentColor;
+  }
+  .rq-directory > details > summary:hover ~ ul {
+    border-color: var(--sl-color-gray-4);
+  }
+  .rq-file {
+    display: flex;
+    gap: 1rem;
+    margin-inline-start: 1.375rem !important;
+  }
+  .rq-file .rq-muted {
+    margin-left: auto;
+    white-space: nowrap;
+  }
+  .rq-entry {
+    display: inline-flex;
+    align-items: center;
+    font: inherit;
+    color: var(--sl-color-white);
+  }
+  button.rq-entry {
+    padding: 0;
+    border: 0;
+    background: none;
+    text-align: left;
+    cursor: pointer;
+  }
+  button.rq-entry:hover {
+    color: var(--sl-color-text-accent);
+    text-decoration: underline;
+  }
+  .rq-tree svg {
+    flex: none;
+    fill: var(--sl-color-gray-3);
+    margin-inline: 0.25rem 0.375rem;
+    width: 0.875rem;
+    height: 0.875rem;
+  }
+  button.rq-entry:hover svg {
+    fill: currentColor;
+  }
+
+  .rq-viewer {
+    width: min(72rem, 94vw);
+    height: min(56rem, 90vh);
+    /* Starlight's reset zeroes the margin that centres a modal dialog. */
+    margin: auto;
+    padding: 0;
+    border: 1px solid var(--rq-line);
+    border-radius: 0.75rem;
+    background: var(--sl-color-bg);
+    color: var(--sl-color-white);
+    box-shadow: var(--sl-shadow-lg);
+  }
+  .rq-viewer[open] {
+    display: flex;
+    flex-direction: column;
+  }
+  .rq-viewer::backdrop {
+    background: rgb(0 0 0 / 0.65);
+  }
+  .rq-viewer > header {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.6rem 0.75rem 0.6rem 1.1rem;
+    border-bottom: 1px solid var(--rq-line);
+  }
+  .rq-viewer-title {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: baseline;
+    gap: 0.75rem;
+  }
+  .rq-viewer-title strong {
+    font-family: var(--__sl-font-mono, var(--sl-font-system-mono));
+    font-size: var(--sl-text-sm);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .rq-viewer .rq-button {
+    text-decoration: none;
+  }
+  .rq-viewer > header > :not(.rq-viewer-title) {
+    user-select: none;
+  }
+  .rq-icon-button {
+    display: grid;
+    place-items: center;
+    width: 2.1rem;
+    height: 2.1rem;
+    padding: 0;
+    border: 1px solid transparent;
+    border-radius: 0.4rem;
+    background: none;
+    color: var(--sl-color-gray-2);
+    font-size: 1.2rem;
+    cursor: pointer;
+  }
+  .rq-icon-button:disabled {
+    opacity: 0.35;
+    cursor: default;
+  }
+  .rq-icon-button:not(:disabled):hover {
+    border-color: var(--rq-line);
+    color: var(--sl-color-white);
+  }
+  .rq-icon-button[hidden] {
+    display: none;
+  }
+  .rq-viewer-body {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    display: grid;
+    grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  }
+  .rq-viewer-body img {
+    place-self: center;
+    max-width: 100%;
+    max-height: 100%;
+    object-fit: contain;
+    background: #fff;
+  }
+  .rq-viewer-body iframe {
+    width: 100%;
+    height: 100%;
+    border: 0;
+    background: #fff;
+  }
+  .rq-viewer-body pre {
+    margin: 0;
+    padding: 1rem 1.25rem;
+    font: 12.5px/1.5 "Fira Code", var(--sl-font-system-mono);
+    font-variant-ligatures: none;
+    white-space: pre;
+    background: none;
+    border: 0;
+  }
+  .rq-viewer-body > div > p {
+    margin: 0;
+    padding: 0.6rem 1.25rem 0;
+  }
+  .rq-viewer-empty {
+    place-self: center;
+    color: var(--rq-muted);
+  }
+</style>

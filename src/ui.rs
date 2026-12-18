@@ -4,6 +4,8 @@
 //! headers, progress bars, summary boxes, and consistent formatting across
 //! Normal, Verbose, and Quiet modes.
 
+#[cfg(target_family = "wasm")]
+use crate::web::{console, indicatif};
 use console::Style;
 use indicatif::{ProgressBar, ProgressStyle};
 use std::time::Duration;

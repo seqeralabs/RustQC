@@ -152,7 +152,7 @@ impl DupMatrix {
     /// Format matches dupRadar's `_dupMatrix.txt` output exactly.
     pub fn write_tsv(&self, path: &std::path::Path) -> anyhow::Result<()> {
         use std::io::Write;
-        let file = std::fs::File::create(path)?;
+        let file = crate::fs::File::create(path)?;
         let mut writer = std::io::BufWriter::new(file);
 
         // Header matching dupRadar column names exactly (note: R has 'PKMMulti' typo in column 8)

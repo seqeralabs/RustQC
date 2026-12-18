@@ -1,6 +1,6 @@
 //! BAM writing: split_bam output and test fixtures.
 
-use std::fs::File;
+use crate::fs::File;
 use std::io;
 use std::num::NonZero;
 use std::path::{Path, PathBuf};

@@ -3,11 +3,10 @@
 //! Produces JFreeChart-style plots matching Qualimap's visual output:
 //! coverage profile line charts, coverage histogram, and pie charts.
 
-use crate::rna::fonts::TextBackend;
+use crate::rna::plot_file::{write_png, write_svg};
 use anyhow::{Context, Result};
 use log::debug;
 use plotters::prelude::*;
-use plotters_svg::SVGBackend;
 use std::path::Path;
 
 // ============================= Constants =======================================
@@ -81,20 +80,19 @@ pub fn coverage_profile_plot(
 ) -> Result<()> {
     // PNG output
     {
-        let root = TextBackend::new(BitMapBackend::new(output_path, (s(WIDTH), s(HEIGHT))))
-            .into_drawing_area();
-        render_coverage_profile(&root, profile, title, sample_name, SCALE as f64)?;
-        root.present()
-            .context("Failed to write coverage profile PNG")?;
+        write_png(output_path, (s(WIDTH), s(HEIGHT)), |root| {
+            render_coverage_profile(root, profile, title, sample_name, SCALE as f64)
+        })
+        .context("Failed to write coverage profile PNG")?;
     }
 
     // SVG output
     let svg_path = output_path.with_extension("svg");
     {
-        let root = SVGBackend::new(&svg_path, (WIDTH, HEIGHT)).into_drawing_area();
-        render_coverage_profile(&root, profile, title, sample_name, 1.0)?;
-        root.present()
-            .context("Failed to write coverage profile SVG")?;
+        write_svg(&svg_path, (WIDTH, HEIGHT), |root| {
+            render_coverage_profile(root, profile, title, sample_name, 1.0)
+        })
+        .context("Failed to write coverage profile SVG")?;
     }
 
     debug!("Wrote coverage profile: {}", output_path.display());
@@ -217,20 +215,19 @@ pub fn coverage_histogram_plot(
 ) -> Result<()> {
     // PNG output
     {
-        let root = TextBackend::new(BitMapBackend::new(output_path, (s(WIDTH), s(HEIGHT))))
-            .into_drawing_area();
-        render_coverage_histogram(&root, histogram, sample_name, SCALE as f64)?;
-        root.present()
-            .context("Failed to write coverage histogram PNG")?;
+        write_png(output_path, (s(WIDTH), s(HEIGHT)), |root| {
+            render_coverage_histogram(root, histogram, sample_name, SCALE as f64)
+        })
+        .context("Failed to write coverage histogram PNG")?;
     }
 
     // SVG output
     let svg_path = output_path.with_extension("svg");
     {
-        let root = SVGBackend::new(&svg_path, (WIDTH, HEIGHT)).into_drawing_area();
-        render_coverage_histogram(&root, histogram, sample_name, 1.0)?;
-        root.present()
-            .context("Failed to write coverage histogram SVG")?;
+        write_svg(&svg_path, (WIDTH, HEIGHT), |root| {
+            render_coverage_histogram(root, histogram, sample_name, 1.0)
+        })
+        .context("Failed to write coverage histogram SVG")?;
     }
 
     debug!("Wrote coverage histogram: {}", output_path.display());
@@ -457,18 +454,19 @@ fn pie_chart(
 ) -> Result<()> {
     // PNG output
     {
-        let root = TextBackend::new(BitMapBackend::new(output_path, (s(WIDTH), s(HEIGHT))))
-            .into_drawing_area();
-        render_pie_chart(&root, title, sample_name, slices, SCALE as f64)?;
-        root.present().context("Failed to write pie chart PNG")?;
+        write_png(output_path, (s(WIDTH), s(HEIGHT)), |root| {
+            render_pie_chart(root, title, sample_name, slices, SCALE as f64)
+        })
+        .context("Failed to write pie chart PNG")?;
     }
 
     // SVG output
     let svg_path = output_path.with_extension("svg");
     {
-        let root = SVGBackend::new(&svg_path, (WIDTH, HEIGHT)).into_drawing_area();
-        render_pie_chart(&root, title, sample_name, slices, 1.0)?;
-        root.present().context("Failed to write pie chart SVG")?;
+        write_svg(&svg_path, (WIDTH, HEIGHT), |root| {
+            render_pie_chart(root, title, sample_name, slices, 1.0)
+        })
+        .context("Failed to write pie chart SVG")?;
     }
 
     debug!("Wrote pie chart: {}", output_path.display());
