@@ -1159,7 +1159,7 @@ checksum = "2af34bff64b5830c0d8e220b4e63492bc310b6abc7a97cd7dd4e28899b98ffbf"
 
 [[package]]
 name = "rustqc"
-version = "1.0.0"
+version = "1.0.1-dev"
 dependencies = [
  "ab_glyph",
  "anyhow",

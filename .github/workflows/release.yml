@@ -43,6 +43,10 @@ jobs:
 
             VERSION="v$(grep '^version' Cargo.toml | head -1 | sed 's/.*"\(.*\)"/\1/')"
             RAW="${VERSION#v}"
+            if [[ "$RAW" == *-* ]]; then
+              echo "::error::Cargo.toml has the development version $RAW: set the release version first"
+              exit 1
+            fi
             MAJOR=$(echo "$RAW" | cut -d. -f1)
             MINOR="${MAJOR}.$(echo "$RAW" | cut -d. -f2)"
             echo "is_release=true" >> "$GITHUB_OUTPUT"
