@@ -106,7 +106,7 @@ pub struct RnaArgs {
     pub config: Option<String>,
 
     /// JSON summary path (use "-" for stdout)
-    #[arg(short = 'j', long = "json-summary", value_name = "PATH", num_args = 0..=1, default_missing_value = "", env = "RUSTQC_JSON_SUMMARY", help_heading = "Input / Output")]
+    #[arg(short = 'j', long = "json-summary", value_name = "PATH", num_args = 0..=1, require_equals = true, default_missing_value = "", env = "RUSTQC_JSON_SUMMARY", help_heading = "Input / Output")]
     pub json_summary: Option<String>,
 
     // ── Library ─────────────────────────────────────────────────────────

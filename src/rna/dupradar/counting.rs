@@ -310,7 +310,6 @@ pub struct CountResult {
     /// Accumulated RSeQC tool results, if RSeQC tools were enabled
     pub rseqc: Option<RseqcAccumulators>,
     /// Qualimap RNA-Seq QC results (if enabled).
-    #[allow(dead_code)]
     pub qualimap: Option<crate::rna::qualimap::QualimapResult>,
     /// Genome coverage for bigWig tracks (if enabled).
     pub genomecov: Option<crate::rna::bigwig::GenomeCovResult>,
@@ -1419,6 +1418,25 @@ fn sample_infer_experiment(
     Ok(accum)
 }
 
+/// Count reads from an alignment file (SAM/BAM/CRAM) and assign them to genes.
+///
+/// Performs four simultaneous counting modes matching dupRadar's approach:
+/// - With/without multimappers
+/// - With/without PCR duplicates
+///
+/// When `threads > 1`, processing is parallelized by chromosome: the alignment
+/// index is used to divide chromosomes among threads, each opening its own reader
+/// and processing independently. Per-chromosome results are merged, and any
+/// unmatched paired-end mates (from cross-chromosome pairs) are reconciled in a
+/// final pass.
+///
+/// For paired-end data, this function buffers mates by a composite key matching
+/// featureCounts' `SAM_pairer_get_read_full_name()` (read name, R1/R2 refIDs,
+/// R1/R2 positions, HI tag). Gene assignment uses featureCounts' scoring strategy:
+/// genes overlapped by both mates score higher than genes overlapped by only one.
+///
+/// # Arguments
+/// * `bam_path` - Path to the duplicate-marked alignment file (BAM/CRAM must have
 ///   an index for `threads > 1`; SAM files always use single-threaded mode)
 /// * `genes` - Gene annotation map from GTF parsing
 /// * `stranded` - Library strandedness (unstranded, forward, or reverse)

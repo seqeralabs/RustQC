@@ -200,6 +200,7 @@ impl RnaConfig {
     /// `NM`/`MD` to regenerate for the main counting pass over a CRAM file.
     ///
     /// Only samtools `stats` reads a tag here (`NM`, for its mismatch count).
+    #[doc(hidden)]
     pub fn cram_tags_for_counting(&self) -> CramTags {
         match self.cram.decode_md {
             CramDecodeMd::Never => CramTags::NONE,
@@ -211,6 +212,7 @@ impl RnaConfig {
 
     /// `NM`/`MD` to regenerate for the split_bam BAM-writing pass over a CRAM
     /// file, which copies records (tags included) into the output BAMs.
+    #[doc(hidden)]
     pub fn cram_tags_for_split_bam(&self) -> CramTags {
         match self.cram.decode_md {
             CramDecodeMd::Never => CramTags::NONE,

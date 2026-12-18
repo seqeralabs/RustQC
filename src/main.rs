@@ -872,7 +872,7 @@ fn run_rna(args: cli::RnaArgs, ui: &Ui) -> Result<()> {
         }
     }
 
-    ui.finish("RustQC run finished", elapsed);
+    ui.finish("RustQC run", elapsed);
 
     if n_err > 0 {
         anyhow::bail!("{} file(s) failed to process", n_err);

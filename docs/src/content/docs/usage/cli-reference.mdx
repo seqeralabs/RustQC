@@ -263,10 +263,12 @@ the `rna:` section as `flat_output: true`.
 
 **Default:** `false` (nested subdirectories)
 
-#### `-j, --json-summary [<PATH>]`
+#### `-j, --json-summary[=<PATH>]`
 
-Write a JSON summary of all QC results to the specified path. If no path is
-given, the summary is written to stdout. Use `"-"` explicitly for stdout.
+Write a JSON summary of all QC results. Give the path with `=`, for example
+`--json-summary=summary.json` or `-j=summary.json`. With no path, the summary is
+written to `rustqc_summary.json` in the output directory. Use `-j=-` to write it
+to stdout.
 
 #### `-c, --config <PATH>`
 

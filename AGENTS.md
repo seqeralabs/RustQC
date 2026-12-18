@@ -32,7 +32,8 @@ cargo fmt                # auto-format
 cargo fmt --check        # check only (CI uses this)
 
 # Lint (enforced in CI — default clippy, warnings are errors)
-cargo clippy -- -D warnings
+cargo clippy --all-targets -- -D warnings
+RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --lib   # docs.rs build, no broken links
 
 # Pre-commit hooks (runs fmt --check + clippy + file hygiene)
 # Install: brew install prek (or cargo install prek)
@@ -130,6 +131,8 @@ tests/
   data/                — Test BAM/GTF input files
   expected/            — R-generated reference outputs
   create_test_data.R   — R script to regenerate test data + references
+  create_*_test_data.sh — regenerate upstream-tool parity fixtures (bigwig, split_bam,
+                         gene_body_pileup, qualimap_sa)
 scripts/
   benchmark_per_tool.py — per-tool speed/memory benchmark (docs: usage/performance)
   benchmark_all.py      — whole benchmark on one Linux node: RustQC, scaling and upstream tools, resumable
@@ -264,7 +267,7 @@ GitHub Actions (`.github/workflows/ci.yml`) runs on push to `main` and all PRs:
 
 1. **Test** (matrix: `linux-x86_64`, `linux-x86_64-v3`, `macos-aarch64`) — `cargo build --release`, then `cargo test --release`
 2. **Formatting** — `cargo fmt --check`
-3. **Clippy** — `cargo clippy -- -D warnings`
+3. **Clippy** — `cargo clippy --all-targets -- -D warnings`, then `cargo doc --no-deps --lib` with `RUSTDOCFLAGS=-D warnings`
 4. **MSRV check** — `cargo check` on the toolchain in `rust-version` (`Cargo.toml`)
 5. **Security audit** — `cargo audit`
 

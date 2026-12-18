@@ -18,6 +18,8 @@ A default run also takes less than half the time it did in 0.2, even with the ne
   - Output files are now the same whatever `--threads` you use, apart from timestamps.
 - Building from source
   - `cargo install rustqc` now needs Rust 1.99 or newer, and no longer needs cmake, a C++ compiler, htslib or fontconfig.
+- `--json-summary` takes its path after `=`
+  - Write `--json-summary=summary.json` or `-j=summary.json`. In 0.2, `-j a.bam b.bam` took the first BAM file as the summary path and overwrote it.
 
 ### New features
 

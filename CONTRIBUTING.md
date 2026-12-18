@@ -31,7 +31,7 @@ Both are enforced in CI and must pass before merging:
 ```bash
 cargo fmt                # auto-format code
 cargo fmt --check        # check formatting without changes
-cargo clippy -- -D warnings  # lint with warnings as errors
+cargo clippy --all-targets -- -D warnings  # lint with warnings as errors
 ```
 
 ### Pre-commit hooks
@@ -137,7 +137,7 @@ Inter-module access uses `crate::` paths (e.g., `use crate::gtf::Gene;`).
 1. Fork the repository and create a branch from `main`.
 2. Make your changes, following the code style below.
 3. Add or update tests as appropriate.
-4. Run `cargo fmt`, `cargo clippy -- -D warnings`, and `cargo test` locally (or use `prek run --all-files` for fmt + clippy).
+4. Run `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, and `cargo test` locally (or use `prek run --all-files` for fmt + clippy).
 5. Open a pull request against `main`.
 
 ## Code style
@@ -170,7 +170,7 @@ All pull requests must pass five checks (`.github/workflows/ci.yml`):
 
 1. `cargo test --release` on `linux-x86_64`, `linux-x86_64-v3` and `macos-aarch64`
 2. `cargo fmt --check`
-3. `cargo clippy -- -D warnings`
+3. `cargo clippy --all-targets -- -D warnings`, then `cargo doc --no-deps --lib` with `RUSTDOCFLAGS=-D warnings`
 4. `cargo check` on the MSRV toolchain (`rust-version` in `Cargo.toml`)
 5. `cargo audit`
 
