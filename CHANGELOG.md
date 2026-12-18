@@ -4,7 +4,9 @@
 
 RustQC 1.0 adds bigWig coverage tracks and three more RSeQC tools, and its results now match the upstream tools that the next nf-core/rnaseq release uses: samtools 1.25, Subread featureCounts 2.1.1, RSeQC 5.0.4, Qualimap 2.3, preseq 3.2.0 and dupRadar 1.38.0.
 
-A default run also takes less than half the time it did in 0.2, even with the new tools switched on. It is also pure Rust now: building it needs only a Rust toolchain, and the Linux binary needs only the standard C libraries.
+A default run also takes less than half the time it did in v0.2, even with the new tools switched on. It is also pure Rust now: building it needs only a Rust toolchain, and the Linux binary needs only the standard C libraries.
+
+Massive thank you to @rhassaine who drove much of the work in this release. Also to new contributors @NicoDeVeaux and @BenjaminDEMAILLE. Project is maintained by @ewels.
 
 ### Upgrading from 0.2
 
@@ -202,6 +204,14 @@ A default run also takes less than half the time it did in 0.2, even with the ne
 [#281]: https://github.com/seqeralabs/RustQC/issues/281
 [#283]: https://github.com/seqeralabs/RustQC/issues/283
 [#288]: https://github.com/seqeralabs/RustQC/issues/288
+
+### New Contributors
+
+- @rhassaine made their first contribution in https://github.com/seqeralabs/RustQC/pull/192
+- @NicoDeVeaux made their first contribution in https://github.com/seqeralabs/RustQC/pull/177
+- @BenjaminDEMAILLE made their first contribution in https://github.com/seqeralabs/RustQC/pull/146
+
+**Full Changelog**: https://github.com/seqeralabs/RustQC/compare/v0.2.1...v1.0.0
 
 ## [Version 0.2.1](https://github.com/seqeralabs/RustQC/releases/tag/v0.2.1) - 2026-04-09
 
