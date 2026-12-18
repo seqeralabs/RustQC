@@ -61,6 +61,7 @@ pub fn detect_format(path: &Path) -> Result<AlignmentFormat> {
         .take(4)
         .read_to_end(&mut magic)
         .with_context(|| format!("failed to read {}", path.display()))?;
+    ensure_not_truncated(path, &magic)?;
     if magic == b"CRAM" {
         return Ok(AlignmentFormat::Cram);
     }
@@ -72,11 +73,23 @@ pub fn detect_format(path: &Path) -> Result<AlignmentFormat> {
         .take(4)
         .read_to_end(&mut inner)
         .with_context(|| format!("failed to decompress {}", path.display()))?;
+    ensure_not_truncated(path, &inner)?;
     Ok(if inner == b"BAM\x01" {
         AlignmentFormat::Bam
     } else {
         AlignmentFormat::Sam { compressed: true }
     })
+}
+
+/// No SAM, BAM or CRAM file is shorter than four bytes; htslib fails on such
+/// a file instead of reading it as an empty SAM.
+fn ensure_not_truncated(path: &Path, magic: &[u8]) -> Result<()> {
+    anyhow::ensure!(
+        magic.len() == 4,
+        "{} is empty or truncated: no alignment data to read",
+        path.display()
+    );
+    Ok(())
 }
 
 fn store_record(record: &mut Record, loaded: Record) -> Result<()> {
@@ -1034,6 +1047,22 @@ mod tests {
             std::fs::remove_file(path).unwrap();
         }
         assert!(IndexedReader::from_path("tests/data/test.sam").is_err());
+    }
+
+    #[test]
+    fn test_empty_or_truncated_input_is_an_error() {
+        let empty_bgzf = noodles::bgzf::io::Writer::new(Vec::new()).finish().unwrap();
+        for (bytes, name) in [
+            (&b""[..], "empty.bam"),
+            (b"@H", "short.sam"),
+            (&empty_bgzf, "eof.bam"),
+        ] {
+            let path = temp_path(name);
+            std::fs::write(&path, bytes).unwrap();
+            let err = detect_format(&path).unwrap_err().to_string();
+            assert!(err.contains("empty or truncated"), "{name}: {err}");
+            std::fs::remove_file(path).unwrap();
+        }
     }
 
     // Writes a tiny reference-backed CRAM file and streams it back through the
