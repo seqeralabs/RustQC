@@ -3134,6 +3134,14 @@ fn test_all_outputs_identical_across_thread_counts() {
         gtf,
         &["--skip-dup-check"],
     );
+    // Reads without qualities (#259), overlapping mates and the shared TIN/geneBody pileup
+    // (#246, #250): the paths most likely to depend on how chromosomes are split between workers.
+    assert_thread_invariant(
+        "thr-genebody",
+        "tests/data/gene_body_pileup/gene_body_pileup.bam",
+        "tests/data/gene_body_pileup/gene_body_pileup.gtf",
+        &["-p", "--skip-dup-check"],
+    );
 }
 
 /// Paired-end records without a mapped mate in every placement, next to chimeric
