@@ -1290,10 +1290,76 @@ pub struct ReadDupAccum {
     ///
     /// The 128-bit hash is kept as two `u64`s: a `u128` key is 16-byte
     /// aligned, which pads every entry from 24 to 32 bytes. This is the
-    /// largest map of a run (over 2 GB on a full-size sample).
-    pub seq_dup: FxHashMap<(u64, u64), u64>,
+    /// largest map of a run (over 1.5 GB on a full-size sample).
+    pub seq_dup: ShardedCounts<(u64, u64)>,
     /// Position key hash → occurrence count (hash-based dedup to save memory).
-    pub pos_dup: FxHashMap<u64, u64>,
+    pub pos_dup: ShardedCounts<u64>,
+}
+
+/// Bits of a key that pick its shard in [`ShardedCounts`]: 256 shards in
+/// WebAssembly, one natively.
+const SHARD_BITS: u32 = if cfg!(target_family = "wasm") { 8 } else { 0 };
+
+/// Occurrence counts, split over 256 hash maps by key in WebAssembly.
+///
+/// A single map reaches gigabytes on a full-size sample, and each time a hash
+/// map grows it allocates a table twice the size of the old one, then frees
+/// the old one. WebAssembly memory never shrinks, and the freed tables are too
+/// small for the next, larger one, so they were left as holes: GM12878 with
+/// every tool and 8 threads needed 15.8 GB of the 16 GiB maximum. With small
+/// maps, each table is small and freed ones are reused (12.9 GB).
+///
+/// Natively the same split raised the peak (12.6 GB against 10.5 GB), so
+/// there is one map.
+#[derive(Debug)]
+pub struct ShardedCounts<K> {
+    shards: Vec<FxHashMap<K, u64>>,
+}
+
+impl<K> Default for ShardedCounts<K> {
+    fn default() -> Self {
+        Self {
+            shards: (0..1 << SHARD_BITS).map(|_| FxHashMap::default()).collect(),
+        }
+    }
+}
+
+impl<K: Eq + Hash> ShardedCounts<K> {
+    /// Count one occurrence of `key`. `spread` is 64 bits that vary with the
+    /// key (part of the key's own hash) and pick its shard.
+    fn add(&mut self, spread: u64, key: K) {
+        // Fibonacci hashing: the top bits of the product depend on every bit
+        // of `spread`.
+        // `checked_shr` covers a single shard, where the shift would be 64.
+        let shard = spread
+            .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+            .checked_shr(64 - SHARD_BITS)
+            .unwrap_or(0);
+        *self.shards[shard as usize].entry(key).or_insert(0) += 1;
+    }
+
+    /// Add the counts of `other`. A key always lands in the same shard, so
+    /// shards merge pairwise.
+    fn merge(&mut self, other: Self) {
+        for (target, shard) in self.shards.iter_mut().zip(other.shards) {
+            merge_counts(target, shard);
+        }
+    }
+
+    /// Number of distinct keys.
+    pub fn len(&self) -> usize {
+        self.shards.iter().map(|m| m.len()).sum()
+    }
+
+    /// Whether no key has been counted.
+    pub fn is_empty(&self) -> bool {
+        self.shards.iter().all(|m| m.is_empty())
+    }
+
+    /// The count of every distinct key, in no particular order.
+    pub fn values(&self) -> impl Iterator<Item = &u64> {
+        self.shards.iter().flat_map(|m| m.values())
+    }
 }
 
 impl ReadDupAccum {
@@ -1311,22 +1377,20 @@ impl ReadDupAccum {
 
         // Sequence-based: hash directly from BAM 4-bit encoding (no allocation)
         let seq_hash = hash_sequence_encoded(&record.seq());
-        *self
-            .seq_dup
-            .entry((seq_hash as u64, (seq_hash >> 64) as u64))
-            .or_insert(0) += 1;
+        let (low, high) = (seq_hash as u64, (seq_hash >> 64) as u64);
+        self.seq_dup.add(high, (low, high));
 
         // Position-based: hash key from CIGAR (avoids string allocation)
         let pos = record.pos();
         let cigar = record.cigar();
         let key = hash_position_key(chrom, pos, &cigar);
-        *self.pos_dup.entry(key).or_insert(0) += 1;
+        self.pos_dup.add(key, key);
     }
 
     /// Merge another accumulator into this one.
     pub fn merge(&mut self, other: ReadDupAccum) {
-        merge_counts(&mut self.seq_dup, other.seq_dup);
-        merge_counts(&mut self.pos_dup, other.pos_dup);
+        self.seq_dup.merge(other.seq_dup);
+        self.pos_dup.merge(other.pos_dup);
     }
 }
 
@@ -2670,8 +2734,8 @@ impl ReadDupAccum {
     /// The accumulators use 128-bit hash keys for sequence dedup (memory-efficient),
     /// so this just builds the duplication-level histograms from the raw counts.
     pub fn into_result(self) -> ReadDuplicationResult {
-        let pos_histogram = build_dup_histogram(&self.pos_dup);
-        let seq_histogram = build_dup_histogram(&self.seq_dup);
+        let pos_histogram = build_dup_histogram(self.pos_dup.values());
+        let seq_histogram = build_dup_histogram(self.seq_dup.values());
         ReadDuplicationResult {
             pos_histogram,
             seq_histogram,
@@ -2701,9 +2765,9 @@ where
 
 /// Build duplication-level histogram from a count map.
 /// Key = duplication level, Value = number of positions/sequences at that level.
-fn build_dup_histogram<K>(counts: &FxHashMap<K, u64>) -> BTreeMap<u64, u64> {
+fn build_dup_histogram<'a>(counts: impl Iterator<Item = &'a u64>) -> BTreeMap<u64, u64> {
     let mut histogram = BTreeMap::new();
-    for &count in counts.values() {
+    for &count in counts {
         *histogram.entry(count).or_insert(0) += 1;
     }
     histogram
@@ -2976,6 +3040,46 @@ impl InnerDistAccum {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Splitting the reads between workers differently, and merging them in
+    /// another order, gives the same counts and histogram as one map.
+    #[test]
+    fn sharded_counts_merge_matches_one_map() {
+        let keys: Vec<u64> = (0..20_000u64).map(|i| (i * 7919) % 3001).collect();
+        let mut expected: FxHashMap<u64, u64> = FxHashMap::default();
+        for &k in &keys {
+            *expected.entry(k).or_insert(0) += 1;
+        }
+        let expected = build_dup_histogram(expected.values());
+
+        for workers in [1, 3, 8] {
+            let mut parts: Vec<ShardedCounts<u64>> =
+                (0..workers).map(|_| ShardedCounts::default()).collect();
+            for (i, &k) in keys.iter().enumerate() {
+                parts[i % workers].add(k, k);
+            }
+            for reverse in [false, true] {
+                let mut parts: Vec<_> = parts
+                    .iter()
+                    .map(|p| ShardedCounts {
+                        shards: p.shards.clone(),
+                    })
+                    .collect();
+                if reverse {
+                    parts.reverse();
+                }
+                let mut total = ShardedCounts::default();
+                for p in parts {
+                    total.merge(p);
+                }
+                assert_eq!(total.len(), 3001);
+                // The keys are spread over the shards, not piled into a few.
+                let fair = 3001 >> SHARD_BITS;
+                assert!(total.shards.iter().all(|m| m.len() > fair / 2));
+                assert_eq!(build_dup_histogram(total.values()), expected);
+            }
+        }
+    }
 
     fn position_key(ops: Vec<crate::rna::bam::record::Cigar>) -> u64 {
         use crate::rna::bam::record::{CigarString, CigarStringView};

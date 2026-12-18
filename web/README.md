@@ -106,9 +106,12 @@ mount a directory with `NODEFS` and call `callMain`.
   same `--threads`. On a 201-million-read BAM under Node, `preseq` alone took
   49 s (native 25 s), and every tool took 228 s (native 125 s). The single
   build is much slower again, because it uses one thread.
-- **Memory.** Every tool with 8 threads on that BAM needed close to the
-  16 GiB cap. For very large BAMs, use fewer threads or turn off the heaviest
-  tools (`read_duplication`, `bigwig`, `tin`).
+- **Memory.** Every tool with 8 threads on that BAM needed 13 GB of the
+  16 GiB cap; the page's default tools needed 7.6 GB. For very large BAMs,
+  use fewer threads or leave the heaviest tools (`read_duplication`,
+  `bigwig`, `tin`) off. `read_duplication` splits its two large hash maps
+  into 256 in WebAssembly, so that tables freed as they grow can be reused
+  (`ShardedCounts`).
 - **Floating point.** `exp` and `ln` come from Emscripten's libc instead of the
   system maths library. They can differ in the last bit, so the dupRadar fit
   and TIN values can differ around the 14th significant digit.
