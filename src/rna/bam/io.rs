@@ -155,6 +155,73 @@ fn built_fasta_index(path: &Path) -> Result<noodles_fasta::fai::Index> {
     Ok(index)
 }
 
+/// Compressed reference FASTAs that can't be read at random (plain gzip, or bgzip
+/// without `.fai` + `.gzi`), decompressed once per process to a temporary file,
+/// keyed by the original path.
+///
+/// Readers then load one contig at a time from the temporary copy, as for an
+/// uncompressed FASTA, instead of each reader holding the whole genome (#285).
+static DECOMPRESSED_FASTAS: OnceLock<Mutex<HashMap<PathBuf, PathBuf>>> = OnceLock::new();
+
+fn decompressed_fasta(path: &Path) -> Result<PathBuf> {
+    use std::io::Write as _;
+
+    let key = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    // Held while decompressing, so readers opened at the same time wait for one copy.
+    let mut copies = DECOMPRESSED_FASTAS
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if let Some(copy) = copies.get(&key) {
+        return Ok(copy.clone());
+    }
+
+    let name = path.file_stem().unwrap_or_default().to_string_lossy();
+    let copy = std::env::temp_dir().join(format!(
+        "rustqc-{}-{}-{name}",
+        std::process::id(),
+        copies.len()
+    ));
+    log::warn!(
+        "Reference FASTA {} has no .fai and .gzi index, so it is decompressed once to {} \
+         (removed at the end of the run). Compress it with bgzip and index it with \
+         samtools faidx to skip this.",
+        path.display(),
+        copy.display()
+    );
+    let written = (|| -> std::io::Result<()> {
+        let mut input =
+            flate2::read::MultiGzDecoder::new(std::io::BufReader::new(File::open(path)?));
+        let mut output = std::io::BufWriter::new(File::create(&copy)?);
+        std::io::copy(&mut input, &mut output)?;
+        output.flush()
+    })();
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&copy);
+        return Err(e).with_context(|| {
+            format!(
+                "failed to decompress reference FASTA {} to {} (TMPDIR sets where)",
+                path.display(),
+                copy.display()
+            )
+        });
+    }
+    copies.insert(key, copy.clone());
+    Ok(copy)
+}
+
+/// Remove the temporary reference copies made for compressed FASTAs without
+/// indexes. Call it when no reader needs them any more, at the end of a run.
+#[doc(hidden)]
+pub fn remove_decompressed_references() {
+    if let Some(copies) = DECOMPRESSED_FASTAS.get() {
+        let mut copies = copies.lock().unwrap_or_else(|e| e.into_inner());
+        for (_, copy) in copies.drain() {
+            let _ = std::fs::remove_file(copy);
+        }
+    }
+}
+
 /// Open a reference repository that loads sequences lazily.
 ///
 /// A contig is read from disk only when a CRAM slice (or the MD/NM tag
@@ -163,8 +230,9 @@ fn built_fasta_index(path: &Path) -> Result<noodles_fasta::fai::Index> {
 /// is working on, rather than a copy of the whole genome.
 ///
 /// Uses the `.fai` next to the FASTA (and the `.gzi` for bgzipped references).
-/// An uncompressed FASTA without a `.fai` is indexed in memory. A bgzipped FASTA
-/// without its indexes cannot be read at random, so it is read whole.
+/// An uncompressed FASTA without a `.fai` is indexed in memory. A compressed FASTA
+/// without its indexes cannot be read at random, so it is first decompressed to a
+/// temporary file (once per process), which is then read like an uncompressed one.
 fn load_fasta_repository(path: &Path) -> Result<noodles_fasta::Repository> {
     use noodles_fasta::repository::adapters::IndexedReader;
 
@@ -177,22 +245,16 @@ fn load_fasta_repository(path: &Path) -> Result<noodles_fasta::Repository> {
         path.extension().and_then(|ext| ext.to_str()),
         Some("gz" | "bgz")
     );
-    if !compressed {
-        let reader = noodles_fasta::io::indexed_reader::Builder::default()
-            .set_index(built_fasta_index(path)?)
-            .build_from_path(path)
-            .with_context(|| format!("failed to open reference FASTA {}", path.display()))?;
-        return Ok(noodles_fasta::Repository::new(IndexedReader::new(reader)));
-    }
-
-    let mut reader = noodles_fasta::io::reader::Builder
-        .build_from_path(path)
+    let path = if compressed {
+        decompressed_fasta(path)?
+    } else {
+        path.to_path_buf()
+    };
+    let reader = noodles_fasta::io::indexed_reader::Builder::default()
+        .set_index(built_fasta_index(&path)?)
+        .build_from_path(&path)
         .with_context(|| format!("failed to open reference FASTA {}", path.display()))?;
-    let mut records = Vec::new();
-    for result in reader.records() {
-        records.push(result.context("failed to read reference FASTA record")?);
-    }
-    Ok(noodles_fasta::Repository::new(records))
+    Ok(noodles_fasta::Repository::new(IndexedReader::new(reader)))
 }
 
 /// BGZF input stream of a BAM reader.
@@ -1232,6 +1294,40 @@ mod tests {
 
         let _ = std::fs::remove_file(&fasta_path);
         let _ = std::fs::remove_file(&fai_path);
+    }
+
+    /// A plain-gzip FASTA is decompressed once to a temporary file, then read one
+    /// contig at a time like an uncompressed FASTA (#285).
+    #[test]
+    fn gzipped_reference_is_decompressed_once_and_read_lazily() {
+        use std::io::Write as _;
+        let fasta_path = temp_path("plain.fa.gz");
+        let mut encoder = flate2::write::GzEncoder::new(
+            std::fs::File::create(&fasta_path).unwrap(),
+            flate2::Compression::default(),
+        );
+        encoder.write_all(TWO_CONTIG_FASTA).unwrap();
+        encoder.finish().unwrap();
+
+        let first = super::load_fasta_repository(&fasta_path).unwrap();
+        assert!(
+            first.is_empty(),
+            "nothing is loaded until a contig is asked for"
+        );
+        assert_eq!(sequence(&first, b"chrB"), b"TTTTGGGG");
+        assert_eq!(first.len(), 1);
+
+        let copy = super::decompressed_fasta(&fasta_path).unwrap();
+        assert_eq!(std::fs::read(&copy).unwrap(), TWO_CONTIG_FASTA);
+        // A second reader reuses the same copy.
+        let second = super::load_fasta_repository(&fasta_path).unwrap();
+        assert_eq!(super::decompressed_fasta(&fasta_path).unwrap(), copy);
+        assert_eq!(sequence(&second, b"chrA"), b"ACGTACGTACGTAC");
+        assert!(matches!(second.get(b"chrZ"), Some(Err(_))));
+
+        super::remove_decompressed_references();
+        assert!(!copy.exists());
+        let _ = std::fs::remove_file(&fasta_path);
     }
 
     #[test]

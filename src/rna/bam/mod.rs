@@ -13,7 +13,10 @@ mod writer;
 
 pub use align_header::Header;
 pub use align_record::{Aux, Record, Seq};
-pub use io::{detect_format, AlignmentFormat, FetchDefinition, IndexedReader, Reader};
+pub use io::{
+    detect_format, remove_decompressed_references, AlignmentFormat, FetchDefinition, IndexedReader,
+    Reader,
+};
 pub use md_nm::CramTags;
 
 /// Stack size for threads that read alignments.

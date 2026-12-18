@@ -98,6 +98,16 @@ fn shell_escape(s: &str) -> String {
 /// rayon. The GTF annotation is parsed once and shared across all BAM files.
 /// Available threads are distributed across the parallel BAM processing jobs.
 fn run_rna(args: cli::RnaArgs, ui: &Ui) -> Result<()> {
+    // Temporary copies of compressed references without indexes are removed when the
+    // run ends, also when it fails.
+    struct RemoveDecompressedReferences;
+    impl Drop for RemoveDecompressedReferences {
+        fn drop(&mut self) {
+            rustqc::rna::bam::remove_decompressed_references();
+        }
+    }
+    let _remove_decompressed_references = RemoveDecompressedReferences;
+
     // Validate thread count
     ensure!(
         args.threads >= 1,
