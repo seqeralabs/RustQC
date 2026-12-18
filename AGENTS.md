@@ -293,7 +293,8 @@ To prepare a release:
    `scripts/benchmark_per_tool.py --keep-warmup-output` with the release build
    and update `docs/src/data/per-tool-benchmarks.json` from its results. Then run
    `scripts/update_docs_plots.py WORKDIR/out_warmup`, so every RustQC plot in the docs
-   comes from the release, and look over the tool pages.
+   and the example Qualimap report (`docs/public/examples/qualimap/`) come from the
+   release, and look over the tool pages.
 5. Whole-workflow benchmark (on AWS, about 16 hours), from the release commit:
    - Start a Seqera Studio (VS Code image) on an AWS Cloud compute environment with
      an `m5d.8xlarge` (32 vCPUs, local NVMe SSDs), clone RustQC at the release commit.

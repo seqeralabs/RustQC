@@ -59,7 +59,7 @@ are placed directly under the output directory.
 
 <FileTree>
 - qualimap/
-  - qualimapReport.html Self-contained HTML report
+  - qualimapReport.html HTML report (charts from `images_qualimapReport/`)
   - `rnaseq_qc_results.txt` Qualimap-compatible QC report
   - `raw_data_qualimapReport/`
     - `coverage_profile_along_genes_(total).txt` Coverage profile (all genes)
@@ -292,10 +292,10 @@ produced by Qualimap's HTML report:
 
 **File:** `qualimapReport.html`
 
-A self-contained HTML report matching Qualimap's layout and styling, including
-all six chart images, summary tables, and a sidebar table of contents.
-The report uses embedded CSS and base64-encoded assets so it can be viewed
-in any browser without external dependencies.
+An HTML report matching Qualimap's layout and styling, with all six chart
+images, summary tables, and a sidebar table of contents. The CSS and logo are
+embedded in the file; the charts load from `images_qualimapReport/`, so keep
+that folder next to the report when you move or share it.
 
 <a href={`${base}examples/qualimap/qualimapReport.html`} target="_blank">
   View an example HTML report

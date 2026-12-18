@@ -2,10 +2,11 @@
 """Copy RustQC's plots from a run on the GM12878 benchmark BAM into the docs.
 
 The tool pages show each RustQC plot next to the upstream tool's plot for the
-same BAM. Run this for every release, on the full run that
-`scripts/benchmark_per_tool.py --keep-warmup-output` leaves in WORKDIR/out_warmup
-(or any `rustqc rna GM12878_REP1.markdup.sorted.bam --gtf genes.gtf -p -s reverse`
-output), then look over the pages. The upstream plots only change when
+same BAM, and the Qualimap page links to RustQC's whole HTML report
+(docs/public/examples/qualimap/). Run this for every release, on the full run
+that `scripts/benchmark_per_tool.py --keep-warmup-output` leaves in
+WORKDIR/out_warmup (or any `rustqc rna GM12878_REP1.markdup.sorted.bam --gtf
+genes.gtf -p -s reverse` output), then look over the pages. The upstream plots only change when
 nf-core/rnaseq moves to a new tool version.
 
     python3 scripts/update_docs_plots.py WORKDIR/out_warmup
@@ -19,6 +20,7 @@ from pathlib import Path
 STEM = "GM12878_REP1.markdup.sorted"
 ROOT = Path(__file__).resolve().parent.parent
 DOCS = ROOT / "docs" / "public" / "benchmarks" / "large"
+EXAMPLES = ROOT / "docs" / "public" / "examples"
 
 
 def copies(outdir):
@@ -29,9 +31,10 @@ def copies(outdir):
     for png in sorted((outdir / "rseqc").glob(f"*/{STEM}.*.png")):
         yield png, DOCS / "rseqc" / png.parent.name / png.name
     qualimap = outdir / "qualimap"
-    yield qualimap / "qualimapReport.html", DOCS / "qualimap" / "RustQC" / "qualimapReport.html"
-    for png in sorted((qualimap / "images_qualimapReport").glob("*.png")):
-        yield png, DOCS / "qualimap" / "RustQC" / "images_qualimapReport" / png.name
+    for dest in (DOCS / "qualimap" / "RustQC", EXAMPLES / "qualimap"):
+        yield qualimap / "qualimapReport.html", dest / "qualimapReport.html"
+        for png in sorted((qualimap / "images_qualimapReport").glob("*.png")):
+            yield png, dest / "images_qualimapReport" / png.name
 
 
 def main():
