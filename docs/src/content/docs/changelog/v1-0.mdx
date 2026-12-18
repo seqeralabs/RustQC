@@ -186,3 +186,18 @@ RustQC no longer needs any C or C++ libraries.
 - Linux binaries are built on Ubuntu 22.04, so they run on systems with
   an older glibc ([#102](https://github.com/seqeralabs/RustQC/pull/102)). The
   Docker images are now based on Debian trixie.
+
+## RustQC 1.0.1
+
+- A gzipped reference FASTA without its indexes is decompressed once to a
+  temporary file instead of being loaded whole by every reader. With 8 threads
+  on the GM12878 benchmark BAM, peak memory drops from 29.6 GB to 5.8 GB, and
+  references compressed with plain `gzip` now work too
+  ([#293](https://github.com/seqeralabs/RustQC/pull/293)).
+- dupRadar's `_intercept_slope.txt` prints the intercept and slope with 15
+  significant digits, as R does, and inner_distance lists pairs whose mates
+  are on different chromosomes where RSeQC does
+  ([#292](https://github.com/seqeralabs/RustQC/pull/292)).
+- preseq with `defects: true` redraws bootstrap replicates that have fewer
+  than 4 usable terms, as upstream preseq does
+  ([#290](https://github.com/seqeralabs/RustQC/pull/290)).
