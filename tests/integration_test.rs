@@ -3394,6 +3394,67 @@ fn test_no_counted_reads_skips_dupradar_plots() {
     fs::remove_dir_all(root).unwrap();
 }
 
+/// Biotype outputs are written even when the featureCounts counts and
+/// summary files are turned off.
+#[test]
+fn test_biotype_outputs_without_featurecounts_files() {
+    let root = unique_test_dir("biotype-only");
+    let gtf = root.join("biotype.gtf");
+    let gtf_text: String = fs::read_to_string("tests/data/test.gtf")
+        .unwrap()
+        .lines()
+        .map(|l| format!("{l} gene_biotype \"protein_coding\";\n"))
+        .collect();
+    fs::write(&gtf, gtf_text).unwrap();
+    let config = root.join("config.yaml");
+    fs::write(
+        &config,
+        "rna:\n  featurecounts:\n    counts_file: false\n    summary_file: false\n",
+    )
+    .unwrap();
+    let summary = root.join("summary.json");
+
+    let (dir, out) = run_tools(
+        "biotype-only-out",
+        "tests/data/test.bam",
+        &[
+            "--gtf",
+            gtf.to_str().unwrap(),
+            "--config",
+            config.to_str().unwrap(),
+            "--tools",
+            "featurecounts",
+            &format!("--json-summary={}", summary.display()),
+        ],
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let fc = dir.join("featurecounts");
+    for f in [
+        "test.featureCounts.biotype.tsv.summary",
+        "test.biotype_counts.tsv",
+        "test.biotype_counts_mqc.tsv",
+        "test.biotype_counts_rrna_mqc.tsv",
+    ] {
+        assert!(fc.join(f).exists(), "missing {f}");
+    }
+    assert!(!fc.join("test.featureCounts.tsv").exists());
+    assert!(!fc.join("test.featureCounts.tsv.summary").exists());
+
+    let json: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&summary).unwrap()).unwrap();
+    assert_eq!(
+        json["inputs"][0]["outputs"].as_array().unwrap().len(),
+        4,
+        "{json}"
+    );
+    fs::remove_dir_all(dir).unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
 // ===================================================================
 // junction_annotation names junctions after the BAM reference, like RSeQC
 // (`samfile.get_reference_name(read.tid).upper()`), even when

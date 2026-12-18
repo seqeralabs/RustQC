@@ -1302,7 +1302,7 @@ fn process_single_bam(
 
     // === featureCounts outputs ===
     ui.section("Writing outputs...");
-    if config.any_featurecounts_output() {
+    if config.any_featurecounts_output() || (params.biotype_in_gtf && config.any_biotype_output()) {
         std::fs::create_dir_all(&fc_dir).with_context(|| {
             format!(
                 "Failed to create featurecounts output directory: {}",
@@ -1322,6 +1322,8 @@ fn process_single_bam(
             let p = counts_path.display().to_string();
             ui.output_item("featureCounts", &p);
             written_outputs.push(("featureCounts".into(), p));
+        } else {
+            ui.output_item("featureCounts", &format!("{}/*", fc_dir.display()));
         }
 
         if config.featurecounts.summary_file {
