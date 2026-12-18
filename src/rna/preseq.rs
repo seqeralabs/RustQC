@@ -1030,6 +1030,12 @@ pub fn estimate_complexity(
     );
 
     if successful_bootstraps < n_bootstraps {
+        if boot_defects {
+            bail!(
+                "Only {successful_bootstraps} of {n_bootstraps} bootstrap replicates had at least \
+                 {MIN_TERMS} usable terms in {max_iter} attempts"
+            );
+        }
         bail!(
             "Only {successful_bootstraps} of {n_bootstraps} bootstrap replicates gave a stable \
              extrapolation in {max_iter} attempts: set preseq.defects to true to skip the stability check"
@@ -1143,7 +1149,8 @@ fn usable_terms(histogram: &[(u64, u64)], max_terms: usize) -> usize {
 ///   stable degree, like preseq's `-D`.
 ///
 /// # Returns
-/// The curve, or an empty curve when no stable degree is found (never in defects mode).
+/// The curve, or an empty curve when no stable degree is found or, in defects mode,
+/// when fewer than `MIN_TERMS` terms are usable.
 #[allow(clippy::too_many_arguments)]
 fn compute_curve(
     histogram: &[(u64, u64)],
@@ -1163,6 +1170,12 @@ fn compute_curve(
         .context("Failed to compute continued fraction coefficients via QD algorithm")?;
 
     let degree = if use_defects {
+        // preseq's optimal_cont_frac_distinct never returns a continued fraction
+        // below its minimum degree, so a bootstrap replicate whose resample leaves
+        // fewer usable terms is rejected and redrawn, as outside defects mode.
+        if max_terms < MIN_TERMS {
+            return Ok(Vec::new());
+        }
         max_terms
     } else {
         match select_degree(&cf_coeffs, total_reads, max_terms, max_extrap) {
@@ -1925,6 +1938,48 @@ mod tests {
                 assert!(err.to_string().contains("usable terms"), "{hist:?}: {err}");
             }
         }
+    }
+
+    /// In defects mode a replicate with fewer than `MIN_TERMS` usable terms gives no
+    /// curve, so it is redrawn like a replicate without a stable degree (#286).
+    #[test]
+    fn test_defects_replicate_with_too_few_terms_gives_no_curve() {
+        // No fragments seen 3 times: 2 usable terms.
+        let hist = vec![(1, 100), (2, 10), (4, 5)];
+        assert_eq!(usable_terms(&hist, 100), 2);
+        let (total, distinct) = histogram_totals(&hist);
+        let targets = [total as f64, 2.0 * total as f64];
+        for defects in [false, true] {
+            let curve = compute_curve(
+                &hist,
+                total,
+                distinct,
+                distinct,
+                &targets,
+                100,
+                50.0 * total as f64,
+                defects,
+            )
+            .unwrap();
+            assert!(curve.is_empty(), "defects {defects}: {curve:?}");
+        }
+
+        // With enough terms, defects mode still gives a curve.
+        let hist = vec![(1, 100), (2, 10), (3, 6), (4, 5)];
+        let (total, distinct) = histogram_totals(&hist);
+        let targets = [total as f64, 2.0 * total as f64];
+        let curve = compute_curve(
+            &hist,
+            total,
+            distinct,
+            distinct,
+            &targets,
+            100,
+            50.0 * total as f64,
+            true,
+        )
+        .unwrap();
+        assert_eq!(curve.len(), 2);
     }
 
     /// Bootstraps are rejected for the first histogram every time and for the second
