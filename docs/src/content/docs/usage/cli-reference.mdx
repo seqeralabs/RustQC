@@ -34,7 +34,9 @@ With no `--tools`, every tool runs and `--gtf` is required.
 One or more paths to **coordinate-sorted**, duplicate-marked alignment files.
 Accepted formats are **SAM**, **BAM**, and **CRAM**. A BAM/CRAM index
 (`.bai` / `.csi`) enables multi-threaded processing; without one, RustQC
-falls back to a single counting thread.
+falls back to a single counting thread. On unsorted input, RustQC skips TIN,
+geneBody_coverage and the bigWig tracks with a warning, and the `samtools stats`
+file says `is sorted: 0` and has no `COV` or `GCD` section, as with samtools.
 
 Multiple files can be passed and will be processed in parallel, with each file
 producing its own set of output files. Threads are divided evenly among

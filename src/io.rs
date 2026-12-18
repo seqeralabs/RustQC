@@ -58,6 +58,17 @@ pub fn open_reader<P: AsRef<Path>>(path: P) -> Result<Box<dyn BufRead>> {
 /// FNV-1a offset basis constant.
 pub const FNV1A_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
 
+/// Remove a file an earlier run left where this run writes nothing. A file
+/// that does not exist is not an error; `what` names the file in errors.
+pub fn remove_stale_file(path: &Path, what: &str) -> Result<()> {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            Err(e).with_context(|| format!("Failed to remove stale {what}: {}", path.display()))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// FNV-1a prime constant.
 const FNV1A_PRIME: u64 = 0x0000_0100_0000_01b3;
 

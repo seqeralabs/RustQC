@@ -1012,6 +1012,77 @@ fn test_sam_input_matches_bam() {
     let _ = fs::remove_dir_all(outdir_sam);
 }
 
+/// TIN, geneBody_coverage and the samtools stats COV/GCD sections need
+/// coordinate-sorted input: on unsorted input they are skipped with a warning,
+/// and files an earlier run left are removed.
+#[test]
+fn test_unsorted_input_skips_sorted_only_outputs() {
+    let root = unique_test_dir("unsorted");
+    let sam = fs::read_to_string("tests/data/test.sam").unwrap();
+    let (header, records): (Vec<&str>, Vec<&str>) = sam.lines().partition(|l| l.starts_with('@'));
+    let unsorted_sam = root.join("test.sam");
+    let mut text = header.join("\n") + "\n";
+    for line in records.iter().rev() {
+        text.push_str(line);
+        text.push('\n');
+    }
+    fs::write(&unsorted_sam, text).unwrap();
+
+    let gtf = Path::new("tests/data/test.gtf");
+    let sorted_out = root.join("sorted");
+    let output = run_rustqc_custom(
+        &sorted_out,
+        Path::new("tests/data/test.sam"),
+        gtf,
+        1,
+        true,
+        &[],
+    );
+    assert!(output.status.success());
+    assert!(sorted_out.join("rseqc/tin/test.tin.xls").exists());
+
+    let out = root.join("unsorted");
+    let stale = [
+        "rseqc/tin/test.tin.xls",
+        "rseqc/tin/test.summary.txt",
+        "rseqc/gene_body_coverage/test.geneBodyCoverage.txt",
+        "rseqc/gene_body_coverage/test.geneBodyCoverage.curves.png",
+    ];
+    for f in stale {
+        let path = out.join(f);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "stale").unwrap();
+    }
+    let output = run_rustqc_custom(&out, &unsorted_sam, gtf, 1, true, &[]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "rustqc failed:\n{stderr}");
+    for tool in ["TIN", "geneBody_coverage"] {
+        assert!(
+            stderr.contains(&format!("is not coordinate-sorted, so {tool} was not run")),
+            "no {tool} warning:\n{stderr}"
+        );
+    }
+    for f in stale {
+        assert!(!out.join(f).exists(), "{f} survived");
+    }
+
+    let stats = |dir: &Path| fs::read_to_string(dir.join("samtools/test.stats")).unwrap();
+    let unsorted_stats = stats(&out);
+    assert!(unsorted_stats.contains("SN\tis sorted:\t0\t# not sorted by coordinate\n"));
+    assert!(!unsorted_stats.contains("\nCOV\t") && !unsorted_stats.contains("\nGCD\t"));
+    // Everything else matches the sorted run.
+    let same = |text: &str| -> Vec<String> {
+        text.lines()
+            .filter(|l| !l.starts_with('#') && !l.starts_with("COV") && !l.starts_with("GCD"))
+            .filter(|l| !l.starts_with("SN\tis sorted:"))
+            .map(str::to_string)
+            .collect()
+    };
+    assert_eq!(same(&unsorted_stats), same(&stats(&sorted_out)));
+
+    let _ = fs::remove_dir_all(&root);
+}
+
 // ===================================================================
 // Flat output mode tests
 // ===================================================================

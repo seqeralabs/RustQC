@@ -114,6 +114,9 @@ A default run also takes less than half the time it did in 0.2, even with the ne
   - `defects: true` now works like preseq's `-D`. Before, it had no effect.
   - With `n_bootstraps: 1`, the confidence interval columns are filled, as upstream does.
   - `seed` values above 4294967295 are rejected. Before, they were silently truncated.
+- Unsorted input is detected ([#274])
+  - With a BAM file that is not sorted by position, such as STAR's `Aligned.out.bam`, TIN, `geneBody_coverage` and the bigWig tracks are skipped with a warning, and their files from an earlier run are removed. Before, TIN and `geneBody_coverage` gave wrong numbers without a warning.
+  - `samtools stats` says `is sorted: 0` and leaves out the `COV` and `GCD` sections, as samtools does.
 
 ### Installation and performance
 
@@ -202,6 +205,7 @@ A default run also takes less than half the time it did in 0.2, even with the ne
 [#266]: https://github.com/seqeralabs/RustQC/pull/266
 [#268]: https://github.com/seqeralabs/RustQC/pull/268
 [#273]: https://github.com/seqeralabs/RustQC/issues/273
+[#274]: https://github.com/seqeralabs/RustQC/issues/274
 [#275]: https://github.com/seqeralabs/RustQC/issues/275
 [#276]: https://github.com/seqeralabs/RustQC/issues/276
 [#277]: https://github.com/seqeralabs/RustQC/issues/277

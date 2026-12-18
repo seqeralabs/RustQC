@@ -25,7 +25,7 @@ use std::path::Path;
 use std::time::Instant;
 
 use rustqc::config::Tool;
-use rustqc::io::{format_count, format_duration, format_pct};
+use rustqc::io::{format_count, format_duration, format_pct, remove_stale_file};
 use rustqc::{config, cpu, gtf, rna, summary};
 
 use ui::{Ui, Verbosity};
@@ -2065,29 +2065,38 @@ fn write_rseqc_outputs(
         } else {
             outdir.join("rseqc").join("tin")
         };
-        create_out_dir(&rseqc_tin_dir)?;
         let prefix = rseqc_tin_dir
             .join(sample_name)
             .to_string_lossy()
             .to_string();
-        let tin_index = params
-            .tin_index
-            .as_ref()
-            .context("TIN index must exist when TIN accumulator is present")?;
-        let results = accum.into_result(tin_index);
-        rna::rseqc::tin::write_tin(&results, Path::new(&format!("{prefix}.tin.xls")))?;
-        rna::rseqc::tin::write_tin_summary(
-            &results,
-            bam_path,
-            Path::new(&format!("{prefix}.summary.txt")),
-        )?;
-        let p = format!("{prefix}.tin.xls");
-        ui.output_item("TIN", &p);
-        ui.output_detail(&format!(
-            "{} transcripts",
-            format_count(results.len() as u64)
-        ));
-        written.push(("TIN".into(), p));
+        if accums.unsorted {
+            ui.warn(&format!(
+                "{bam_path} is not coordinate-sorted, so TIN was not run"
+            ));
+            for ext in ["tin.xls", "summary.txt"] {
+                remove_stale_file(Path::new(&format!("{prefix}.{ext}")), "TIN output")?;
+            }
+        } else {
+            create_out_dir(&rseqc_tin_dir)?;
+            let tin_index = params
+                .tin_index
+                .as_ref()
+                .context("TIN index must exist when TIN accumulator is present")?;
+            let results = accum.into_result(tin_index);
+            rna::rseqc::tin::write_tin(&results, Path::new(&format!("{prefix}.tin.xls")))?;
+            rna::rseqc::tin::write_tin_summary(
+                &results,
+                bam_path,
+                Path::new(&format!("{prefix}.summary.txt")),
+            )?;
+            let p = format!("{prefix}.tin.xls");
+            ui.output_item("TIN", &p);
+            ui.output_detail(&format!(
+                "{} transcripts",
+                format_count(results.len() as u64)
+            ));
+            written.push(("TIN".into(), p));
+        }
     }
 
     // --- split_bam (BED region classification, e.g. rRNA) ---
@@ -2170,7 +2179,7 @@ fn write_rseqc_outputs(
                     &output_path,
                     params.config.preseq.confidence_level,
                 )?;
-                remove_stale_preseq_output(&skipped_path)?;
+                remove_stale_file(&skipped_path, "preseq output")?;
                 let p = output_path.display().to_string();
                 ui.output_item("preseq", &p);
                 ui.output_detail(&format!("{} extrapolation points", result.curve.len(),));
@@ -2179,7 +2188,7 @@ fn write_rseqc_outputs(
             Err(e) => {
                 ui.warn(&format!("preseq: skipped — {}", e));
                 rna::preseq::write_skipped_output(&skipped_path, &e.to_string())?;
-                remove_stale_preseq_output(&output_path)?;
+                remove_stale_file(&output_path, "preseq output")?;
                 let p = skipped_path.display().to_string();
                 ui.output_item("preseq status", &p);
                 written.push(("preseq status".into(), p));
@@ -2194,31 +2203,47 @@ fn write_rseqc_outputs(
         } else {
             outdir.join("rseqc").join("gene_body_coverage")
         };
-        create_out_dir(&gbc_dir)?;
-        let result = accum.into_result(index);
+        if accums.unsorted {
+            ui.warn(&format!(
+                "{bam_path} is not coordinate-sorted, so geneBody_coverage was not run"
+            ));
+            for ext in ["txt", "r", "curves.png", "curves.svg"] {
+                remove_stale_file(
+                    &gbc_dir.join(format!("{sample_name}.geneBodyCoverage.{ext}")),
+                    "geneBody_coverage output",
+                )?;
+            }
+        } else {
+            create_out_dir(&gbc_dir)?;
+            let result = accum.into_result(index);
 
-        let txt_path = gbc_dir.join(format!("{}.geneBodyCoverage.txt", sample_name));
-        rna::rseqc::gene_body_coverage::write_gene_body_coverage(&result, sample_name, &txt_path)?;
+            let txt_path = gbc_dir.join(format!("{}.geneBodyCoverage.txt", sample_name));
+            rna::rseqc::gene_body_coverage::write_gene_body_coverage(
+                &result,
+                sample_name,
+                &txt_path,
+            )?;
 
-        let prefix = gbc_dir.join(sample_name).display().to_string();
-        let r_path = gbc_dir.join(format!("{}.geneBodyCoverage.r", sample_name));
-        rna::rseqc::gene_body_coverage::write_gene_body_r_script(
-            &result,
-            sample_name,
-            &prefix,
-            &r_path,
-        )?;
+            let prefix = gbc_dir.join(sample_name).display().to_string();
+            let r_path = gbc_dir.join(format!("{}.geneBodyCoverage.r", sample_name));
+            rna::rseqc::gene_body_coverage::write_gene_body_r_script(
+                &result,
+                sample_name,
+                &prefix,
+                &r_path,
+            )?;
 
-        let plot_path = gbc_dir.join(format!("{}.geneBodyCoverage.curves.png", sample_name));
-        rna::rseqc::plots::gene_body_coverage_plot(&result, sample_name, &plot_path)?;
+            let plot_path = gbc_dir.join(format!("{}.geneBodyCoverage.curves.png", sample_name));
+            rna::rseqc::plots::gene_body_coverage_plot(&result, sample_name, &plot_path)?;
 
-        let p = gbc_dir.display().to_string();
-        ui.output_item("gene_body_coverage", &format!("{p}/{sample_name}.*"));
-        ui.output_detail(&format!(
-            "{} transcripts profiled",
-            format_count(result.num_transcripts as u64)
-        ));
-        written.push(("gene_body_coverage".into(), p));
+            let p = gbc_dir.display().to_string();
+            ui.output_item("gene_body_coverage", &format!("{p}/{sample_name}.*"));
+            ui.output_detail(&format!(
+                "{} transcripts profiled",
+                format_count(result.num_transcripts as u64)
+            ));
+            written.push(("gene_body_coverage".into(), p));
+        }
     }
 
     // --- read GC distribution ---
@@ -2266,13 +2291,4 @@ fn write_rseqc_outputs(
 fn create_out_dir(dir: &Path) -> Result<()> {
     std::fs::create_dir_all(dir)
         .with_context(|| format!("Failed to create output directory: {}", dir.display()))
-}
-
-fn remove_stale_preseq_output(path: &Path) -> Result<()> {
-    match std::fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(e)
-            .with_context(|| format!("Failed to remove stale preseq output: {}", path.display())),
-    }
 }

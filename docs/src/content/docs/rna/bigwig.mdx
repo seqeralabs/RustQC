@@ -184,8 +184,9 @@ pass over the BAM.
 ## Requirements and limits
 
 - The input must be coordinate-sorted. If RustQC finds a read out of order, it
-  writes no bigWig for that file and shows a warning. The other outputs are
-  not affected.
+  writes no bigWig for that file and shows a warning. TIN and
+  geneBody_coverage are skipped in the same way; the other outputs are not
+  affected.
 - If a track has no coverage (for example the reverse track of a library with
   reads on one strand only), RustQC does not write that file and shows a
   warning. A bigWig cannot hold an empty track.

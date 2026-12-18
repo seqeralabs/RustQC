@@ -25,7 +25,7 @@ use indexmap::IndexMap;
 use indicatif::ProgressBar;
 use log::{debug, warn};
 use rayon::prelude::*;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -513,6 +513,51 @@ type MateBufferKey = (u64, i32, i64, i32, i64, i32);
 #[inline(always)]
 fn hash_qname(qname: &[u8]) -> u64 {
     crate::io::fnv1a(qname)
+}
+
+/// Detects input that is not coordinate-sorted: a mapped read starting
+/// before the previous one on its reference, or a reference coming back after
+/// another one. TIN, geneBody_coverage and bigWig give wrong numbers then.
+#[derive(Debug, Default)]
+struct SortCheck {
+    tid: Option<i32>,
+    pos: i64,
+    done_tids: FxHashSet<i32>,
+    unsorted: bool,
+}
+
+impl SortCheck {
+    /// Check `record`, which comes before any accumulator sees it, and on the
+    /// first one out of order tell the accumulators that need sorted input.
+    #[inline]
+    fn check(
+        &mut self,
+        record: &bam::Record,
+        genomecov: Option<&mut GenomeCovAccum>,
+        rseqc: Option<&mut RseqcAccumulators>,
+    ) {
+        if self.unsorted || record.is_unmapped() || record.tid() < 0 {
+            return;
+        }
+        let (tid, pos) = (record.tid(), record.pos());
+        if self.tid != Some(tid) {
+            if let Some(prev) = self.tid.replace(tid) {
+                self.done_tids.insert(prev);
+            }
+            self.unsorted = self.done_tids.contains(&tid);
+        } else {
+            self.unsorted = pos < self.pos;
+        }
+        self.pos = pos;
+        if self.unsorted {
+            if let Some(gc) = genomecov {
+                gc.mark_unsorted();
+            }
+            if let Some(rseqc) = rseqc {
+                rseqc.unsorted = true;
+            }
+        }
+    }
 }
 
 /// Accumulated results from processing a batch of chromosomes.
@@ -1137,6 +1182,7 @@ fn process_chromosome_batch(
     let mut gene_hits: Vec<GeneIdx> = Vec::new();
     let mut biotype_hits_buf: Vec<u16> = Vec::new();
     let mut record = bam::Record::new();
+    let mut sort_check = SortCheck::default();
 
     for &tid in tids {
         // Seek to this chromosome
@@ -1154,6 +1200,8 @@ fn process_chromosome_batch(
                     pb.set_message(format!("{} reads processed", format_count(prev + 1)));
                 }
             }
+
+            sort_check.check(&record, result.genomecov.as_mut(), rseqc_accums.as_mut());
 
             // --- RSeQC per-read dispatch (before counting filters) ---
             // RSeQC tools apply their own filter logic internally.
@@ -1750,6 +1798,7 @@ pub fn count_reads(
         let mut gene_hits: Vec<GeneIdx> = Vec::new();
         let mut biotype_hits_buf: Vec<u16> = Vec::new();
         let mut record = bam::Record::new();
+        let mut sort_check = SortCheck::default();
 
         while let Some(read_result) = bam.read(&mut record) {
             read_result.context("Error reading alignment record")?;
@@ -1761,6 +1810,8 @@ pub fn count_reads(
                     pb.set_message(format!("{} reads processed", format_count(prev + 1)));
                 }
             }
+
+            sort_check.check(&record, genomecov_accum.as_mut(), rseqc_accums.as_mut());
 
             let flags = record.flags();
 
@@ -2756,5 +2807,38 @@ mod tests {
             assert_eq!(summary(&split), summary(&seq), "merge order {order:?}");
             assert_eq!(split.n_unique_nodup, seq.n_unique_nodup);
         }
+    }
+
+    /// Run `(chrom, pos)` reads through a [`SortCheck`]; true if it flagged them.
+    fn flags_unsorted(reads: &[(&str, u32, u16)]) -> bool {
+        let scene = sam_scene();
+        let view = bam::header::HeaderView::from_header(&scene.header);
+        let mut rseqc = RseqcAccumulators::empty();
+        let mut check = SortCheck::default();
+        for (i, &(chrom, pos, flag)) in reads.iter().enumerate() {
+            let line = sam_line(&format!("r{i}"), flag, chrom, pos, ("*", 0), "");
+            let rec = bam::Record::from_sam(&view, line.as_bytes()).unwrap();
+            check.check(&rec, None, Some(&mut rseqc));
+        }
+        rseqc.unsorted
+    }
+
+    #[test]
+    fn test_sort_check_flags_unsorted_input() {
+        assert!(!flags_unsorted(&[
+            ("chr1", 100, 0),
+            ("chr1", 100, 0),
+            ("chr1", 200, 0),
+            ("chr2", 50, 0),
+        ]));
+        assert!(flags_unsorted(&[("chr1", 200, 0), ("chr1", 100, 0)]));
+        // A reference that comes back after another one.
+        assert!(flags_unsorted(&[
+            ("chr1", 100, 0),
+            ("chr2", 100, 0),
+            ("chr1", 300, 0),
+        ]));
+        // Unmapped records do not count.
+        assert!(!flags_unsorted(&[("chr1", 200, 0), ("chr1", 100, 4)]));
     }
 }
