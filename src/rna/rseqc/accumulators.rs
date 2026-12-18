@@ -1291,9 +1291,9 @@ pub struct ReadDupAccum {
     /// The 128-bit hash is kept as two `u64`s: a `u128` key is 16-byte
     /// aligned, which pads every entry from 24 to 32 bytes. This is the
     /// largest map of a run (over 1.5 GB on a full-size sample).
-    pub seq_dup: ShardedCounts<(u64, u64)>,
+    seq_dup: ShardedCounts<(u64, u64)>,
     /// Position key hash → occurrence count (hash-based dedup to save memory).
-    pub pos_dup: ShardedCounts<u64>,
+    pos_dup: ShardedCounts<u64>,
 }
 
 /// Bits of a key that pick its shard in [`ShardedCounts`]: 256 shards in
@@ -1311,15 +1311,25 @@ const SHARD_BITS: u32 = if cfg!(target_family = "wasm") { 8 } else { 0 };
 ///
 /// Natively the same split raised the peak (12.6 GB against 10.5 GB), so
 /// there is one map.
-#[derive(Debug)]
-pub struct ShardedCounts<K> {
+#[derive(Debug, Clone)]
+pub(crate) struct ShardedCounts<K> {
+    /// Bits of `spread` that pick the shard: [`SHARD_BITS`] except in tests,
+    /// which check both layouts on every target.
+    bits: u32,
     shards: Vec<FxHashMap<K, u64>>,
 }
 
 impl<K> Default for ShardedCounts<K> {
     fn default() -> Self {
+        Self::with_bits(SHARD_BITS)
+    }
+}
+
+impl<K> ShardedCounts<K> {
+    fn with_bits(bits: u32) -> Self {
         Self {
-            shards: (0..1 << SHARD_BITS).map(|_| FxHashMap::default()).collect(),
+            bits,
+            shards: (0..1 << bits).map(|_| FxHashMap::default()).collect(),
         }
     }
 }
@@ -1333,7 +1343,7 @@ impl<K: Eq + Hash> ShardedCounts<K> {
         // `checked_shr` covers a single shard, where the shift would be 64.
         let shard = spread
             .wrapping_mul(0x9E37_79B9_7F4A_7C15)
-            .checked_shr(64 - SHARD_BITS)
+            .checked_shr(64 - self.bits)
             .unwrap_or(0);
         *self.shards[shard as usize].entry(key).or_insert(0) += 1;
     }
@@ -1341,23 +1351,14 @@ impl<K: Eq + Hash> ShardedCounts<K> {
     /// Add the counts of `other`. A key always lands in the same shard, so
     /// shards merge pairwise.
     fn merge(&mut self, other: Self) {
+        debug_assert_eq!(self.bits, other.bits);
         for (target, shard) in self.shards.iter_mut().zip(other.shards) {
             merge_counts(target, shard);
         }
     }
 
-    /// Number of distinct keys.
-    pub fn len(&self) -> usize {
-        self.shards.iter().map(|m| m.len()).sum()
-    }
-
-    /// Whether no key has been counted.
-    pub fn is_empty(&self) -> bool {
-        self.shards.iter().all(|m| m.is_empty())
-    }
-
     /// The count of every distinct key, in no particular order.
-    pub fn values(&self) -> impl Iterator<Item = &u64> {
+    fn values(&self) -> impl Iterator<Item = &u64> {
         self.shards.iter().flat_map(|m| m.values())
     }
 }
@@ -3052,31 +3053,32 @@ mod tests {
         }
         let expected = build_dup_histogram(expected.values());
 
-        for workers in [1, 3, 8] {
-            let mut parts: Vec<ShardedCounts<u64>> =
-                (0..workers).map(|_| ShardedCounts::default()).collect();
-            for (i, &k) in keys.iter().enumerate() {
-                parts[i % workers].add(k, k);
-            }
-            for reverse in [false, true] {
-                let mut parts: Vec<_> = parts
-                    .iter()
-                    .map(|p| ShardedCounts {
-                        shards: p.shards.clone(),
-                    })
+        // One map (native builds) and 256 (WebAssembly), whatever the target.
+        for bits in [0, 8] {
+            for workers in [1, 3, 8] {
+                let mut parts: Vec<ShardedCounts<u64>> = (0..workers)
+                    .map(|_| ShardedCounts::with_bits(bits))
                     .collect();
-                if reverse {
-                    parts.reverse();
+                for (i, &k) in keys.iter().enumerate() {
+                    parts[i % workers].add(k, k);
                 }
-                let mut total = ShardedCounts::default();
-                for p in parts {
-                    total.merge(p);
+                for reverse in [false, true] {
+                    let mut parts = parts.clone();
+                    if reverse {
+                        parts.reverse();
+                    }
+                    let mut total = ShardedCounts::with_bits(bits);
+                    for p in parts {
+                        total.merge(p);
+                    }
+                    let sizes: Vec<usize> = total.shards.iter().map(|m| m.len()).collect();
+                    assert_eq!(sizes.len(), 1 << bits);
+                    assert_eq!(sizes.iter().sum::<usize>(), 3001);
+                    // The keys are spread over the shards, not piled into a few.
+                    let fair = 3001 >> bits;
+                    assert!(sizes.iter().all(|&n| n > fair / 2), "bits {bits}");
+                    assert_eq!(build_dup_histogram(total.values()), expected);
                 }
-                assert_eq!(total.len(), 3001);
-                // The keys are spread over the shards, not piled into a few.
-                let fair = 3001 >> SHARD_BITS;
-                assert!(total.shards.iter().all(|m| m.len() > fair / 2));
-                assert_eq!(build_dup_histogram(total.values()), expected);
             }
         }
     }

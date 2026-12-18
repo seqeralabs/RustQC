@@ -39,11 +39,13 @@ ouroboros = "0.18"
 plotters = { version = "0.3", default-features = false, features = ["ab_glyph", "bitmap_backend", "bitmap_encoder", "svg_backend", "all_series", "all_elements", "full_palette"] }
 ab_glyph = "0.2"
 plotters-backend = "0.3"
+plotters-svg = "0.3"
 
 # Configuration
 serde = { version = "1", features = ["derive"] }
 serde_yaml_ng = "0.10"
 serde_ignored = "0.1"
+dirs = "7"
 
 # Interval trees
 coitrees = "0.4"
@@ -65,20 +67,16 @@ jiff = "1"
 # General utilities
 anyhow = "1"
 log = "0.4"
+env_logger = "0.11"
 indexmap = "2"
 # SIMD byte search for the GTF field splitter
 memchr = "2"
 crc32fast = "1.5.6"
 
-serde_json = "1"
-
-dirs = "7"
-env_logger = "0.11"
-
-# Terminal UI (the browser build prints plain text instead, see src/ui.rs)
-[target.'cfg(not(target_family = "wasm"))'.dependencies]
+# Terminal UI
 console = "0.16"
 indicatif = "0.18"
+serde_json = "1"
 
 
 [profile.release]

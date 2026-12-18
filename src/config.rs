@@ -1140,7 +1140,7 @@ impl Config {
     /// [`load_merged_config`] instead.
     #[allow(dead_code)]
     pub fn from_file(path: &Path) -> Result<Self> {
-        let contents = crate::fs::read_to_string(path)
+        let contents = std::fs::read_to_string(path)
             .with_context(|| format!("Failed to read config file: {}", path.display()))?;
         let config: Config = serde_yaml_ng::from_str(&contents)
             .with_context(|| format!("Failed to parse config file: {}", path.display()))?;
@@ -1275,7 +1275,7 @@ pub fn load_merged_config(
 
     let mut merged = Value::Mapping(serde_yaml_ng::Mapping::new());
     for (path, _source) in &paths {
-        let contents = crate::fs::read_to_string(path)
+        let contents = std::fs::read_to_string(path)
             .with_context(|| format!("Failed to read config file: {}", path.display()))?;
         let layer: Value = serde_yaml_ng::from_str(&contents)
             .with_context(|| format!("Failed to parse config file: {}", path.display()))?;

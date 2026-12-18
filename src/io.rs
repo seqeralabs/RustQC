@@ -4,9 +4,9 @@
 //! handles `.gz` (gzip) compressed files by detecting the gzip magic bytes.
 //! Also provides [`median`] for computing the median of an `f64` slice.
 
-use crate::fs::File;
 use anyhow::{Context, Result};
 use flate2::read::MultiGzDecoder;
+use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek};
 use std::path::Path;
 use std::time::Duration;
@@ -61,7 +61,7 @@ pub const FNV1A_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
 /// Remove a file an earlier run left where this run writes nothing. A file
 /// that does not exist is not an error; `what` names the file in errors.
 pub fn remove_stale_file(path: &Path, what: &str) -> Result<()> {
-    match crate::fs::remove_file(path) {
+    match std::fs::remove_file(path) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
             Err(e).with_context(|| format!("Failed to remove stale {what}: {}", path.display()))
         }

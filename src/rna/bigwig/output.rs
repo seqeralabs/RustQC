@@ -33,7 +33,7 @@ pub fn write_bigwig_tracks(
     scale: f32,
     bga: bool,
 ) -> Result<Vec<(BigwigTrack, PathBuf, bool)>> {
-    crate::fs::create_dir_all(outdir).with_context(|| {
+    std::fs::create_dir_all(outdir).with_context(|| {
         format!(
             "Failed to create bigwig output directory: {}",
             outdir.display()

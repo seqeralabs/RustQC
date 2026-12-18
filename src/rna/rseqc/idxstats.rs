@@ -33,7 +33,7 @@ pub fn write_idxstats(
 ) -> Result<()> {
     use std::io::Write;
 
-    let out = crate::fs::File::create(output_path)
+    let out = std::fs::File::create(output_path)
         .with_context(|| format!("Failed to create idxstats file: {}", output_path.display()))?;
     let mut out = std::io::BufWriter::new(out);
 

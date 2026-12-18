@@ -83,7 +83,7 @@ fn write_citation(w: &mut impl Write, c: &Citation) -> std::io::Result<()> {
 
 /// Write a `CITATIONS.md` file listing upstream tools used in this run.
 pub fn write_citations(path: &Path, config: &RnaConfig, version: &str, commit: &str) -> Result<()> {
-    let file = rustqc::fs::File::create(path)
+    let file = std::fs::File::create(path)
         .with_context(|| format!("Failed to create citations file: {}", path.display()))?;
     let mut w = std::io::BufWriter::new(file);
 

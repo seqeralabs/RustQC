@@ -62,16 +62,15 @@ cargo test --test integration_test test_intercept_slope_match
 
 ```
 src/
-  lib.rs            — Library root: exposes config, cpu, fs, gtf, io, rna, summary and `Strandedness`
+  lib.rs            — Library root: exposes config, cpu, gtf, io, rna, summary and `Strandedness`
   main.rs           — Binary entry point: `run_rna` pipeline orchestrator, dispatches subcommands
   cli.rs            — CLI argument parsing (clap derive, subcommand structure; binary only)
   ui.rs             — Terminal UI: styled output, progress bars, verbosity (binary only)
-  web.rs            — Browser builds: console/indicatif stand-ins, allocator (binary, wasm only)
+  web.rs            — Browser builds: progress status line, allocator (binary, wasm only)
   citations.rs      — CITATIONS.md generation (binary only)
   config.rs         — YAML configuration loading (serde), nested tool configs
   cpu.rs            — CPU feature detection and binary target identification
   io.rs             — Shared I/O utilities (gzip-transparent file reading, thread pool helpers)
-  fs/               — Every file read or written (`std::fs` on every target)
   gtf.rs            — GTF annotation file parser (with configurable attribute extraction)
   summary.rs        — Machine-readable JSON summary output
   rna/
@@ -80,7 +79,6 @@ src/
     bam/            — BAM/SAM/CRAM layer on noodles with a rust-htslib-shaped API
                       (align_header, align_record, cigar, io, md_nm, writer)
     fonts.rs        — Bundled DejaVu Sans for plot text
-    plot_file.rs    — `write_png` / `write_svg`: every plot is written through these
     dupradar/
       mod.rs        — Re-exports counting, dupmatrix, fitting, plots
       counting.rs   — BAM read counting engine (largest module)
@@ -359,12 +357,9 @@ is not running (only dupRadar needs duplicate-marked input).
 
 ## Notes for Agents
 
-- RustQC also builds for the browser with Emscripten (`wasm64-unknown-emscripten`,
-  nightly, `./web/build.sh`; see `web/README.md`). The threaded build runs on the docs
-  site's `/run/` page; the single-threaded one is for biowasm/sandbox.bio. Emscripten
-  provides files (`std::fs`) and, in the threaded build, threads, so most code needs
-  nothing special. To keep the single-threaded build working, get threads from
-  `io::with_pool` / `io::run_parallel` rather than `ThreadPoolBuilder` or `std::thread`.
+- Get threads from `io::with_pool` / `io::run_parallel` rather than `ThreadPoolBuilder`
+  or `std::thread`: the single-threaded browser build (see `web/README.md`) cannot
+  start threads, and these run the work in turn there.
 
 - A `.pre-commit-config.yaml` is provided for local git hooks (fmt, clippy, file hygiene).
   Use [prek](https://github.com/j178/prek) (`prek install`) or the original

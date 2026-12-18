@@ -179,7 +179,7 @@ pub fn write_html_report(data: &ReportData, output_dir: &Path) -> Result<()> {
 
     let html = render_report(data)?;
 
-    let mut f = crate::fs::File::create(&path)
+    let mut f = std::fs::File::create(&path)
         .with_context(|| format!("Failed to create {}", path.display()))?;
     f.write_all(html.as_bytes())
         .with_context(|| format!("Failed to write {}", path.display()))?;

@@ -16,8 +16,6 @@ mod cli;
 mod ui;
 #[cfg(target_family = "wasm")]
 mod web;
-#[cfg(target_family = "wasm")]
-use web::console;
 
 use anyhow::{ensure, Context, Result};
 use clap::ValueEnum;
@@ -49,11 +47,8 @@ fn main() -> Result<()> {
     // Must run before any auto-vectorized code to prevent SIGILL.
     cpu::check_cpu_compat()?;
 
-    run(cli::parse_args())
-}
+    let cli = cli::parse_args();
 
-/// Set up logging and terminal output for `cli`, then run its subcommand.
-fn run(cli: cli::Cli) -> Result<()> {
     // Determine verbosity from CLI flags
     let verbosity = match &cli.command {
         cli::Commands::Rna(args) if args.quiet => Verbosity::Quiet,
@@ -70,9 +65,7 @@ fn run(cli: cli::Cli) -> Result<()> {
     };
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(log_level))
         .format_timestamp(None)
-        // try_init: a browser host may call main() again in the same module.
-        .try_init()
-        .ok();
+        .init();
 
     let ui = Ui::new(verbosity);
 
@@ -632,7 +625,7 @@ fn run_rna(args: cli::RnaArgs, ui: &Ui) -> Result<()> {
 
     // Create output directory
     let outdir = Path::new(&args.outdir);
-    rustqc::fs::create_dir_all(outdir)
+    std::fs::create_dir_all(outdir)
         .with_context(|| format!("Failed to create output directory: {}", outdir.display()))?;
 
     // Determine if biotype attribute was found in the GTF
@@ -793,7 +786,7 @@ fn run_rna(args: cli::RnaArgs, ui: &Ui) -> Result<()> {
             } else {
                 Path::new(json_path).to_path_buf()
             };
-            rustqc::fs::write(&path, &json)
+            std::fs::write(&path, &json)
                 .with_context(|| format!("Failed to write JSON summary to {}", path.display()))?;
             ui.output_item("JSON summary", &path.display().to_string());
         }
@@ -1199,7 +1192,6 @@ fn process_single_bam(
     ui.blank();
     ui.section(&format!("Processing {}", bam_path));
     let pb = ui.progress_bar();
-    let report_progress = |n: u64| pb.set_message(format!("{} reads processed", format_count(n)));
     let count_start = Instant::now();
     let mut count_result = rna::dupradar::counting::count_reads(
         bam_path,
@@ -1230,7 +1222,7 @@ fn process_single_bam(
             count_multi_mapping: config.featurecounts.count_multi_mapping,
             count_multi_overlapping: config.featurecounts.count_multi_overlapping,
         },
-        Some(&report_progress),
+        Some(&pb),
     )?;
     let count_duration = count_start.elapsed();
     ui.finish_progress(&pb, count_result.stat_total_reads, count_duration);
@@ -1258,8 +1250,6 @@ fn process_single_bam(
         ));
         qm_index.hold_pairs_without_nh = true;
         let pb = ui.progress_bar();
-        let report_progress =
-            |n: u64| pb.set_message(format!("{} reads processed", format_count(n)));
         let start = Instant::now();
         let regrouped = rna::dupradar::counting::count_reads(
             bam_path,
@@ -1279,7 +1269,7 @@ fn process_single_bam(
             None,
             rna::bam::CramTags::NONE,
             rna::dupradar::counting::FeatureCountsOptions::default(),
-            Some(&report_progress),
+            Some(&pb),
         )?;
         ui.finish_progress(&pb, regrouped.stat_total_reads, start.elapsed());
         count_result.qualimap = regrouped.qualimap;
@@ -1364,7 +1354,7 @@ fn process_single_bam(
     // === featureCounts outputs ===
     ui.section("Writing outputs...");
     if config.any_featurecounts_output() || (params.biotype_in_gtf && config.any_biotype_output()) {
-        rustqc::fs::create_dir_all(&fc_dir).with_context(|| {
+        std::fs::create_dir_all(&fc_dir).with_context(|| {
             format!(
                 "Failed to create featurecounts output directory: {}",
                 fc_dir.display()
@@ -1461,7 +1451,7 @@ fn process_single_bam(
     let mut dupradar_genes_with_dups: u64 = 0;
 
     if config.any_dupradar_output() {
-        rustqc::fs::create_dir_all(&dr_dir).with_context(|| {
+        std::fs::create_dir_all(&dr_dir).with_context(|| {
             format!(
                 "Failed to create dupradar output directory: {}",
                 dr_dir.display()
@@ -2300,6 +2290,6 @@ fn write_rseqc_outputs(
 
 /// Create an output directory, naming it in the error.
 fn create_out_dir(dir: &Path) -> Result<()> {
-    rustqc::fs::create_dir_all(dir)
+    std::fs::create_dir_all(dir)
         .with_context(|| format!("Failed to create output directory: {}", dir.display()))
 }

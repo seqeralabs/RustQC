@@ -17,7 +17,7 @@ command-line tool. The user-facing explanation is on that page
 | --- | --- |
 | `web/build.sh` | Builds both versions: `threaded` into `docs/public/run/pkg/`, `single` into `web/biowasm/build/` |
 | Example data | The page's example lives on the `example-data` branch of [RustQC-benchmarks](https://github.com/seqeralabs/RustQC-benchmarks/tree/example-data); its README says how it was made. The page fetches it from raw.githubusercontent.com at a pinned commit. |
-| `src/web.rs` | Progress messages for the page, terminal stand-ins, the threaded build's allocator |
+| `src/web.rs` | The progress bar's status line on the page, the threaded build's allocator |
 | `docs/src/components/RunInBrowser.astro` | The page's UI |
 | `docs/public/run/worker.js` | Web Worker that runs one analysis |
 | `docs/public/run/sw.js` | Service worker that makes the page cross-origin isolated |
@@ -96,9 +96,11 @@ mount a directory with `NODEFS` and call `callMain`.
   several threads the run spends most of its time waiting for it. The threaded
   build puts per-thread free lists for small blocks in front of it
   (`src/web.rs`).
-- **Terminal output.** stdout and stderr lines go to the page. Progress-bar
-  messages are sent as lines with a private escape prefix, only when the
-  worker sets `RUSTQC_PROGRESS`, and replace the page's last line.
+- **Terminal output.** stdout and stderr lines go to the page, coloured
+  because the worker sets `CLICOLOR_FORCE`. The progress bar draws to a
+  status line instead of a terminal: when the worker sets `RUSTQC_PROGRESS`,
+  each redraw is sent as one line with a private escape prefix, and replaces
+  the page's last line.
 
 ## Differences from the command-line tool
 

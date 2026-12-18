@@ -5,22 +5,82 @@
 //! the module's `print`/`printErr`. This module only holds what Emscripten
 //! does not cover:
 //!
-//! - [`console`] and [`indicatif`] stand-ins. Both crates assume a terminal and
-//!   indicatif's spinner ticks from its own thread, which the single-threaded
-//!   build cannot start.
+//! - [`progress_target`]: where the progress bar draws, since the page has a
+//!   status line rather than a terminal.
 //! - A per-thread cache in front of Emscripten's malloc, in the threaded build.
 
+use std::io;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use indicatif::{ProgressDrawTarget, TermLike};
+
 /// Escape sequence that marks a progress line for the docs page's worker
-/// (`docs/public/run/worker.js`), which shows it as the status line. Only sent
-/// when the `RUSTQC_PROGRESS` environment variable is set, so a plain terminal
-/// (Node, biowasm, sandbox.bio) never sees it.
+/// (`docs/public/run/worker.js`), which shows it as the status line.
 const PROGRESS_PREFIX: &str = "\x1b]rustqc;progress;";
 
-fn progress(msg: &str) {
-    use std::sync::OnceLock;
-    static ENABLED: OnceLock<bool> = OnceLock::new();
-    if *ENABLED.get_or_init(|| std::env::var_os("RUSTQC_PROGRESS").is_some()) {
-        eprintln!("{PROGRESS_PREFIX}{msg}\x07");
+/// Draw target for the progress bar: the page's status line when the worker
+/// asks for it by setting `RUSTQC_PROGRESS`, otherwise none, so that Node,
+/// biowasm and sandbox.bio, which show a plain log, get no redraws.
+pub fn progress_target() -> ProgressDrawTarget {
+    if std::env::var_os("RUSTQC_PROGRESS").is_some() {
+        ProgressDrawTarget::term_like_with_hz(Box::new(StatusLine::default()), 4)
+    } else {
+        ProgressDrawTarget::hidden()
+    }
+}
+
+/// Sends each drawn progress line, without colours, as one marked stderr
+/// line, and an empty one when the bar is cleared.
+#[derive(Debug, Default)]
+struct StatusLine {
+    /// Set by `clear_line`, unset by a write: still set at `flush` means the
+    /// bar was cleared rather than redrawn.
+    cleared: AtomicBool,
+}
+
+impl StatusLine {
+    fn send(&self, line: &str) {
+        eprintln!("{PROGRESS_PREFIX}{line}\x07");
+    }
+}
+
+impl TermLike for StatusLine {
+    fn width(&self) -> u16 {
+        100
+    }
+    fn move_cursor_up(&self, _n: usize) -> io::Result<()> {
+        Ok(())
+    }
+    fn move_cursor_down(&self, _n: usize) -> io::Result<()> {
+        Ok(())
+    }
+    fn move_cursor_right(&self, _n: usize) -> io::Result<()> {
+        Ok(())
+    }
+    fn move_cursor_left(&self, _n: usize) -> io::Result<()> {
+        Ok(())
+    }
+    fn write_line(&self, s: &str) -> io::Result<()> {
+        self.write_str(s)
+    }
+    fn write_str(&self, s: &str) -> io::Result<()> {
+        let line = console::strip_ansi_codes(s);
+        let line = line.trim();
+        if !line.is_empty() {
+            self.cleared.store(false, Ordering::Relaxed);
+            self.send(line);
+        }
+        Ok(())
+    }
+    fn clear_line(&self) -> io::Result<()> {
+        self.cleared.store(true, Ordering::Relaxed);
+        Ok(())
+    }
+    fn flush(&self) -> io::Result<()> {
+        if self.cleared.swap(false, Ordering::Relaxed) {
+            self.send("");
+        }
+        Ok(())
     }
 }
 
@@ -138,136 +198,6 @@ mod alloc {
                     new
                 }
             }
-        }
-    }
-}
-
-/// Plain-text stand-in for the `console` crate.
-pub mod console {
-    use std::borrow::Cow;
-
-    /// Text style, written as ANSI SGR codes, which the page turns into colours.
-    #[derive(Debug, Clone, Default)]
-    pub struct Style(Vec<&'static str>);
-
-    impl Style {
-        pub fn new() -> Self {
-            Style::default()
-        }
-        fn with(mut self, code: &'static str) -> Self {
-            self.0.push(code);
-            self
-        }
-        pub fn bold(self) -> Self {
-            self.with("1")
-        }
-        pub fn dim(self) -> Self {
-            self.with("2")
-        }
-        pub fn red(self) -> Self {
-            self.with("31")
-        }
-        pub fn green(self) -> Self {
-            self.with("32")
-        }
-        pub fn yellow(self) -> Self {
-            self.with("33")
-        }
-        pub fn cyan(self) -> Self {
-            self.with("36")
-        }
-        pub fn apply_to<D>(&self, val: D) -> Styled<D> {
-            Styled(self.0.join(";"), val)
-        }
-    }
-
-    /// A value wrapped in its style's escape codes.
-    pub struct Styled<D>(String, D);
-
-    impl<D: std::fmt::Display> std::fmt::Display for Styled<D> {
-        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            if self.0.is_empty() {
-                return self.1.fmt(f);
-            }
-            // Formatting the value with `f` keeps its width and alignment, as console does.
-            write!(f, "\x1b[{}m", self.0)?;
-            self.1.fmt(f)?;
-            f.write_str("\x1b[0m")
-        }
-    }
-
-    /// The page's output panel.
-    pub struct Term;
-
-    impl Term {
-        pub fn stderr() -> Self {
-            Term
-        }
-        /// Rows and columns; summary boxes clamp the width to 40..=80.
-        pub fn size(&self) -> (u16, u16) {
-            (24, 86)
-        }
-    }
-
-    /// Width in columns, not counting escape codes.
-    pub fn measure_text_width(s: &str) -> usize {
-        let mut width = 0;
-        let mut chars = s.chars();
-        while let Some(c) = chars.next() {
-            if c == '\x1b' {
-                chars.by_ref().find(|&c| c == 'm');
-            } else {
-                width += 1;
-            }
-        }
-        width
-    }
-
-    pub fn truncate_str<'a>(s: &'a str, width: usize, tail: &str) -> Cow<'a, str> {
-        if s.chars().count() <= width {
-            return Cow::Borrowed(s);
-        }
-        let keep = width.saturating_sub(tail.chars().count());
-        Cow::Owned(s.chars().take(keep).chain(tail.chars()).collect())
-    }
-}
-
-/// Stand-in for the `indicatif` spinner: messages go to the page's status line.
-pub mod indicatif {
-    use std::time::Duration;
-
-    #[derive(Debug)]
-    pub struct ProgressBar {
-        hidden: bool,
-    }
-
-    impl ProgressBar {
-        pub fn hidden() -> Self {
-            ProgressBar { hidden: true }
-        }
-        pub fn new_spinner() -> Self {
-            ProgressBar { hidden: false }
-        }
-        pub fn set_style(&self, _style: ProgressStyle) {}
-        pub fn enable_steady_tick(&self, _interval: Duration) {}
-        pub fn set_message(&self, msg: String) {
-            if !self.hidden {
-                super::progress(&msg);
-            }
-        }
-        pub fn finish_and_clear(&self) {
-            self.set_message(String::new());
-        }
-    }
-
-    pub struct ProgressStyle;
-
-    impl ProgressStyle {
-        pub fn with_template(_template: &str) -> Result<Self, std::convert::Infallible> {
-            Ok(ProgressStyle)
-        }
-        pub fn tick_strings(self, _ticks: &[&str]) -> Self {
-            self
         }
     }
 }

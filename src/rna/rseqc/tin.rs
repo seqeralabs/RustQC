@@ -686,7 +686,7 @@ fn format_tin_float(value: f64) -> String {
 ///
 /// Format: TSV with header geneID\tchrom\ttx_start\ttx_end\tTIN
 pub fn write_tin(results: &TinResults, output_path: &Path) -> Result<()> {
-    let f = crate::fs::File::create(output_path)
+    let f = std::fs::File::create(output_path)
         .with_context(|| format!("Failed to create TIN output: {}", output_path.display()))?;
     let mut f = std::io::BufWriter::new(f);
 
@@ -771,7 +771,7 @@ fn numpy_pairwise_sum(values: &[f64]) -> f64 {
 /// (population) standard deviation are NumPy's, over the TINs of the
 /// transcripts that passed the read check, in output row order.
 pub fn write_tin_summary(results: &TinResults, bam_path: &str, output_path: &Path) -> Result<()> {
-    let f = crate::fs::File::create(output_path)
+    let f = std::fs::File::create(output_path)
         .with_context(|| format!("Failed to create TIN summary: {}", output_path.display()))?;
     let mut f = std::io::BufWriter::new(f);
 

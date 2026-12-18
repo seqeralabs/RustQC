@@ -4,8 +4,6 @@
 //! headers, progress bars, summary boxes, and consistent formatting across
 //! Normal, Verbose, and Quiet modes.
 
-#[cfg(target_family = "wasm")]
-use crate::web::{console, indicatif};
 use console::Style;
 use indicatif::{ProgressBar, ProgressStyle};
 use std::time::Duration;
@@ -170,6 +168,8 @@ impl Ui {
             return ProgressBar::hidden();
         }
         let pb = ProgressBar::new_spinner();
+        #[cfg(target_family = "wasm")]
+        pb.set_draw_target(crate::web::progress_target());
         pb.set_style(
             ProgressStyle::with_template("    {spinner:.cyan} {msg}  {elapsed:.dim}")
                 .expect("valid template")
@@ -178,6 +178,9 @@ impl Ui {
                     "\u{28bf}", "\u{287f}", "\u{28fe}",
                 ]),
         );
+        // In the browser the bar is redrawn on each new message instead: the
+        // single-threaded build has no thread to tick from.
+        #[cfg(not(target_family = "wasm"))]
         pb.enable_steady_tick(Duration::from_millis(100));
         pb
     }

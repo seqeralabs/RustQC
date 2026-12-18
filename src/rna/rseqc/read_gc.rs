@@ -164,7 +164,7 @@ impl ReadGcResult {
 /// (upstream emits Python dictionary order, which is BAM-order dependent and
 /// therefore not reproducible under parallel processing).
 pub fn write_gc_table(result: &ReadGcResult, output_path: &Path) -> Result<()> {
-    let out = crate::fs::File::create(output_path)
+    let out = std::fs::File::create(output_path)
         .with_context(|| format!("Failed to create GC table: {}", output_path.display()))?;
     let mut out = std::io::BufWriter::new(out);
 
@@ -191,7 +191,7 @@ pub fn write_gc_r_script(
     output_prefix: &str,
     output_path: &Path,
 ) -> Result<()> {
-    let out = crate::fs::File::create(output_path)
+    let out = std::fs::File::create(output_path)
         .with_context(|| format!("Failed to create GC R script: {}", output_path.display()))?;
     let mut out = std::io::BufWriter::new(out);
 

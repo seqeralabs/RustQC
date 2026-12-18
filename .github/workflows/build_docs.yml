@@ -52,6 +52,7 @@ jobs:
           toolchain: nightly
           components: rust-src
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # Keep the version in step with ci.yml, which explains the pin.
       - name: Install Emscripten
         run: |
           git clone --depth 1 --branch 6.0.13 https://github.com/emscripten-core/emsdk "$RUNNER_TEMP/emsdk"

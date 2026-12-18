@@ -10,9 +10,10 @@
 
 use crate::rna::dupradar::dupmatrix::{format_float, DupMatrix};
 use crate::rna::dupradar::fitting::FitResult;
-use crate::rna::plot_file::{write_png, write_svg};
+use crate::rna::fonts::TextBackend;
 use anyhow::Result;
 use plotters::prelude::*;
+use plotters_svg::SVGBackend;
 use std::collections::HashMap;
 
 // ---------------------------------------------------------------------------
@@ -822,33 +823,32 @@ pub fn density_scatter_plot(
 
     // PNG (high-res)
     let png_path = output_path.with_extension("png");
-    write_png(&png_path, (s(480), s(480)), |root| {
-        render_density_scatter(
-            root.clone(),
-            dm,
-            fit,
-            rpkm_threshold,
-            rpkm_value,
-            title,
-            sample_name,
-            SCALE as f64,
-        )
-    })?;
+    let root =
+        TextBackend::new(BitMapBackend::new(&png_path, (s(480), s(480)))).into_drawing_area();
+    render_density_scatter(
+        root,
+        dm,
+        fit,
+        rpkm_threshold,
+        rpkm_value,
+        title,
+        sample_name,
+        SCALE as f64,
+    )?;
 
     // SVG
     let svg_path = output_path.with_extension("svg");
-    write_svg(&svg_path, (480, 480), |root| {
-        render_density_scatter(
-            root.clone(),
-            dm,
-            fit,
-            rpkm_threshold,
-            rpkm_value,
-            title,
-            sample_name,
-            1.0,
-        )
-    })?;
+    let root = SVGBackend::new(&svg_path, (480, 480)).into_drawing_area();
+    render_density_scatter(
+        root,
+        dm,
+        fit,
+        rpkm_threshold,
+        rpkm_value,
+        title,
+        sample_name,
+        1.0,
+    )?;
 
     Ok(())
 }
@@ -1101,14 +1101,13 @@ pub fn duprate_boxplot(
     let title = "Percent Duplication by Expression";
 
     // PNG
-    write_png(output_path, (s(480), s(480)), |root| {
-        render_boxplot(root.clone(), dm, title, sample_name, SCALE as f64)
-    })?;
+    let root =
+        TextBackend::new(BitMapBackend::new(output_path, (s(480), s(480)))).into_drawing_area();
+    render_boxplot(root, dm, title, sample_name, SCALE as f64)?;
     // SVG
     let svg = output_path.with_extension("svg");
-    write_svg(&svg, (480, 480), |root| {
-        render_boxplot(root.clone(), dm, title, sample_name, 1.0)
-    })?;
+    let root = SVGBackend::new(&svg, (480, 480)).into_drawing_area();
+    render_boxplot(root, dm, title, sample_name, 1.0)?;
     Ok(())
 }
 
@@ -1277,14 +1276,13 @@ pub fn expression_histogram(
     let title = "Distribution of RPK values per gene";
 
     // PNG
-    write_png(output_path, (s(480), s(480)), |root| {
-        render_histogram(root.clone(), dm, title, sample_name, SCALE as f64)
-    })?;
+    let root =
+        TextBackend::new(BitMapBackend::new(output_path, (s(480), s(480)))).into_drawing_area();
+    render_histogram(root, dm, title, sample_name, SCALE as f64)?;
     // SVG
     let svg = output_path.with_extension("svg");
-    write_svg(&svg, (480, 480), |root| {
-        render_histogram(root.clone(), dm, title, sample_name, 1.0)
-    })?;
+    let root = SVGBackend::new(&svg, (480, 480)).into_drawing_area();
+    render_histogram(root, dm, title, sample_name, 1.0)?;
     Ok(())
 }
 
@@ -1299,7 +1297,7 @@ pub fn write_intercept_slope(
     path: &std::path::Path,
 ) -> Result<()> {
     use std::io::Write;
-    let f = crate::fs::File::create(path)?;
+    let f = std::fs::File::create(path)?;
     let mut f = std::io::BufWriter::new(f);
     // R's paste() prints 15 significant digits.
     write!(
@@ -1366,7 +1364,7 @@ pub fn write_mqc_intercept(
     sample_name: &str,
     path: &std::path::Path,
 ) -> Result<()> {
-    crate::fs::write(path, mqc_intercept_text(fit, sample_name))?;
+    std::fs::write(path, mqc_intercept_text(fit, sample_name))?;
     Ok(())
 }
 
@@ -1389,7 +1387,7 @@ fn mqc_sample_name(sample_name: &str) -> String {
 /// dupradar module.
 pub fn write_mqc_curve(fit: &FitResult, dm: &DupMatrix, path: &std::path::Path) -> Result<()> {
     let rpk: Vec<f64> = dm.rows.iter().map(|r| r.rpk).collect();
-    crate::fs::write(path, mqc_curve_text(fit, &rpk))?;
+    std::fs::write(path, mqc_curve_text(fit, &rpk))?;
     Ok(())
 }
 
