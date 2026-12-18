@@ -1168,6 +1168,8 @@ fn deep_merge(base: &mut Value, overlay: Value) {
                 }
             }
         }
+        // An empty file or section parses as null and must not erase lower layers.
+        (_, Value::Null) => {}
         (base, overlay) => {
             *base = overlay;
         }
@@ -2042,6 +2044,18 @@ preseq:
             serde_yaml_ng::from_value(base).unwrap();
         assert_eq!(result["a"], 1);
         assert_eq!(result["b"], 2);
+    }
+
+    #[test]
+    fn test_deep_merge_null_overlay_keeps_base() {
+        let mut base: Value = serde_yaml_ng::from_str("rna:\n  paired: true").unwrap();
+        deep_merge(
+            &mut base,
+            serde_yaml_ng::from_str("# all commented out").unwrap(),
+        );
+        deep_merge(&mut base, serde_yaml_ng::from_str("rna:").unwrap());
+        let config: Config = serde_yaml_ng::from_value(base).unwrap();
+        assert_eq!(config.rna.paired, Some(true));
     }
 
     #[test]

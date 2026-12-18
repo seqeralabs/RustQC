@@ -105,6 +105,9 @@ A default run also takes less than half the time it did in 0.2, even with the ne
 - preseq writes `preseq_skipped.txt` where upstream preseq gives an error, instead of a curve of `NaN` values, and `defects: true` now works ([#275])
 - Unsorted BAM files are detected: TIN, `geneBody_coverage` and bigWig are skipped with a warning instead of giving wrong numbers, and `samtools stats` reports `is sorted: 0` ([#274])
 - The alignment format is read from the file contents, not the extension ([#283])
+- An index named `sample.bai` (Picard's default) or `sample.crai` is found, so these files no longer run on one thread
+- An empty or fully commented-out config file, or an empty section such as `rna:`, no longer erases the settings from lower-priority config files
+- CRAM input without `--reference` fails at the start even when `REF_PATH` is set. RustQC never read `REF_PATH`, so these runs failed later
 
 ### Installation and performance
 

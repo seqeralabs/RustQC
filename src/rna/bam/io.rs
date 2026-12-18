@@ -300,14 +300,24 @@ fn open_bam_reader(path: &Path) -> Result<noodles_bam::io::Reader<BgzfInput>> {
     Ok(noodles_bam::io::Reader::from(BgzfInput::open(path)?))
 }
 
+/// Path of the `ext` index next to an alignment file: `x.bam.bai`, or else
+/// `x.bai` (Picard's naming) if only that exists, like htslib.
+fn index_path(path: &Path, ext: &str) -> PathBuf {
+    let mut appended = path.as_os_str().to_os_string();
+    appended.push(".");
+    appended.push(ext);
+    let appended = PathBuf::from(appended);
+    let replaced = path.with_extension(ext);
+    if !appended.exists() && replaced.exists() {
+        replaced
+    } else {
+        appended
+    }
+}
+
 /// Read the `.bai` (or, failing that, `.csi`) index next to a BAM file.
 fn read_bam_index(path: &Path) -> Result<Box<dyn BinningIndex>> {
-    let sibling = |ext: &str| {
-        let mut p = path.as_os_str().to_os_string();
-        p.push(".");
-        p.push(ext);
-        PathBuf::from(p)
-    };
+    let sibling = |ext: &str| index_path(path, ext);
     match noodles_bam::bai::fs::read(sibling("bai")) {
         Ok(index) => Ok(Box::new(index)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -322,14 +332,9 @@ fn read_bam_index(path: &Path) -> Result<Box<dyn BinningIndex>> {
 }
 
 fn cram_container_query_index(path: &Path) -> Result<noodles_cram::crai::Index> {
-    let mut index_path = path.as_os_str().to_os_string();
-    index_path.push(".crai");
-    let mut index = noodles_cram::crai::fs::read(&index_path).with_context(|| {
-        format!(
-            "failed to read CRAM index {}",
-            Path::new(&index_path).display()
-        )
-    })?;
+    let index_path = index_path(path, "crai");
+    let mut index = noodles_cram::crai::fs::read(&index_path)
+        .with_context(|| format!("failed to read CRAM index {}", index_path.display()))?;
     // noodles decodes the whole container for each CRAI slice entry.
     // Keep one entry per reference/container, preserving other references'
     // queries and all physical records, including repeated read names.
@@ -986,7 +991,9 @@ mod tests {
     use noodles::sam::header::record::value::Map;
     use noodles::{cram, sam};
 
-    use super::{detect_format, AlignmentFormat, FetchTarget, IndexedReader, Read, Reader};
+    use super::{
+        detect_format, index_path, AlignmentFormat, FetchTarget, IndexedReader, Read, Reader,
+    };
     use crate::rna::bam::{index, Record};
 
     static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -997,6 +1004,20 @@ mod tests {
             "rustqc_cram_test_{}_{id}_{suffix}",
             std::process::id()
         ))
+    }
+
+    #[test]
+    fn test_index_found_with_replaced_extension() {
+        let dir = temp_path("picard_index");
+        std::fs::create_dir_all(&dir).unwrap();
+        let bam = dir.join("x.bam");
+        std::fs::copy("tests/data/test.bam", &bam).unwrap();
+        std::fs::copy("tests/data/test.bam.bai", dir.join("x.bai")).unwrap();
+        assert_eq!(index_path(&bam, "bai"), dir.join("x.bai"));
+        assert_eq!(index_path(&bam, "csi"), dir.join("x.bam.csi"));
+        let opened = IndexedReader::from_path(&bam);
+        std::fs::remove_dir_all(&dir).ok();
+        assert!(opened.is_ok(), "{:?}", opened.err());
     }
 
     fn count_records(path: &std::path::Path) -> usize {
