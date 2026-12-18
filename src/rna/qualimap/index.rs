@@ -231,6 +231,10 @@ pub struct QualimapIndex {
     /// Positions are stored in Qualimap's coordinate system (1-based, matching
     /// `alignmentStart + posInRead` from Java's SAMRecord).
     pub junction_locations: FxHashMap<String, FxHashSet<i32>>,
+    /// Hold every proper pair without an NH tag until the end of the input,
+    /// because secondary records of its name may still follow. Only needed when
+    /// the BAM has such secondary records (`QualimapResult::secondary_without_nh`).
+    pub hold_pairs_without_nh: bool,
 }
 
 impl QualimapIndex {
@@ -421,6 +425,7 @@ impl QualimapIndex {
             transcripts,
             gene_transcript_ranges,
             junction_locations: junction_positions,
+            hold_pairs_without_nh: false,
         }
     }
 

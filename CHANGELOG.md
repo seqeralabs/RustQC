@@ -134,6 +134,9 @@ A default run also takes less than half the time it did in 0.2, even with the ne
   - The crate on crates.io no longer includes the benchmark scripts.
 - Less memory with many unpaired reads ([#278])
   - With more than one thread, a read whose mate is unmapped is paired as soon as it is read, instead of being held in memory until the end of the run. This lowers peak memory on BAM files with many such reads, such as those from STAR with `--outSAMunmapped Within`. The output does not change.
+- Less memory for Qualimap on BAM files without `NH` tags ([#276])
+  - Aligners such as BWA and Bowtie 2 don't write `NH` tags. Qualimap used to hold every read pair from such files in memory until the end of the run: 1M pairs needed 1.5 GB, now 20 MB.
+  - A BAM with secondary alignments but no `NH` tags is read a second time for Qualimap, so the results still match Qualimap 2.3.
 
 [#97]: https://github.com/seqeralabs/RustQC/issues/97
 [#101]: https://github.com/seqeralabs/RustQC/pull/101
@@ -194,6 +197,7 @@ A default run also takes less than half the time it did in 0.2, even with the ne
 [#266]: https://github.com/seqeralabs/RustQC/pull/266
 [#268]: https://github.com/seqeralabs/RustQC/pull/268
 [#273]: https://github.com/seqeralabs/RustQC/issues/273
+[#276]: https://github.com/seqeralabs/RustQC/issues/276
 [#277]: https://github.com/seqeralabs/RustQC/issues/277
 [#278]: https://github.com/seqeralabs/RustQC/issues/278
 [#280]: https://github.com/seqeralabs/RustQC/issues/280

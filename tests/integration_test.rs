@@ -814,25 +814,24 @@ fn test_multi_input_qualimap_keeps_both_reports() {
     fs::remove_dir_all(root).unwrap();
 }
 
-/// A chimeric proper pair (SA tag plus a supplementary record) is a three-record
-/// group, which Qualimap 2.3 leaves out of the counts, whether the supplementary
-/// record sorts before or after the pair (#240). The reference report comes from
+/// Run `--tools qualimap` on `tests/data/<fixture>/<fixture>.bam` at one and four
+/// threads and compare `rnaseq_qc_results.txt` with the Qualimap 2.3 report made by
 /// `tests/create_qualimap_sa_test_data.sh`.
-#[test]
-fn test_qualimap_skips_chimeric_proper_pairs_like_qualimap() {
+fn assert_qualimap_report_matches(fixture: &str) {
     let input_lines = |text: &str| -> Vec<String> {
         text.lines()
             .filter(|line| !line.contains("bam file =") && !line.contains("gff file ="))
             .map(str::to_string)
             .collect()
     };
-    let expected = fs::read_to_string("tests/expected/qualimap_sa/rnaseq_qc_results.txt").unwrap();
-    let root = unique_test_dir("qualimap-sa");
+    let expected =
+        fs::read_to_string(format!("tests/expected/{fixture}/rnaseq_qc_results.txt")).unwrap();
+    let root = unique_test_dir(fixture);
     for threads in ["1", "4"] {
         let outdir = root.join(format!("t{threads}"));
         let output = Command::new(rustqc_binary())
-            .args(["rna", "tests/data/qualimap_sa/qualimap_sa.bam"])
-            .args(["--gtf", "tests/data/qualimap_sa/genes.gtf"])
+            .args(["rna", &format!("tests/data/{fixture}/{fixture}.bam")])
+            .args(["--gtf", &format!("tests/data/{fixture}/genes.gtf")])
             .args(["--paired", "--tools", "qualimap", "--threads", threads])
             .arg("--outdir")
             .arg(&outdir)
@@ -848,10 +847,26 @@ fn test_qualimap_skips_chimeric_proper_pairs_like_qualimap() {
         assert_eq!(
             input_lines(&report),
             input_lines(&expected),
-            "rnaseq_qc_results.txt differs from Qualimap 2.3 at --threads {threads}"
+            "{fixture}: rnaseq_qc_results.txt differs from Qualimap 2.3 at --threads {threads}"
         );
     }
     fs::remove_dir_all(root).unwrap();
+}
+
+/// A chimeric proper pair (SA tag plus a supplementary record) is a three-record
+/// group, which Qualimap 2.3 leaves out of the counts, whether the supplementary
+/// record sorts before or after the pair (#240).
+#[test]
+fn test_qualimap_skips_chimeric_proper_pairs_like_qualimap() {
+    assert_qualimap_report_matches("qualimap_sa");
+}
+
+/// Without NH tags, Qualimap 2.3 groups secondary records with the pair of the
+/// same name and leaves the group out, whether they sort before or after the
+/// pair or on another chromosome (#276).
+#[test]
+fn test_qualimap_skips_pairs_with_secondary_records_without_nh() {
+    assert_qualimap_report_matches("qualimap_nh");
 }
 
 /// With a single BAM, the Qualimap report must stay directly under `qualimap/`

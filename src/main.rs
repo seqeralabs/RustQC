@@ -1169,7 +1169,7 @@ fn process_single_bam(
         || rseqc_config.read_gc_enabled;
 
     // === Build Qualimap exon index (if enabled) ===
-    let qualimap_index = if params.config.qualimap.enabled {
+    let mut qualimap_index = if params.config.qualimap.enabled {
         Some(rna::qualimap::QualimapIndex::from_genes(genes))
     } else {
         None
@@ -1222,6 +1222,45 @@ fn process_single_bam(
             format_count(count_result.stat_unpaired_skipped),
             bam_path
         ));
+    }
+
+    // Qualimap groups secondary records without NH with the pair of the same
+    // name, so their pairs cannot be counted as soon as both mates are seen.
+    if let Some(qm_index) = qualimap_index.as_mut().filter(|_| {
+        count_result
+            .qualimap
+            .as_ref()
+            .is_some_and(|q| q.secondary_without_nh)
+    }) {
+        ui.warn(&format!(
+            "{bam_path} has secondary alignments without an NH tag: reading it again \
+             for Qualimap, holding every read pair in memory"
+        ));
+        qm_index.hold_pairs_without_nh = true;
+        let pb = ui.progress_bar();
+        let start = Instant::now();
+        let regrouped = rna::dupradar::counting::count_reads(
+            bam_path,
+            genes,
+            params.stranded,
+            params.paired,
+            threads,
+            params.chrom_mapping,
+            params.chrom_prefix,
+            params.reference,
+            true,
+            false,
+            params.biotype_attribute,
+            None,
+            None,
+            Some(qm_index),
+            None,
+            rna::bam::CramTags::NONE,
+            rna::dupradar::counting::FeatureCountsOptions::default(),
+            Some(&pb),
+        )?;
+        ui.finish_progress(&pb, regrouped.stat_total_reads, start.elapsed());
+        count_result.qualimap = regrouped.qualimap;
     }
 
     // Extract RSeQC accumulators from count_result.
