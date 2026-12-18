@@ -118,6 +118,10 @@ A default run also takes less than half the time it did in 0.2, even with the ne
   - Work is split between threads by the number of reads on each chromosome rather than its length, and the unmapped reads are read alongside the rest instead of afterwards.
   - TIN and `geneBody_coverage` share one pass over the reads, and `samtools stats`, Qualimap and the per-read lookups do less work for each read.
   - The three bigWig files are written at the same time, and the threads' results are combined in parallel.
+- Docker image labels and tags ([#281])
+  - Images carry OCI labels for their source repository and version.
+  - Each release is also tagged without the `v` prefix (`1.0.0`, alongside `v1.0.0`, `1.0`, `1` and `latest`). The AVX2, AVX-512 and SVE images get the same version tags with their suffix, for example `1.0.0-avx2` and `1-avx2`.
+  - The crate on crates.io no longer includes the benchmark scripts.
 
 [#97]: https://github.com/seqeralabs/RustQC/issues/97
 [#101]: https://github.com/seqeralabs/RustQC/pull/101
@@ -177,6 +181,7 @@ A default run also takes less than half the time it did in 0.2, even with the ne
 [#265]: https://github.com/seqeralabs/RustQC/pull/265
 [#266]: https://github.com/seqeralabs/RustQC/pull/266
 [#268]: https://github.com/seqeralabs/RustQC/pull/268
+[#281]: https://github.com/seqeralabs/RustQC/issues/281
 
 ## [Version 0.2.1](https://github.com/seqeralabs/RustQC/releases/tag/v0.2.1) - 2026-04-09
 

@@ -176,7 +176,8 @@ All pull requests must pass five checks (`.github/workflows/ci.yml`):
 
 ## Releasing
 
-Releases are triggered via **workflow dispatch** (GitHub Actions UI or `gh workflow run release`).
+Releases are triggered via **workflow dispatch** on `main` (GitHub Actions UI or `gh workflow run release`);
+the workflow refuses to release from any other branch.
 The workflow builds all binary variants and Docker images, and only creates the tag, GitHub release,
 and crates.io publish after all builds pass.
 

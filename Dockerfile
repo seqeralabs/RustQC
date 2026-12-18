@@ -19,6 +19,8 @@ RUN HOST_TRIPLE=$(rustc -vV | awk '/^host:/ {print $2}') && \
 # ---- Runtime stage ----
 FROM debian:trixie-slim
 
+LABEL org.opencontainers.image.source="https://github.com/seqeralabs/RustQC"
+
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     procps \

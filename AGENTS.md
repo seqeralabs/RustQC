@@ -275,10 +275,11 @@ All five must pass. Actions are pinned by commit hash (`dtolnay/rust-toolchain`,
 
 ## Release Process
 
-Releases are triggered via **workflow dispatch** (GitHub Actions UI or `gh workflow run release`).
+Releases are triggered via **workflow dispatch** on `main` (GitHub Actions UI or `gh workflow run release`);
+the workflow refuses to release from any other branch.
 The workflow (`.github/workflows/release.yml`) does the following:
 
-1. Reads the version from `Cargo.toml` and validates it matches `Cargo.lock`.
+1. Reads the version from `Cargo.toml` and validates it matches `Cargo.lock` and has no tag yet.
 2. Builds all binary variants (8 targets) and Docker images (baseline + 3 SIMD).
 3. Only after all builds pass: creates a git tag, GitHub release (with changelog from `CHANGELOG.md`), and uploads binary artifacts.
 4. Publishes to crates.io as the final step.

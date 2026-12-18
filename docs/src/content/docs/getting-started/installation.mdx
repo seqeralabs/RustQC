@@ -73,6 +73,10 @@ docker run -v $(pwd):/data ghcr.io/seqeralabs/rustqc:latest \
   rustqc rna /data/sample.bam --gtf /data/genes.gtf -p -o /data/output/
 ```
 
+To pin a release, replace `latest` with a version tag: `1.0.0`, `1.0` or `1`
+(`v1.0.0` also works). The SIMD images below take the same tags with a suffix,
+for example `1.0.0-avx2`.
+
 SIMD-optimized Docker images are also available for better performance on capable hardware:
 
 ```bash

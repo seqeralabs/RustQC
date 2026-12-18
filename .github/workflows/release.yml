@@ -24,29 +24,34 @@ jobs:
     outputs:
       is_release: ${{ steps.check.outputs.is_release }}
       version: ${{ steps.check.outputs.version }}
+      version_full: ${{ steps.check.outputs.version_full }}
       version_major: ${{ steps.check.outputs.version_major }}
       version_minor: ${{ steps.check.outputs.version_minor }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 1
-          fetch-tags: true
           persist-credentials: false
 
       - name: Detect release
         id: check
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+              echo "::error::Releases must be started from main, not $GITHUB_REF"
+              exit 1
+            fi
+
             VERSION="v$(grep '^version' Cargo.toml | head -1 | sed 's/.*"\(.*\)"/\1/')"
             RAW="${VERSION#v}"
             MAJOR=$(echo "$RAW" | cut -d. -f1)
             MINOR="${MAJOR}.$(echo "$RAW" | cut -d. -f2)"
             echo "is_release=true" >> "$GITHUB_OUTPUT"
             echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+            echo "version_full=$RAW" >> "$GITHUB_OUTPUT"
             echo "version_major=$MAJOR" >> "$GITHUB_OUTPUT"
             echo "version_minor=$MINOR" >> "$GITHUB_OUTPUT"
 
-            if git tag -l "$VERSION" | grep -q .; then
+            if git ls-remote --exit-code --tags origin "refs/tags/$VERSION" > /dev/null; then
               echo "::error::Tag $VERSION already exists"
               exit 1
             fi
@@ -172,6 +177,7 @@ jobs:
   # ------------------------------------------------------------------
   docker-build:
     name: Docker ${{ matrix.platform }}
+    needs: [check-release]
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
@@ -206,12 +212,21 @@ jobs:
         id: git-hash
         run: echo "short_hash=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
 
+      # Labels only: docker-merge tags the manifest list.
+      - name: Docker meta
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ghcr.io/${{ env.IMAGE_NAME }}
+          tags: type=raw,value=${{ needs.check-release.outputs.version || 'dev' }}
+
       - name: Build and push by digest
         id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           platforms: ${{ matrix.platform }}
+          labels: ${{ steps.meta.outputs.labels }}
           build-args: |
             GIT_SHORT_HASH=${{ steps.git-hash.outputs.short_hash }}
           outputs: type=image,name=ghcr.io/${{ env.IMAGE_NAME }},push-by-digest=true,name-canonical=true,push=true
@@ -290,6 +305,9 @@ jobs:
           images: ghcr.io/${{ env.IMAGE_NAME }}
           tags: |
             type=raw,value=${{ needs.check-release.outputs.version }}-${{ matrix.tag_suffix }},enable=${{ needs.check-release.outputs.is_release == 'true' }}
+            type=raw,value=${{ needs.check-release.outputs.version_full }}-${{ matrix.tag_suffix }},enable=${{ needs.check-release.outputs.is_release == 'true' }}
+            type=raw,value=${{ needs.check-release.outputs.version_minor }}-${{ matrix.tag_suffix }},enable=${{ needs.check-release.outputs.is_release == 'true' }}
+            type=raw,value=${{ needs.check-release.outputs.version_major }}-${{ matrix.tag_suffix }},enable=${{ needs.check-release.outputs.is_release == 'true' }}
             type=raw,value=latest-${{ matrix.tag_suffix }},enable=${{ needs.check-release.outputs.is_release == 'true' }}
             type=raw,value=dev-${{ matrix.tag_suffix }}
 
@@ -300,6 +318,7 @@ jobs:
           platforms: ${{ matrix.platform }}
           push: true
           tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
           build-args: |
             GIT_SHORT_HASH=${{ steps.prep.outputs.short_hash }}
             CPU_TARGET=${{ matrix.cpu_target }}
@@ -334,6 +353,7 @@ jobs:
           images: ghcr.io/${{ env.IMAGE_NAME }}
           tags: |
             type=raw,value=${{ needs.check-release.outputs.version }},enable=${{ needs.check-release.outputs.is_release == 'true' }}
+            type=raw,value=${{ needs.check-release.outputs.version_full }},enable=${{ needs.check-release.outputs.is_release == 'true' }}
             type=raw,value=${{ needs.check-release.outputs.version_minor }},enable=${{ needs.check-release.outputs.is_release == 'true' }}
             type=raw,value=${{ needs.check-release.outputs.version_major }},enable=${{ needs.check-release.outputs.is_release == 'true' }}
             type=raw,value=latest,enable=${{ needs.check-release.outputs.is_release == 'true' }}
@@ -357,7 +377,7 @@ jobs:
             $(printf "ghcr.io/${IMAGE_NAME}@sha256:%s " *)
 
   # ------------------------------------------------------------------
-  # 3. Create tag and draft release (release only, after all builds)
+  # 3. Create tag and publish release (release only, after all builds)
   # ------------------------------------------------------------------
   create-tag-and-release:
     name: Create tag and release
@@ -443,6 +463,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
 
       - name: Authenticate with crates.io
         id: auth
