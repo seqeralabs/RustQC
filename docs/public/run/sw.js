@@ -13,7 +13,9 @@ self.addEventListener('fetch', (event) => {
       if (response.status === 0) return response;
       const headers = new Headers(response.headers);
       headers.set('Cross-Origin-Opener-Policy', 'same-origin');
-      headers.set('Cross-Origin-Embedder-Policy', 'credentialless');
+      // require-corp, not credentialless: Safari supports only require-corp.
+      // Everything the page loads is same-origin, so it needs no CORP header.
+      headers.set('Cross-Origin-Embedder-Policy', 'require-corp');
       return new Response(response.body, {
         status: response.status,
         statusText: response.statusText,
