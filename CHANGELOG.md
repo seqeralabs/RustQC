@@ -132,6 +132,8 @@ A default run also takes less than half the time it did in 0.2, even with the ne
   - Images carry OCI labels for their source repository and version.
   - Each release is also tagged without the `v` prefix (`1.0.0`, alongside `v1.0.0`, `1.0`, `1` and `latest`). The AVX2, AVX-512 and SVE images get the same version tags with their suffix, for example `1.0.0-avx2` and `1-avx2`.
   - The crate on crates.io no longer includes the benchmark scripts.
+- Less memory with many unpaired reads ([#278])
+  - With more than one thread, a read whose mate is unmapped is paired as soon as it is read, instead of being held in memory until the end of the run. This lowers peak memory on BAM files with many such reads, such as those from STAR with `--outSAMunmapped Within`. The output does not change.
 
 [#97]: https://github.com/seqeralabs/RustQC/issues/97
 [#101]: https://github.com/seqeralabs/RustQC/pull/101
@@ -193,6 +195,7 @@ A default run also takes less than half the time it did in 0.2, even with the ne
 [#268]: https://github.com/seqeralabs/RustQC/pull/268
 [#273]: https://github.com/seqeralabs/RustQC/issues/273
 [#277]: https://github.com/seqeralabs/RustQC/issues/277
+[#278]: https://github.com/seqeralabs/RustQC/issues/278
 [#280]: https://github.com/seqeralabs/RustQC/issues/280
 [#281]: https://github.com/seqeralabs/RustQC/issues/281
 

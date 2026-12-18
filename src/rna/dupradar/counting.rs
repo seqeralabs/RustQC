@@ -1056,7 +1056,10 @@ fn process_counting_record(
         is_unmapped,
         mate_unmapped,
     };
-    if parallel && own_tid != mate_tid {
+    // RNEXT is where the mate record sits, even when it is unmapped (`mate_tid`
+    // is then -1). RNEXT `*`: the mate is unplaced and never reaches the pairer.
+    let rnext = record.mtid();
+    if parallel && rnext >= 0 && rnext != record.tid() {
         // Pairing in each worker could consume two records that should have
         // been matched to records from another chromosome first.
         result
@@ -2535,57 +2538,62 @@ mod tests {
         line
     }
 
-    /// Feed `lines` (in file order) through `process_counting_record`. With
-    /// `split` the chromosomes are counted separately, as parallel workers do
-    /// (one worker per chromosome, merged in `merge_order`); otherwise in one
-    /// sequential pass.
+    /// Feed the records of `lines` (in file order) through `process_counting_record` into
+    /// `result`: all of them in one sequential pass, or with `chrom` only that chromosome's,
+    /// as the parallel worker for it does. Pairing is left unfinished.
+    fn count_into(
+        scene: &SamScene,
+        lines: &[String],
+        paired: bool,
+        chrom: Option<&str>,
+        result: &mut ChromResult,
+    ) {
+        let biotypes = vec![u16::MAX; 3];
+        let mut blocks = Vec::new();
+        let mut hits = Vec::new();
+        let mut bio_hits = Vec::new();
+        let view = bam::header::HeaderView::from_header(&scene.header);
+        for line in lines {
+            let rec = bam::Record::from_sam(&view, line.as_bytes()).unwrap();
+            let c = match usize::try_from(rec.tid()) {
+                Ok(tid) => String::from_utf8_lossy(scene.header.tid2name(tid as u32)).into_owned(),
+                Err(_) => String::new(),
+            };
+            if chrom.is_some_and(|only| only != c) {
+                continue;
+            }
+            process_counting_record(
+                &rec,
+                result,
+                &scene.index,
+                &c,
+                Strandedness::Unstranded,
+                paired,
+                &biotypes,
+                FeatureCountsOptions::default(),
+                &mut blocks,
+                &mut hits,
+                &mut bio_hits,
+                chrom.is_some(),
+            );
+        }
+    }
+
+    /// Count `lines` in one sequential pass or, with `split`, one worker per
+    /// chromosome merged in `merge_order`, then finish pairing.
     fn count_sam(
         scene: &SamScene,
         lines: &[String],
         paired: bool,
         split: Option<&[&str]>,
     ) -> ChromResult {
-        let biotypes = vec![u16::MAX; 3];
-        let mut blocks = Vec::new();
-        let mut hits = Vec::new();
-        let mut bio_hits = Vec::new();
-        let view = bam::header::HeaderView::from_header(&scene.header);
-        let records: Vec<(String, bam::Record)> = lines
-            .iter()
-            .map(|l| {
-                let rec = bam::Record::from_sam(&view, l.as_bytes()).unwrap();
-                let chrom = String::from_utf8_lossy(scene.header.tid2name(rec.tid() as u32));
-                (chrom.into_owned(), rec)
-            })
-            .collect();
-        let mut run = |result: &mut ChromResult, chrom: Option<&str>| {
-            for (c, rec) in &records {
-                if chrom.is_some_and(|only| only != c) {
-                    continue;
-                }
-                process_counting_record(
-                    rec,
-                    result,
-                    &scene.index,
-                    c,
-                    Strandedness::Unstranded,
-                    paired,
-                    &biotypes,
-                    FeatureCountsOptions::default(),
-                    &mut blocks,
-                    &mut hits,
-                    &mut bio_hits,
-                    chrom.is_some(),
-                );
-            }
-        };
         let mut merged = ChromResult::new(3, 0);
         match split {
-            None => run(&mut merged, None),
+            None => count_into(scene, lines, paired, None, &mut merged),
             Some(merge_order) => {
                 for chrom in merge_order {
                     let mut part = ChromResult::new(3, 0);
-                    run(&mut part, Some(chrom));
+                    count_into(scene, lines, paired, Some(chrom), &mut part);
                     merged.merge(part);
                 }
             }
@@ -2693,6 +2701,60 @@ mod tests {
             let split = count_sam(&scene, &lines, true, Some(&order));
             assert_eq!(summary(&split), summary(&seq), "merge order {order:?}");
             assert_eq!(split.total_fragments, seq.total_fragments);
+        }
+    }
+
+    #[test]
+    fn test_unmapped_mate_pairs_within_its_worker() {
+        // A read and its unmapped mate placed next to it (STAR --outSAMunmapped Within) pair
+        // in the worker for their chromosome; one with its mate unplaced waits there alone.
+        let scene = sam_scene();
+        let lines = vec![
+            sam_line("s", 73, "chr1", 1101, ("=", 1101), "NH:i:1"),
+            sam_line("s", 133, "chr1", 1101, ("=", 1101), ""),
+            sam_line("u", 73, "chr1", 3101, ("*", 0), "NH:i:1"),
+        ];
+        let mut worker = ChromResult::new(3, 0);
+        count_into(&scene, &lines, true, Some("chr1"), &mut worker);
+        assert!(worker.cross_chromosome_mates.is_empty());
+        assert_eq!(worker.total_fragments, 1);
+        assert_eq!(worker.unmatched_mates.len(), 1);
+    }
+
+    #[test]
+    fn test_unmapped_mate_pairing_is_the_same_split_or_sequential() {
+        // Every way a record can lack a mapped mate gives the same fragments whether the
+        // chromosomes are counted together or in separate workers.
+        let scene = sam_scene();
+        let lines = vec![
+            // Mapped read and its unmapped mate placed beside it.
+            sam_line("a", 73 | 1024, "chr1", 1101, ("=", 1101), "NH:i:1"),
+            sam_line("a", 133, "chr1", 1101, ("=", 1101), ""),
+            // Unmapped mate placed on another chromosome than its mate.
+            sam_line("b", 73, "chr1", 3101, ("chr2", 1101), "NH:i:1"),
+            // Both unmapped, placed.
+            sam_line("c", 77, "chr1", 3201, ("=", 3201), ""),
+            sam_line("c", 141, "chr1", 3201, ("=", 3201), ""),
+            // Mate missing from the file.
+            sam_line("d", 65, "chr1", 3301, ("chr2", 1301), "NH:i:1"),
+            // Multi-mapper with an unmapped mate placed beside each hit.
+            sam_line("e", 73, "chr1", 3401, ("=", 3401), "NH:i:2\tHI:i:1"),
+            sam_line("e", 133, "chr1", 3401, ("=", 3401), "HI:i:1"),
+            sam_line("b", 133, "chr2", 1101, ("chr1", 3101), ""),
+            sam_line("e", 329, "chr2", 1401, ("=", 1401), "NH:i:2\tHI:i:2"),
+            sam_line("e", 389, "chr2", 1401, ("=", 1401), "HI:i:2"),
+            // Mapped read whose mate is in the unplaced segment.
+            sam_line("f", 89, "chr2", 1501, ("*", 0), "NH:i:1"),
+            sam_line("f", 165, "*", 0, ("chr2", 1501), ""),
+        ];
+        let seq = count_sam(&scene, &lines, true, None);
+        // a, b, d, e (x2), f; c is not a fragment.
+        assert_eq!(seq.total_fragments, 6);
+        assert_eq!(unique_counts(&seq), vec![1, 2, 1]);
+        for order in [["chr1", "chr2"], ["chr2", "chr1"]] {
+            let split = count_sam(&scene, &lines, true, Some(&order));
+            assert_eq!(summary(&split), summary(&seq), "merge order {order:?}");
+            assert_eq!(split.n_unique_nodup, seq.n_unique_nodup);
         }
     }
 }

@@ -2964,8 +2964,8 @@ fn normalise_for_thread_compare(bytes: &[u8], dir: &Path) -> Vec<u8> {
 
 /// Run the default tool set at `--threads 1` and `--threads 3` and require every
 /// output file to be byte-identical (after `normalise_for_thread_compare`).
-fn assert_thread_invariant(label: &str, input: &str, extra: &[&str]) {
-    let mut args = vec!["--gtf", "tests/data/test.gtf"];
+fn assert_thread_invariant(label: &str, input: &str, gtf: &str, extra: &[&str]) {
+    let mut args = vec!["--gtf", gtf];
     args.extend_from_slice(extra);
     let mut dirs = Vec::new();
     for t in ["1", "3"] {
@@ -3002,13 +3002,64 @@ fn assert_thread_invariant(label: &str, input: &str, extra: &[&str]) {
 
 #[test]
 fn test_all_outputs_identical_across_thread_counts() {
-    assert_thread_invariant("thr-single", "tests/data/test.bam", &[]);
+    let gtf = "tests/data/test.gtf";
+    assert_thread_invariant("thr-single", "tests/data/test.bam", gtf, &[]);
     // Unmarked BAM: dupRadar sees no duplicates, so the check is skipped.
     assert_thread_invariant(
         "thr-nodup",
         "tests/data/test_nodup.bam",
+        gtf,
         &["--skip-dup-check"],
     );
+}
+
+/// Paired-end records without a mapped mate in every placement, next to chimeric
+/// pairs, HI-tagged multi-mappers and duplicates.
+#[test]
+fn test_paired_outputs_identical_across_thread_counts() {
+    let root = unique_test_dir("thr-paired");
+    let bam_path = root.join("pe.bam");
+    let gtf_path = root.join("pe.gtf");
+    write_test_gtf(&gtf_path, &["chr1", "chr2", "chr3"]);
+    let r = "\t60\t10M\t";
+    let u = "\t0\t*\t";
+    let sq = "\t0\tACGTACGTAC\tIIIIIIIIII";
+    let lines = [
+        format!("a\t1097\tchr1\t5{r}=\t5{sq}\tNH:i:1"),
+        format!("a\t133\tchr1\t5{u}=\t5{sq}"),
+        format!("b\t73\tchr1\t20{r}chr3\t30{sq}\tNH:i:1"),
+        format!("c\t97\tchr1\t40{r}chr2\t40{sq}\tNH:i:1"),
+        format!("d\t77\tchr1\t50{u}=\t50{sq}"),
+        format!("d\t141\tchr1\t50{u}=\t50{sq}"),
+        format!("e\t65\tchr1\t60{r}chr2\t500{sq}\tNH:i:1"),
+        format!("m\t73\tchr1\t70{r}=\t70{sq}\tNH:i:2\tHI:i:1"),
+        format!("m\t133\tchr1\t70{u}=\t70{sq}\tHI:i:1"),
+        format!("p\t1123\tchr1\t80{r}=\t90{sq}\tNH:i:1"),
+        format!("p\t1171\tchr1\t90{r}=\t80{sq}\tNH:i:1"),
+        format!("f\t89\tchr1\t95{r}*\t0{sq}\tNH:i:1"),
+        format!("c\t145\tchr2\t40{r}chr1\t40{sq}\tNH:i:1"),
+        format!("m\t329\tchr2\t60{r}=\t60{sq}\tNH:i:2\tHI:i:2"),
+        format!("m\t389\tchr2\t60{u}=\t60{sq}\tHI:i:2"),
+        format!("g\t99\tchr2\t150{r}=\t160{sq}\tNH:i:1"),
+        format!("g\t147\tchr2\t160{r}=\t150{sq}\tNH:i:1"),
+        format!("b\t133\tchr3\t30{u}chr1\t20{sq}"),
+        format!("f\t165\t*\t0{u}chr1\t95{sq}"),
+        format!("z\t77\t*\t0{u}*\t0{sq}"),
+        format!("z\t141\t*\t0{u}*\t0{sq}"),
+    ];
+    let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+    write_bam_fixture(
+        &bam_path,
+        &[("chr1", 1000), ("chr2", 1000), ("chr3", 1000)],
+        &lines,
+    );
+    assert_thread_invariant(
+        "thr-paired",
+        bam_path.to_str().unwrap(),
+        gtf_path.to_str().unwrap(),
+        &["--paired", "--skip-dup-check"],
+    );
+    fs::remove_dir_all(root).unwrap();
 }
 
 // ===================================================================
