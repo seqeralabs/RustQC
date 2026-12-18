@@ -27,6 +27,7 @@ use log::{debug, warn};
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 // ===================================================================
@@ -287,10 +288,6 @@ pub struct CountResult {
     pub fc_multimapping: u64,
     /// Per-read: unmapped reads
     pub fc_unmapped: u64,
-    /// Per-read: singleton reads (unmatched mates after cross-chromosome reconciliation)
-    pub fc_singleton: u64,
-    /// Per-read: chimeric reads (mates on different chromosomes)
-    pub fc_chimera: u64,
 
     // --- featureCounts biotype-level per-read counts ---
     // Matches `featureCounts -g gene_biotype` behaviour where exons are grouped
@@ -458,9 +455,12 @@ fn cigar_to_aligned_blocks(
             // Alignment match (M), sequence match (=), sequence mismatch (X):
             // These consume both reference and query bases. They represent
             // actual aligned segments.
+            // A zero-length block (`0M`) covers no base: skip it.
             Cigar::Match(len) | Cigar::Equal(len) | Cigar::Diff(len) => {
                 let len = *len as u64;
-                blocks.push((ref_pos, ref_pos + len));
+                if len > 0 {
+                    blocks.push((ref_pos, ref_pos + len));
+                }
                 ref_pos += len;
             }
             // Reference skip (N): intron in RNA-seq. Advances reference only.
@@ -604,10 +604,6 @@ struct ChromResult {
     fc_no_features: u64,
     fc_multimapping: u64,
     fc_unmapped: u64,
-    /// Per-read: singleton reads (mate unmapped or missing)
-    fc_singleton: u64,
-    /// Per-read: chimeric reads (mates on different chromosomes)
-    fc_chimera: u64,
 
     // --- featureCounts biotype-level per-read statistics ---
     // Matches `featureCounts -g gene_biotype` behaviour: exons are grouped
@@ -654,8 +650,6 @@ impl ChromResult {
             fc_no_features: 0,
             fc_multimapping: 0,
             fc_unmapped: 0,
-            fc_singleton: 0,
-            fc_chimera: 0,
             biotype_reads: vec![0u64; num_biotypes],
             fc_biotype_assigned: 0,
             fc_biotype_ambiguous: 0,
@@ -799,8 +793,6 @@ impl ChromResult {
         self.fc_no_features += other.fc_no_features;
         self.fc_multimapping += other.fc_multimapping;
         self.fc_unmapped += other.fc_unmapped;
-        self.fc_singleton += other.fc_singleton;
-        self.fc_chimera += other.fc_chimera;
         // Merge biotype-level counts
         for (i, &count) in other.biotype_reads.iter().enumerate() {
             self.biotype_reads[i] += count;
@@ -1594,11 +1586,22 @@ pub fn count_reads(
         }
     };
     if threads > 1 && !use_parallel {
-        warn!(
-            "Alignment index not found for {}; falling back to single-threaded processing. \
-             Create an index with 'samtools index' to enable parallel processing.",
-            bam_path
-        );
+        if matches!(
+            bam::detect_format(Path::new(bam_path)),
+            Ok(bam::AlignmentFormat::Sam { .. })
+        ) {
+            warn!(
+                "{} is SAM, which is read on a single thread. Convert it to a sorted, \
+                 indexed BAM to enable parallel processing.",
+                bam_path
+            );
+        } else {
+            warn!(
+                "Alignment index not found for {}; falling back to single-threaded processing. \
+                 Create an index with 'samtools index' to enable parallel processing.",
+                bam_path
+            );
+        }
     }
 
     // Build gene_idx → biotype_idx lookup for biotype-level featureCounts counting.
@@ -1899,10 +1902,6 @@ pub fn count_reads(
         // own: featureCounts defaults to requireBothEndsMapped=FALSE, so a
         // singleton (one mate unmapped or missing) is still assigned to a gene
         // from the mapped mate's overlap.
-        //
-        // These reads were already classified individually through
-        // classify_read_fc() when first encountered, so we do NOT
-        // increment fc_singleton here (that would double-count).
         merged.finish_pairing();
     }
 
@@ -2040,8 +2039,6 @@ pub fn count_reads(
         fc_no_features: merged.fc_no_features,
         fc_multimapping: merged.fc_multimapping,
         fc_unmapped: merged.fc_unmapped,
-        fc_singleton: merged.fc_singleton,
-        fc_chimera: merged.fc_chimera,
         biotype_reads: merged.biotype_reads,
         biotype_names,
         fc_biotype_assigned: merged.fc_biotype_assigned,
@@ -2807,6 +2804,24 @@ mod tests {
             assert_eq!(summary(&split), summary(&seq), "merge order {order:?}");
             assert_eq!(split.n_unique_nodup, seq.n_unique_nodup);
         }
+    }
+
+    #[test]
+    fn test_zero_length_block_is_skipped() {
+        let scene = sam_scene();
+        let line = format!(
+            "z\t0\tchr1\t1\t60\t0M10S10M\t*\t0\t0\t{}\t*",
+            "A".repeat(20)
+        );
+        let result = count_sam(&scene, &[line], false, None);
+        assert_eq!(result.fc_no_features, 1);
+
+        let view = bam::header::HeaderView::from_header(&scene.header);
+        let line = format!("z\t0\tchr1\t5\t60\t3M0M4M\t*\t0\t0\t{}\t*", "A".repeat(7));
+        let rec = bam::Record::from_sam(&view, line.as_bytes()).unwrap();
+        let mut blocks = Vec::new();
+        cigar_to_aligned_blocks(4, &rec.cigar(), &mut blocks);
+        assert_eq!(blocks, vec![(4, 7), (7, 11)]);
     }
 
     /// Run `(chrom, pos)` reads through a [`SortCheck`]; true if it flagged them.

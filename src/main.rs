@@ -286,7 +286,13 @@ fn run_rna(args: cli::RnaArgs, ui: &Ui) -> Result<()> {
         );
     }
     // Warn early if CRAM input is likely but no reference is provided
-    if args.input.iter().any(|f| f.ends_with(".cram"))
+    let is_cram = |f: &String| {
+        matches!(
+            rna::bam::detect_format(Path::new(f)),
+            Ok(rna::bam::AlignmentFormat::Cram)
+        )
+    };
+    if args.input.iter().any(is_cram)
         && args.reference.is_none()
         && std::env::var("REF_PATH").is_err()
         && std::env::var("REF_CACHE").is_err()
@@ -1658,16 +1664,20 @@ fn process_single_bam(
 
     // === bigWig genome coverage tracks ===
     if let Some(ref gc_result) = count_result.genomecov {
+        let bw_dir = if params.flat_output {
+            outdir.to_path_buf()
+        } else {
+            outdir.join("bigwig")
+        };
         if gc_result.unsorted {
             ui.warn(&format!(
                 "{bam_path} is not coordinate-sorted, so no bigWig tracks were written"
             ));
+            for track in &gc_result.tracks {
+                let name = rna::bigwig::output::track_file_name(&sample_name, track.track);
+                remove_stale_file(&bw_dir.join(name), "bigWig")?;
+            }
         } else {
-            let bw_dir = if params.flat_output {
-                outdir.to_path_buf()
-            } else {
-                outdir.join("bigwig")
-            };
             let tracks = rna::bigwig::write_bigwig_tracks(
                 &bw_dir,
                 &sample_name,

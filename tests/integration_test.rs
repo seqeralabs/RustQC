@@ -1012,7 +1012,7 @@ fn test_sam_input_matches_bam() {
     let _ = fs::remove_dir_all(outdir_sam);
 }
 
-/// TIN, geneBody_coverage and the samtools stats COV/GCD sections need
+/// TIN, geneBody_coverage, bigWig and the samtools stats COV/GCD sections need
 /// coordinate-sorted input: on unsorted input they are skipped with a warning,
 /// and files an earlier run left are removed.
 #[test]
@@ -1047,6 +1047,7 @@ fn test_unsorted_input_skips_sorted_only_outputs() {
         "rseqc/tin/test.summary.txt",
         "rseqc/gene_body_coverage/test.geneBodyCoverage.txt",
         "rseqc/gene_body_coverage/test.geneBodyCoverage.curves.png",
+        "bigwig/test.bigWig",
     ];
     for f in stale {
         let path = out.join(f);
@@ -1062,6 +1063,7 @@ fn test_unsorted_input_skips_sorted_only_outputs() {
             "no {tool} warning:\n{stderr}"
         );
     }
+    assert!(stderr.contains("is not coordinate-sorted, so no bigWig tracks were written"));
     for f in stale {
         assert!(!out.join(f).exists(), "{f} survived");
     }
@@ -1079,6 +1081,41 @@ fn test_unsorted_input_skips_sorted_only_outputs() {
             .collect()
     };
     assert_eq!(same(&unsorted_stats), same(&stats(&sorted_out)));
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// SAM has no index, so the hint for single-threaded reading must not
+/// suggest `samtools index`; and a pipe, which cannot be read more than once,
+/// is refused with a clear error instead of being read as BAM.
+#[cfg(unix)]
+#[test]
+fn test_sam_hint_and_pipe_input() {
+    let root = unique_test_dir("sam-pipe");
+    let gtf = Path::new("tests/data/test.gtf");
+    let output = run_rustqc_custom(
+        &root.join("sam"),
+        Path::new("tests/data/test.sam"),
+        gtf,
+        2,
+        true,
+        &[],
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("is SAM, which is read on a single thread"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("samtools index"), "{stderr}");
+
+    let fifo = root.join("pipe.sam");
+    let status = Command::new("mkfifo").arg(&fifo).status().unwrap();
+    assert!(status.success());
+    let output = run_rustqc_custom(&root.join("pipe"), &fifo, gtf, 1, true, &[]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success());
+    assert!(stderr.contains("is not a regular file"), "{stderr}");
 
     let _ = fs::remove_dir_all(&root);
 }

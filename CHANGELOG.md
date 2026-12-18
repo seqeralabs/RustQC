@@ -117,6 +117,12 @@ A default run also takes less than half the time it did in 0.2, even with the ne
 - Unsorted input is detected ([#274])
   - With a BAM file that is not sorted by position, such as STAR's `Aligned.out.bam`, TIN, `geneBody_coverage` and the bigWig tracks are skipped with a warning, and their files from an earlier run are removed. Before, TIN and `geneBody_coverage` gave wrong numbers without a warning.
   - `samtools stats` says `is sorted: 0` and leaves out the `COV` and `GCD` sections, as samtools does.
+- Input files and small fixes ([#283])
+  - The alignment format is read from the file contents, not the file name, so a SAM file named `.bam`, a BAM file named `.sam` or a BGZF-compressed SAM file opens correctly.
+  - A pipe or process substitution as input gives a clear error. RustQC reads each input more than once, so it needs a regular file.
+  - SAM input with `--threads` above 1 no longer suggests `samtools index`. It suggests converting to a sorted, indexed BAM.
+  - The Qualimap report no longer links the "Reads Genomic Origin" image when that plot was not drawn.
+  - A `0M` CIGAR operation no longer crashes debug builds.
 
 ### Installation and performance
 
@@ -212,6 +218,7 @@ A default run also takes less than half the time it did in 0.2, even with the ne
 [#278]: https://github.com/seqeralabs/RustQC/issues/278
 [#280]: https://github.com/seqeralabs/RustQC/issues/280
 [#281]: https://github.com/seqeralabs/RustQC/issues/281
+[#283]: https://github.com/seqeralabs/RustQC/issues/283
 
 ## [Version 0.2.1](https://github.com/seqeralabs/RustQC/releases/tag/v0.2.1) - 2026-04-09
 
