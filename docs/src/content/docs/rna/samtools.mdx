@@ -258,6 +258,10 @@ count one position when a read at the last start position before a gap or the
 end of a contig has an aligned block that ends exactly one buffer size (1500
 times a power of two bases) after the read start.
 
+On input that is not coordinate-sorted (a read starts before the previous one
+on the same reference), samtools and RustQC write `is sorted: 0` and leave out
+the `COV` and `GCD` sections.
+
 The `flagstat` and `idxstats` outputs of samtools 1.25 are the same as those of
 1.22.1.
 

@@ -161,6 +161,14 @@ pub struct ReportData<'a> {
     pub junction_counts: Option<(u64, u64, u64)>,
 }
 
+impl ReportData<'_> {
+    /// Whether the "Reads Genomic Origin" pie chart was drawn: it is not when
+    /// there are no exonic, intronic or intergenic reads.
+    fn has_genomic_origin(&self) -> bool {
+        self.exonic_reads + self.intronic_reads + self.intergenic_reads > 0
+    }
+}
+
 // ===================================================================
 // Public API
 // ===================================================================
@@ -467,6 +475,9 @@ fn write_image_sections(html: &mut String, data: &ReportData) {
     ];
 
     for (anchor, title) in &image_sections {
+        if *anchor == "Reads Genomic Origin" && !data.has_genomic_origin() {
+            continue;
+        }
         // Determine the image filename — for the histogram, the file is named
         // "Transcript coverage histogram.png" to match Qualimap's output filename
         let img_name = if *anchor == "Transcript coverage histogram" {
@@ -528,6 +539,9 @@ fn write_sidebar(html: &mut String, data: &ReportData) {
     ];
 
     for (anchor, label) in &toc_entries {
+        if *anchor == "Reads Genomic Origin" && !data.has_genomic_origin() {
+            continue;
+        }
         html.push_str(&format!(
             "<li class=\"toctree-l1\"><a href=\"#{}\">{}</a></li>\n",
             anchor, label
@@ -599,6 +613,47 @@ fn html_escape(s: &str) -> std::borrow::Cow<'_, str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_genomic_origin_image_only_linked_when_drawn() {
+        let motifs = HashMap::new();
+        let data = |exonic_reads| ReportData {
+            sample_name: "s",
+            bam_path: "s.bam",
+            gtf_path: "g.gtf",
+            paired: false,
+            stranded: Strandedness::Unstranded,
+            left_proper: 0,
+            right_proper: 0,
+            both_proper: 0,
+            read_count: 0,
+            primary_alignments: 0,
+            secondary_alignments: 0,
+            alignment_not_unique: 0,
+            seq_not_found: 0,
+            exonic_reads,
+            ambiguous_reads: 0,
+            no_feature: 0,
+            not_aligned: 0,
+            intronic_reads: 0,
+            intergenic_reads: 0,
+            overlapping_exon_reads: 0,
+            ssp_fwd: 0,
+            ssp_rev: 0,
+            reads_at_junctions: 0,
+            junction_motifs: &motifs,
+            five_bias: 0.0,
+            three_bias: 0.0,
+            five_three_bias: 0.0,
+            junction_counts: None,
+        };
+        let html = render_report(&data(0)).unwrap();
+        assert!(!html.contains("Reads Genomic Origin"), "{html}");
+        assert!(html.contains("Coverage Profile Along Genes (Total).png"));
+        let html = render_report(&data(5)).unwrap();
+        assert!(html.contains("images_qualimapReport/Reads Genomic Origin.png"));
+        assert!(html.contains("href=\"#Reads Genomic Origin\""));
+    }
 
     #[test]
     fn test_table_row_html() {

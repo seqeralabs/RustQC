@@ -87,7 +87,8 @@ pub struct RnaConfig {
     /// Enable paired-end mode.
     ///
     /// When `true`, read pairs are counted as a single fragment.
-    /// The CLI `-p` / `--paired` flag takes precedence over this setting.
+    /// The CLI `-p` / `--paired[=BOOL]` flag takes precedence over this setting,
+    /// so `--paired=false` turns it off.
     /// **Default:** `false` (single-end mode).
     #[serde(default)]
     pub paired: Option<bool>,
@@ -105,8 +106,7 @@ pub struct RnaConfig {
     /// By default (`false`), output files are organised into subdirectories by
     /// tool: `dupradar/`, `featurecounts/`, and `rseqc/{tool}/`. When `true`,
     /// all files are written directly to the output directory (legacy behaviour).
-    /// The CLI `--flat-output` flag enables flat output regardless of this
-    /// setting (either source being `true` produces flat output).
+    /// The CLI `--flat-output[=BOOL]` flag takes precedence over this setting.
     #[serde(default)]
     pub flat_output: bool,
 
@@ -200,6 +200,7 @@ impl RnaConfig {
     /// `NM`/`MD` to regenerate for the main counting pass over a CRAM file.
     ///
     /// Only samtools `stats` reads a tag here (`NM`, for its mismatch count).
+    #[doc(hidden)]
     pub fn cram_tags_for_counting(&self) -> CramTags {
         match self.cram.decode_md {
             CramDecodeMd::Never => CramTags::NONE,
@@ -211,6 +212,7 @@ impl RnaConfig {
 
     /// `NM`/`MD` to regenerate for the split_bam BAM-writing pass over a CRAM
     /// file, which copies records (tags included) into the output BAMs.
+    #[doc(hidden)]
     pub fn cram_tags_for_split_bam(&self) -> CramTags {
         match self.cram.decode_md {
             CramDecodeMd::Never => CramTags::NONE,
@@ -1081,14 +1083,18 @@ pub struct PreseqConfig {
     pub step_size: f64,
 
     /// Number of bootstrap replicates for confidence intervals. Defaults to 100.
+    ///
+    /// With 0, the curve comes from the observed histogram alone (preseq's `-Q`)
+    /// and the confidence interval columns are `-`.
     pub n_bootstraps: u32,
 
     /// Confidence level for bootstrap intervals (e.g. 0.95 for 95%). Defaults to 0.95.
     pub confidence_level: f64,
 
     /// Random seed for bootstrap reproducibility. Defaults to 408
-    /// (matching upstream preseq v3.2.0).
-    pub seed: u64,
+    /// (matching upstream preseq v3.2.0). At most `u32::MAX`, since the
+    /// 32-bit Mersenne Twister would fold a larger seed onto a smaller one.
+    pub seed: u32,
 
     /// Maximum number of terms in the power series / continued fraction. Defaults to 100.
     pub max_terms: usize,
@@ -1098,10 +1104,12 @@ pub struct PreseqConfig {
     /// individual reads. Corresponds to preseq's `-seg_len` option.
     pub max_segment_length: i64,
 
-    /// Use the defects model for extrapolation. Defaults to false.
+    /// Extrapolate without testing for defects, like preseq's `-D`. Defaults to false.
     ///
-    /// When true, uses a modified rational function approximation that can
-    /// handle certain problematic histograms where the standard method fails.
+    /// When true, the continued fraction uses all usable terms instead of searching
+    /// for a stable degree, and bootstrap curves are kept without the stability
+    /// check. Samples otherwise skipped for an unstable extrapolation then still
+    /// give a curve, which may be unreliable.
     pub defects: bool,
 }
 
@@ -1251,14 +1259,16 @@ fn user_config_candidates(
 /// overrides only the leaf fields it explicitly sets, preserving sibling
 /// fields from lower-priority files.
 ///
-/// Returns the merged config together with the list of files that were loaded
-/// (for diagnostic logging).
+/// Returns the merged config, the list of files that were loaded (for
+/// diagnostic logging), and the dotted paths of keys that matched no setting
+/// (such as `rna.tin.enabeld`), which are ignored so the caller can warn.
+#[allow(clippy::type_complexity)]
 pub fn load_merged_config(
     cli_config: Option<&str>,
-) -> Result<(Config, Vec<(PathBuf, &'static str)>)> {
+) -> Result<(Config, Vec<(PathBuf, &'static str)>, Vec<String>)> {
     let paths = collect_config_paths(cli_config);
     if paths.is_empty() {
-        return Ok((Config::default(), vec![]));
+        return Ok((Config::default(), vec![], vec![]));
     }
 
     let mut merged = Value::Mapping(serde_yaml_ng::Mapping::new());
@@ -1270,13 +1280,15 @@ pub fn load_merged_config(
         deep_merge(&mut merged, layer);
     }
 
+    let mut unknown_keys = Vec::new();
     let config: Config =
-        serde_yaml_ng::from_value(merged).context("Failed to deserialize merged configuration")?;
+        serde_ignored::deserialize(merged, |path| unknown_keys.push(path.to_string()))
+            .context("Failed to deserialize merged configuration")?;
     config.rna.validate_chromosome_mapping().with_context(|| {
         let files: Vec<String> = paths.iter().map(|(p, _)| p.display().to_string()).collect();
         format!("Invalid configuration (from {})", files.join(", "))
     })?;
-    Ok((config, paths))
+    Ok((config, paths, unknown_keys))
 }
 
 /// Most points (preseq) or bins (inner_distance) a parameter range may ask for.

@@ -25,7 +25,7 @@ use std::path::Path;
 use std::time::Instant;
 
 use rustqc::config::Tool;
-use rustqc::io::{format_count, format_duration, format_pct};
+use rustqc::io::{format_count, format_duration, format_pct, remove_stale_file};
 use rustqc::{config, cpu, gtf, rna, summary};
 
 use ui::{Ui, Verbosity};
@@ -72,59 +72,12 @@ fn main() -> Result<()> {
     }
 }
 
-/// Reconstruct the command line for the featureCounts-compatible header comment.
-fn reconstruct_command_line(args: &cli::RnaArgs) -> String {
-    let mut parts = vec![format!(
-        "rustqc rna {}",
-        args.input
-            .iter()
-            .map(|s| shell_escape(s))
-            .collect::<Vec<_>>()
-            .join(" "),
-    )];
-    if let Some(ref gtf) = args.gtf {
-        parts.push(format!("--gtf {}", shell_escape(gtf)));
-    }
-    if let Some(s) = args.stranded {
-        parts.push(format!("-s {}", s));
-    }
-    if args.paired {
-        parts.push("-p".to_string());
-    }
-    if args.count_multi_mapping {
-        parts.push("--count-multi-mapping".to_string());
-    }
-    if args.count_multi_overlapping {
-        parts.push("--count-multi-overlapping".to_string());
-    }
-    if args.threads != 1 {
-        parts.push(format!("-t {}", args.threads));
-    }
-    if args.outdir != "." {
-        parts.push(format!("-o {}", shell_escape(&args.outdir)));
-    }
-    if let Some(ref config_path) = args.config {
-        parts.push(format!("-c {}", shell_escape(config_path)));
-    }
-    if let Some(ref biotype) = args.biotype_attribute {
-        parts.push(format!("--biotype-attribute {}", shell_escape(biotype)));
-    }
-    if let Some(ref reference) = args.reference {
-        parts.push(format!("--reference {}", shell_escape(reference)));
-    }
-    if args.flat_output {
-        parts.push("--flat-output".to_string());
-    }
-    if args.skip_dup_check {
-        parts.push("--skip-dup-check".to_string());
-    }
-    if let Some(ref bed) = args.split_bam_bed {
-        parts.push(format!("--split-bam-bed {}", shell_escape(bed)));
-    }
-    if args.split_bam_write_bams {
-        parts.push("--split-bam-write-bams".to_string());
-    }
-    parts.join(" ")
+/// The command line as run, shell-quoted, for the featureCounts-compatible header comment.
+fn command_line() -> String {
+    std::env::args_os()
+        .map(|a| shell_escape(&a.to_string_lossy()))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Shell-escaping: wrap in single quotes if the string contains shell metacharacters.
@@ -155,8 +108,11 @@ fn run_rna(args: cli::RnaArgs, ui: &Ui) -> Result<()> {
     // Load and merge configuration files from all sources:
     // XDG system → XDG user → RUSTQC_CONFIG env → explicit -c flag.
     // Each layer overrides only the leaf fields it sets.
-    let (cfg, config_sources) = config::load_merged_config(args.config.as_deref())?;
+    let (cfg, config_sources, unknown_keys) = config::load_merged_config(args.config.as_deref())?;
     let mut config = cfg.rna;
+    for key in &unknown_keys {
+        ui.warn(&format!("Ignoring unknown config key '{key}'"));
+    }
 
     if !config_sources.is_empty() {
         for (path, source) in &config_sources {
@@ -330,7 +286,13 @@ fn run_rna(args: cli::RnaArgs, ui: &Ui) -> Result<()> {
         );
     }
     // Warn early if CRAM input is likely but no reference is provided
-    if args.input.iter().any(|f| f.ends_with(".cram"))
+    let is_cram = |f: &String| {
+        matches!(
+            rna::bam::detect_format(Path::new(f)),
+            Ok(rna::bam::AlignmentFormat::Cram)
+        )
+    };
+    if args.input.iter().any(is_cram)
         && args.reference.is_none()
         && std::env::var("REF_PATH").is_err()
         && std::env::var("REF_CACHE").is_err()
@@ -382,6 +344,23 @@ fn run_rna(args: cli::RnaArgs, ui: &Ui) -> Result<()> {
              (would produce identical output filenames)"
         );
     }
+    // Validate that input file stems are unique (otherwise outputs would collide).
+    if n_bams > 1 {
+        let mut seen_stems = HashSet::new();
+        for bam_path in &args.input {
+            let stem = Path::new(bam_path)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or(bam_path);
+            anyhow::ensure!(
+                seen_stems.insert(stem.to_owned()),
+                "Duplicate BAM file stem '{}': multiple BAM files with the same \
+                 filename would produce conflicting output files. Rename or \
+                 reorganise input files so each has a unique filename.",
+                stem
+            );
+        }
+    }
 
     let cpu_target = cpu::binary_target();
     let cpu_features = cpu::detected_features();
@@ -394,11 +373,13 @@ fn run_rna(args: cli::RnaArgs, ui: &Ui) -> Result<()> {
     );
 
     // Resolve effective stranded/paired early for display (config loaded above)
+    let stranded_from_cli = args.stranded.is_some();
+    let stranded_from_config = config.stranded.is_some();
     let effective_stranded = args
         .stranded
         .or(config.stranded)
         .unwrap_or(rustqc::Strandedness::Unstranded);
-    let effective_paired = args.paired || config.paired.unwrap_or(false);
+    let effective_paired = args.paired.or(config.paired).unwrap_or(false);
 
     if n_bams == 1 {
         ui.config("Input", &args.input[0]);
@@ -618,26 +599,7 @@ fn run_rna(args: cli::RnaArgs, ui: &Ui) -> Result<()> {
     let chrom_mapping = config.alignment_to_gtf_mapping();
     let chrom_prefix = config.chromosome_prefix().map(|s| s.to_owned());
 
-    // Reconstruct command line for featureCounts-compatible header
-    let command_line = reconstruct_command_line(&args);
-
-    // Validate that input file stems are unique (otherwise outputs would collide).
-    if n_bams > 1 {
-        let mut seen_stems = HashSet::new();
-        for bam_path in &args.input {
-            let stem = Path::new(bam_path)
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or(bam_path);
-            anyhow::ensure!(
-                seen_stems.insert(stem.to_owned()),
-                "Duplicate BAM file stem '{}': multiple BAM files with the same \
-                 filename would produce conflicting output files. Rename or \
-                 reorganise input files so each has a unique filename.",
-                stem
-            );
-        }
-    }
+    let command_line = command_line();
 
     // Determine thread allocation for parallel BAM processing.
     // When processing multiple BAMs, we run BAMs in parallel and divide threads
@@ -664,8 +626,7 @@ fn run_rna(args: cli::RnaArgs, ui: &Ui) -> Result<()> {
     // Determine if biotype attribute was found in the GTF
     let biotype_in_gtf = extra_attributes.contains(&biotype_attribute);
 
-    // Effective flat_output: true if enabled by either CLI flag or config file
-    let flat_output = args.flat_output || config.flat_output;
+    let flat_output = args.flat_output.unwrap_or(config.flat_output);
 
     // Build the shared parameters struct for process_single_bam
     let shared = SharedParams {
@@ -856,10 +817,22 @@ fn run_rna(args: cli::RnaArgs, ui: &Ui) -> Result<()> {
                         .and_then(|s| s.to_str())
                         .unwrap_or(bam_path);
                     let line1 = "Strandedness mismatch detected!".to_string();
-                    let line2 = format!(
-                        "{} - you specified '--stranded {}' but infer_experiment suggests '{}'",
-                        bam_name, effective_stranded, inferred,
-                    );
+                    let line2 = if stranded_from_cli {
+                        format!(
+                            "{bam_name} - you specified '--stranded {effective_stranded}' \
+                             but infer_experiment suggests '{inferred}'"
+                        )
+                    } else if stranded_from_config {
+                        format!(
+                            "{bam_name} - the config file sets 'stranded: {effective_stranded}' \
+                             but infer_experiment suggests '{inferred}'"
+                        )
+                    } else {
+                        format!(
+                            "{bam_name} - ran as unstranded (the default) \
+                             but infer_experiment suggests '{inferred}'"
+                        )
+                    };
                     let line3 = format!(
                         "(forward fraction: {:.4}, reverse fraction: {:.4})",
                         ie_result.frac_protocol1, ie_result.frac_protocol2,
@@ -872,7 +845,7 @@ fn run_rna(args: cli::RnaArgs, ui: &Ui) -> Result<()> {
         }
     }
 
-    ui.finish("RustQC run finished", elapsed);
+    ui.finish("RustQC run", elapsed);
 
     if n_err > 0 {
         anyhow::bail!("{} file(s) failed to process", n_err);
@@ -1208,7 +1181,7 @@ fn process_single_bam(
         || rseqc_config.read_gc_enabled;
 
     // === Build Qualimap exon index (if enabled) ===
-    let qualimap_index = if params.config.qualimap.enabled {
+    let mut qualimap_index = if params.config.qualimap.enabled {
         Some(rna::qualimap::QualimapIndex::from_genes(genes))
     } else {
         None
@@ -1261,6 +1234,45 @@ fn process_single_bam(
             format_count(count_result.stat_unpaired_skipped),
             bam_path
         ));
+    }
+
+    // Qualimap groups secondary records without NH with the pair of the same
+    // name, so their pairs cannot be counted as soon as both mates are seen.
+    if let Some(qm_index) = qualimap_index.as_mut().filter(|_| {
+        count_result
+            .qualimap
+            .as_ref()
+            .is_some_and(|q| q.secondary_without_nh)
+    }) {
+        ui.warn(&format!(
+            "{bam_path} has secondary alignments without an NH tag: reading it again \
+             for Qualimap, holding every read pair in memory"
+        ));
+        qm_index.hold_pairs_without_nh = true;
+        let pb = ui.progress_bar();
+        let start = Instant::now();
+        let regrouped = rna::dupradar::counting::count_reads(
+            bam_path,
+            genes,
+            params.stranded,
+            params.paired,
+            threads,
+            params.chrom_mapping,
+            params.chrom_prefix,
+            params.reference,
+            true,
+            false,
+            params.biotype_attribute,
+            None,
+            None,
+            Some(qm_index),
+            None,
+            rna::bam::CramTags::NONE,
+            rna::dupradar::counting::FeatureCountsOptions::default(),
+            Some(&pb),
+        )?;
+        ui.finish_progress(&pb, regrouped.stat_total_reads, start.elapsed());
+        count_result.qualimap = regrouped.qualimap;
     }
 
     // Extract RSeQC accumulators from count_result.
@@ -1341,7 +1353,7 @@ fn process_single_bam(
 
     // === featureCounts outputs ===
     ui.section("Writing outputs...");
-    if config.any_featurecounts_output() {
+    if config.any_featurecounts_output() || (params.biotype_in_gtf && config.any_biotype_output()) {
         std::fs::create_dir_all(&fc_dir).with_context(|| {
             format!(
                 "Failed to create featurecounts output directory: {}",
@@ -1361,6 +1373,8 @@ fn process_single_bam(
             let p = counts_path.display().to_string();
             ui.output_item("featureCounts", &p);
             written_outputs.push(("featureCounts".into(), p));
+        } else {
+            ui.output_item("featureCounts", &format!("{}/*", fc_dir.display()));
         }
 
         if config.featurecounts.summary_file {
@@ -1499,8 +1513,32 @@ fn process_single_bam(
         let any_plot = config.dupradar.density_scatter_plot
             || config.dupradar.boxplot
             || config.dupradar.expression_histogram;
+        let any_expressed = dup_matrix.rows.iter().any(|r| r.rpk > 0.0);
+        if any_plot && !any_expressed {
+            ui.warn("Skipping dupRadar plots: no reads were counted on any gene");
+        }
+        let density_path = dr_dir.join(format!("{}_duprateExpDens.png", sample_name));
+        let boxplot_path = dr_dir.join(format!("{}_duprateExpBoxplot.png", sample_name));
+        let histogram_path = dr_dir.join(format!("{}_expressionHist.png", sample_name));
+        for (skipped, path) in [
+            (
+                config.dupradar.density_scatter_plot && (!any_expressed || fit_ok.is_none()),
+                &density_path,
+            ),
+            (config.dupradar.boxplot && !any_expressed, &boxplot_path),
+            (
+                config.dupradar.expression_histogram && !any_expressed,
+                &histogram_path,
+            ),
+        ] {
+            if skipped {
+                for ext in ["png", "svg"] {
+                    remove_stale_file(&path.with_extension(ext), "dupRadar plot")?;
+                }
+            }
+        }
 
-        if any_plot {
+        if any_plot && any_expressed {
             let rpkm_threshold = 0.5;
             let rpkm_threshold_rpk = fit_ok.as_ref().and_then(|_fit| {
                 let rpk_values: Vec<f64> = dup_matrix.rows.iter().map(|r| r.rpk).collect();
@@ -1511,10 +1549,6 @@ fn process_single_bam(
                     rpkm_threshold,
                 )
             });
-
-            let density_path = dr_dir.join(format!("{}_duprateExpDens.png", sample_name));
-            let boxplot_path = dr_dir.join(format!("{}_duprateExpBoxplot.png", sample_name));
-            let histogram_path = dr_dir.join(format!("{}_expressionHist.png", sample_name));
 
             let sample_name_str = sample_name.as_str();
             std::thread::scope(|s| -> Result<()> {
@@ -1652,16 +1686,20 @@ fn process_single_bam(
 
     // === bigWig genome coverage tracks ===
     if let Some(ref gc_result) = count_result.genomecov {
+        let bw_dir = if params.flat_output {
+            outdir.to_path_buf()
+        } else {
+            outdir.join("bigwig")
+        };
         if gc_result.unsorted {
             ui.warn(&format!(
                 "{bam_path} is not coordinate-sorted, so no bigWig tracks were written"
             ));
+            for track in &gc_result.tracks {
+                let name = rna::bigwig::output::track_file_name(&sample_name, track.track);
+                remove_stale_file(&bw_dir.join(name), "bigWig")?;
+            }
         } else {
-            let bw_dir = if params.flat_output {
-                outdir.to_path_buf()
-            } else {
-                outdir.join("bigwig")
-            };
             let tracks = rna::bigwig::write_bigwig_tracks(
                 &bw_dir,
                 &sample_name,
@@ -2059,29 +2097,38 @@ fn write_rseqc_outputs(
         } else {
             outdir.join("rseqc").join("tin")
         };
-        create_out_dir(&rseqc_tin_dir)?;
         let prefix = rseqc_tin_dir
             .join(sample_name)
             .to_string_lossy()
             .to_string();
-        let tin_index = params
-            .tin_index
-            .as_ref()
-            .context("TIN index must exist when TIN accumulator is present")?;
-        let results = accum.into_result(tin_index);
-        rna::rseqc::tin::write_tin(&results, Path::new(&format!("{prefix}.tin.xls")))?;
-        rna::rseqc::tin::write_tin_summary(
-            &results,
-            bam_path,
-            Path::new(&format!("{prefix}.summary.txt")),
-        )?;
-        let p = format!("{prefix}.tin.xls");
-        ui.output_item("TIN", &p);
-        ui.output_detail(&format!(
-            "{} transcripts",
-            format_count(results.len() as u64)
-        ));
-        written.push(("TIN".into(), p));
+        if accums.unsorted {
+            ui.warn(&format!(
+                "{bam_path} is not coordinate-sorted, so TIN was not run"
+            ));
+            for ext in ["tin.xls", "summary.txt"] {
+                remove_stale_file(Path::new(&format!("{prefix}.{ext}")), "TIN output")?;
+            }
+        } else {
+            create_out_dir(&rseqc_tin_dir)?;
+            let tin_index = params
+                .tin_index
+                .as_ref()
+                .context("TIN index must exist when TIN accumulator is present")?;
+            let results = accum.into_result(tin_index);
+            rna::rseqc::tin::write_tin(&results, Path::new(&format!("{prefix}.tin.xls")))?;
+            rna::rseqc::tin::write_tin_summary(
+                &results,
+                bam_path,
+                Path::new(&format!("{prefix}.summary.txt")),
+            )?;
+            let p = format!("{prefix}.tin.xls");
+            ui.output_item("TIN", &p);
+            ui.output_detail(&format!(
+                "{} transcripts",
+                format_count(results.len() as u64)
+            ));
+            written.push(("TIN".into(), p));
+        }
     }
 
     // --- split_bam (BED region classification, e.g. rRNA) ---
@@ -2164,7 +2211,7 @@ fn write_rseqc_outputs(
                     &output_path,
                     params.config.preseq.confidence_level,
                 )?;
-                remove_stale_preseq_output(&skipped_path)?;
+                remove_stale_file(&skipped_path, "preseq output")?;
                 let p = output_path.display().to_string();
                 ui.output_item("preseq", &p);
                 ui.output_detail(&format!("{} extrapolation points", result.curve.len(),));
@@ -2173,7 +2220,7 @@ fn write_rseqc_outputs(
             Err(e) => {
                 ui.warn(&format!("preseq: skipped — {}", e));
                 rna::preseq::write_skipped_output(&skipped_path, &e.to_string())?;
-                remove_stale_preseq_output(&output_path)?;
+                remove_stale_file(&output_path, "preseq output")?;
                 let p = skipped_path.display().to_string();
                 ui.output_item("preseq status", &p);
                 written.push(("preseq status".into(), p));
@@ -2188,31 +2235,47 @@ fn write_rseqc_outputs(
         } else {
             outdir.join("rseqc").join("gene_body_coverage")
         };
-        create_out_dir(&gbc_dir)?;
-        let result = accum.into_result(index);
+        if accums.unsorted {
+            ui.warn(&format!(
+                "{bam_path} is not coordinate-sorted, so geneBody_coverage was not run"
+            ));
+            for ext in ["txt", "r", "curves.png", "curves.svg"] {
+                remove_stale_file(
+                    &gbc_dir.join(format!("{sample_name}.geneBodyCoverage.{ext}")),
+                    "geneBody_coverage output",
+                )?;
+            }
+        } else {
+            create_out_dir(&gbc_dir)?;
+            let result = accum.into_result(index);
 
-        let txt_path = gbc_dir.join(format!("{}.geneBodyCoverage.txt", sample_name));
-        rna::rseqc::gene_body_coverage::write_gene_body_coverage(&result, sample_name, &txt_path)?;
+            let txt_path = gbc_dir.join(format!("{}.geneBodyCoverage.txt", sample_name));
+            rna::rseqc::gene_body_coverage::write_gene_body_coverage(
+                &result,
+                sample_name,
+                &txt_path,
+            )?;
 
-        let prefix = gbc_dir.join(sample_name).display().to_string();
-        let r_path = gbc_dir.join(format!("{}.geneBodyCoverage.r", sample_name));
-        rna::rseqc::gene_body_coverage::write_gene_body_r_script(
-            &result,
-            sample_name,
-            &prefix,
-            &r_path,
-        )?;
+            let prefix = gbc_dir.join(sample_name).display().to_string();
+            let r_path = gbc_dir.join(format!("{}.geneBodyCoverage.r", sample_name));
+            rna::rseqc::gene_body_coverage::write_gene_body_r_script(
+                &result,
+                sample_name,
+                &prefix,
+                &r_path,
+            )?;
 
-        let plot_path = gbc_dir.join(format!("{}.geneBodyCoverage.curves.png", sample_name));
-        rna::rseqc::plots::gene_body_coverage_plot(&result, sample_name, &plot_path)?;
+            let plot_path = gbc_dir.join(format!("{}.geneBodyCoverage.curves.png", sample_name));
+            rna::rseqc::plots::gene_body_coverage_plot(&result, sample_name, &plot_path)?;
 
-        let p = gbc_dir.display().to_string();
-        ui.output_item("gene_body_coverage", &format!("{p}/{sample_name}.*"));
-        ui.output_detail(&format!(
-            "{} transcripts profiled",
-            format_count(result.num_transcripts as u64)
-        ));
-        written.push(("gene_body_coverage".into(), p));
+            let p = gbc_dir.display().to_string();
+            ui.output_item("gene_body_coverage", &format!("{p}/{sample_name}.*"));
+            ui.output_detail(&format!(
+                "{} transcripts profiled",
+                format_count(result.num_transcripts as u64)
+            ));
+            written.push(("gene_body_coverage".into(), p));
+        }
     }
 
     // --- read GC distribution ---
@@ -2260,13 +2323,4 @@ fn write_rseqc_outputs(
 fn create_out_dir(dir: &Path) -> Result<()> {
     std::fs::create_dir_all(dir)
         .with_context(|| format!("Failed to create output directory: {}", dir.display()))
-}
-
-fn remove_stale_preseq_output(path: &Path) -> Result<()> {
-    match std::fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(e)
-            .with_context(|| format!("Failed to remove stale preseq output: {}", path.display())),
-    }
 }

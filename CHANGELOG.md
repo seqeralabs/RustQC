@@ -18,6 +18,8 @@ A default run also takes less than half the time it did in 0.2, even with the ne
   - Output files are now the same whatever `--threads` you use, apart from timestamps.
 - Building from source
   - `cargo install rustqc` now needs Rust 1.99 or newer, and no longer needs cmake, a C++ compiler, htslib or fontconfig.
+- `--json-summary` takes its path after `=`
+  - Write `--json-summary=summary.json` or `-j=summary.json`. In 0.2, `-j a.bam b.bam` took the first BAM file as the summary path and overwrote it.
 
 ### New features
 
@@ -97,6 +99,12 @@ A default run also takes less than half the time it did in 0.2, even with the ne
 - File names with quotes or backslashes no longer break the generated R scripts, and the Qualimap report HTML-escapes them ([#254])
   - `--sample-name` rejects an empty name, `.`, `..`, and names containing `/` or `\`.
 - `--tin-seed` and `tin.seed` never changed the output, because TIN is deterministic. They are still accepted, but the flag is now hidden ([#258])
+- Unknown config keys give a warning, and `--paired=false` / `--flat-output=false` override the config file ([#280])
+- An empty BAM, or `--paired` on single-end reads, no longer fails the whole sample ([#273])
+- Biotype outputs are written when the featureCounts counts and summary files are turned off ([#277])
+- preseq writes `preseq_skipped.txt` where upstream preseq gives an error, instead of a curve of `NaN` values, and `defects: true` now works ([#275])
+- Unsorted BAM files are detected: TIN, `geneBody_coverage` and bigWig are skipped with a warning instead of giving wrong numbers, and `samtools stats` reports `is sorted: 0` ([#274])
+- The alignment format is read from the file contents, not the extension ([#283])
 
 ### Installation and performance
 
@@ -116,6 +124,12 @@ A default run also takes less than half the time it did in 0.2, even with the ne
   - Work is split between threads by the number of reads on each chromosome rather than its length, and the unmapped reads are read alongside the rest instead of afterwards.
   - TIN and `geneBody_coverage` share one pass over the reads, and `samtools stats`, Qualimap and the per-read lookups do less work for each read.
   - The three bigWig files are written at the same time, and the threads' results are combined in parallel.
+- Docker image labels and tags ([#281])
+  - Images carry OCI labels for their source repository and version.
+  - Each release is also tagged without the `v` prefix (`1.0.0`, alongside `v1.0.0`, `1.0`, `1` and `latest`). The AVX2, AVX-512 and SVE images get the same version tags with their suffix, for example `1.0.0-avx2` and `1-avx2`.
+  - The crate on crates.io no longer includes the benchmark scripts.
+- Less memory with many reads whose mate is unmapped, as in STAR's `--outSAMunmapped Within` output ([#278])
+- Qualimap uses far less memory on BAM files without `NH` tags, such as BWA or Bowtie 2 output ([#276])
 
 [#97]: https://github.com/seqeralabs/RustQC/issues/97
 [#101]: https://github.com/seqeralabs/RustQC/pull/101
@@ -175,6 +189,15 @@ A default run also takes less than half the time it did in 0.2, even with the ne
 [#265]: https://github.com/seqeralabs/RustQC/pull/265
 [#266]: https://github.com/seqeralabs/RustQC/pull/266
 [#268]: https://github.com/seqeralabs/RustQC/pull/268
+[#273]: https://github.com/seqeralabs/RustQC/issues/273
+[#274]: https://github.com/seqeralabs/RustQC/issues/274
+[#275]: https://github.com/seqeralabs/RustQC/issues/275
+[#276]: https://github.com/seqeralabs/RustQC/issues/276
+[#277]: https://github.com/seqeralabs/RustQC/issues/277
+[#278]: https://github.com/seqeralabs/RustQC/issues/278
+[#280]: https://github.com/seqeralabs/RustQC/issues/280
+[#281]: https://github.com/seqeralabs/RustQC/issues/281
+[#283]: https://github.com/seqeralabs/RustQC/issues/283
 
 ## [Version 0.2.1](https://github.com/seqeralabs/RustQC/releases/tag/v0.2.1) - 2026-04-09
 

@@ -59,12 +59,28 @@ all files directly to the output directory instead.
   - `sample.preseq_skipped.txt` Status when the estimator rejects the analysis
 </FileTree>
 
-When the estimator rejects an analysis (for example, too few distinct molecules
-or a failed Good-Toulmin check), RustQC keeps the warning and writes only
+When the estimator rejects an analysis, RustQC keeps the warning and writes only
 `<sample>.preseq_skipped.txt`, with `STATUS` and `REASON` columns and one
 `skipped` row. It does not write a complexity curve or substitute numeric
 predictions. MultiQC 1.35 ignores this status file; header-only complexity
 tables can instead fail in that version's Preseq module.
+
+The estimator rejects a sample in these cases. All but the first are cases where
+`preseq lc_extrap` v3.2.0 exits with an error.
+
+- Fewer than 10 distinct fragments.
+- A negative Good-Toulmin 2x estimate, which means the library saturates before
+  twice the observed depth.
+- Fewer than 4 usable terms: for some count from 1 to 4, no fragment was seen
+  exactly that many times, or `max_terms` is below 4.
+- Fewer than `n_bootstraps` bootstrap replicates give a stable curve within
+  `100 × n_bootstraps` draws.
+- With `n_bootstraps: 0` (Preseq's `-Q`), the observed histogram gives no stable
+  curve.
+
+`defects: true` works like Preseq's `-D`. It extrapolates with all usable terms
+and keeps every bootstrap replicate without the stability check, so the last two
+cases give a curve instead. That curve can be unreliable.
 
 After a successful enabled rerun in the same output layout, only the current
 artifact remains for that sample: a skipped estimate removes the previous curve,
@@ -88,8 +104,8 @@ always zeros (representing zero sequencing depth). Columns:
 | `UPPER_0.95CI`      | Upper bound of the 95% confidence interval           |
 
 The confidence level (default 95%) is configurable. Values are formatted to 1
-decimal place. Confidence interval values may be `-` when the bootstrap
-produces undefined results (typically at very high extrapolation depths).
+decimal place. With `n_bootstraps: 0` there are no bootstrap replicates, so the
+confidence interval columns are `-`.
 
 Example:
 

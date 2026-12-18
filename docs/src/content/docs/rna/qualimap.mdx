@@ -59,7 +59,7 @@ are placed directly under the output directory.
 
 <FileTree>
 - qualimap/
-  - qualimapReport.html Self-contained HTML report
+  - qualimapReport.html HTML report (charts from `images_qualimapReport/`)
   - `rnaseq_qc_results.txt` Qualimap-compatible QC report
   - `raw_data_qualimapReport/`
     - `coverage_profile_along_genes_(total).txt` Coverage profile (all genes)
@@ -292,10 +292,10 @@ produced by Qualimap's HTML report:
 
 **File:** `qualimapReport.html`
 
-A self-contained HTML report matching Qualimap's layout and styling, including
-all six chart images, summary tables, and a sidebar table of contents.
-The report uses embedded CSS and base64-encoded assets so it can be viewed
-in any browser without external dependencies.
+An HTML report matching Qualimap's layout and styling, with all six chart
+images, summary tables, and a sidebar table of contents. The CSS and logo are
+embedded in the file; the charts load from `images_qualimapReport/`, so keep
+that folder next to the report when you move or share it.
 
 <a href={`${base}examples/qualimap/qualimapReport.html`} target="_blank">
   View an example HTML report
@@ -356,6 +356,11 @@ QC-fail records are not skipped: every mapped record with an NH tag of at most
 1 (or none) is counted. Proper pairs are grouped by read name, as Qualimap does
 with its name-sorted input. A group of exactly two records is one fragment, and
 Qualimap skips any other group, for example a pair plus a supplementary record.
+A pair is counted as soon as both mates are read, unless an SA tag says a
+supplementary record will follow. Without NH tags (BWA, Bowtie 2), secondary
+records also join their pair's group, and nothing on the pair says they exist.
+If a BAM has such secondary records, RustQC reads it a second time for Qualimap
+and keeps every pair in memory until the end, which takes more time and memory.
 
 <Aside type="note" title="Junction motifs with the same count">
 Qualimap lists tied junction motifs in the order of its internal `HashMap`,

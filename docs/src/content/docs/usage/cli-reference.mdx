@@ -32,9 +32,13 @@ With no `--tools`, every tool runs and `--gtf` is required.
 #### `<INPUT>...`
 
 One or more paths to **coordinate-sorted**, duplicate-marked alignment files.
-Accepted formats are **SAM**, **BAM**, and **CRAM**. A BAM/CRAM index
-(`.bai` / `.csi`) enables multi-threaded processing; without one, RustQC
-falls back to a single counting thread.
+Accepted formats are **SAM**, **BAM**, and **CRAM**, detected from the file
+contents, not the name. Each input must be a regular file: RustQC reads it more
+than once, so a pipe or process substitution does not work. A BAM/CRAM index
+(`.bai` / `.csi` / `.crai`) enables multi-threaded processing; without one, and
+always for SAM, RustQC falls back to a single counting thread. On unsorted input, RustQC skips TIN,
+geneBody_coverage and the bigWig tracks with a warning, and the `samtools stats`
+file says `is sorted: 0` and has no `COV` or `GCD` section, as with samtools.
 
 Multiple files can be passed and will be processed in parallel, with each file
 producing its own set of output files. Threads are divided evenly among
@@ -146,10 +150,14 @@ See [bigWig](../../rna/bigwig/) for details.
   correct value.
 </Aside>
 
-#### `-p, --paired`
+#### `-p, --paired[=BOOL]`
 
 Enable paired-end mode. When set, read pairs are counted as a single fragment.
 Both mates must overlap the gene for the pair to be assigned.
+
+`--paired=false` (or `-p=false`) turns off `paired: true` from a
+[configuration file](../../usage/configuration/). A value needs the `=`, so
+`--paired sample.bam` still reads `sample.bam` as an input.
 
 **Default:** single-end mode
 
@@ -248,7 +256,7 @@ identically-named outputs.
 rustqc rna sample.markdup.sorted.bam --gtf genes.gtf --sample-name sample
 ```
 
-#### `--flat-output`
+#### `--flat-output[=BOOL]`
 
 Write all output files directly into the output directory instead of organizing
 them into subdirectories. By default, RustQC creates `dupradar/`,
@@ -259,14 +267,16 @@ several input alignments: each report still goes in its own `<sample>.qualimap/`
 directory, even in flat mode.
 
 This can also be set in the [configuration file](../../usage/configuration/) under
-the `rna:` section as `flat_output: true`.
+the `rna:` section as `flat_output: true`. `--flat-output=false` turns that off.
 
 **Default:** `false` (nested subdirectories)
 
-#### `-j, --json-summary [<PATH>]`
+#### `-j, --json-summary[=<PATH>]`
 
-Write a JSON summary of all QC results to the specified path. If no path is
-given, the summary is written to stdout. Use `"-"` explicitly for stdout.
+Write a JSON summary of all QC results. Give the path with `=`, for example
+`--json-summary=summary.json` or `-j=summary.json`. With no path, the summary is
+written to `rustqc_summary.json` in the output directory. Use `-j=-` to write it
+to stdout.
 
 #### `-c, --config <PATH>`
 

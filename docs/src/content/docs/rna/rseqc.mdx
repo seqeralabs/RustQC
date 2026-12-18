@@ -571,6 +571,9 @@ TIN is particularly useful for:
 | `{stem}.tin.xls`     | Per-transcript TIN scores (TSV: geneID, chrom, tx_start, tx_end, TIN)  |
 | `{stem}.summary.txt` | Summary statistics: mean, median, and standard deviation of TIN scores |
 
+TIN needs coordinate-sorted input, as `tin.py` does. If a read is out of order,
+RustQC writes no TIN files for that input and shows a warning.
+
 ### TIN scores file
 
 The `{stem}.tin.xls` file is a tab-separated file with one row per transcript:
@@ -811,7 +814,9 @@ Each transcript's exonic bases are reduced to 100 percentile positions using
 the same interpolation as RSeQC's `mystat.percentile_list`, coverage is counted
 at those positions, and reverse-strand transcripts are flipped so bin 1 is
 always the 5' end. Transcripts shorter than 100 bp are skipped, matching
-RSeQC's `--minimum_length` default.
+RSeQC's `--minimum_length` default. Like TIN, geneBody_coverage needs
+coordinate-sorted input: on unsorted input RustQC writes none of its files and
+shows a warning.
 
 `geneBody_coverage.py` counts coverage with pysam's `pileup()`, like `tin.py`,
 and RustQC applies the same pileup rules as for [TIN](#compatibility): reads

@@ -187,7 +187,11 @@ pub fn write_stats(result: &BamStatResult, output_path: &Path) -> Result<()> {
     )?;
     sn_no_comment(&mut out, "filtered sequences:", 0_u64)?;
     sn_no_comment(&mut out, "sequences:", sequences)?;
-    sn(&mut out, "is sorted:", 1_u64, "sorted by coordinate")?;
+    if result.is_sorted {
+        sn(&mut out, "is sorted:", 1_u64, "sorted by coordinate")?;
+    } else {
+        sn(&mut out, "is sorted:", 0_u64, "not sorted by coordinate")?;
+    }
     sn_no_comment(&mut out, "1st fragments:", result.first_fragments)?;
     sn_no_comment(&mut out, "last fragments:", result.last_fragments)?;
     sn_no_comment(&mut out, "reads mapped:", sequences - result.stats_unmapped)?;
@@ -394,11 +398,13 @@ pub fn write_stats(result: &BamStatResult, output_path: &Path) -> Result<()> {
     // IC — indels per cycle
     write_indel_cycle(&mut out, &result.ic)?;
 
-    // COV — coverage distribution
-    write_coverage_dist(&mut out, &result.cov_hist)?;
+    if result.is_sorted {
+        // COV — coverage distribution
+        write_coverage_dist(&mut out, &result.cov_hist)?;
 
-    // GCD — GC-depth
-    write_gc_depth(&mut out, &result.gcd_bins, avg_read_len as f32)?;
+        // GCD — GC-depth
+        write_gc_depth(&mut out, &result.gcd_bins, avg_read_len as f32)?;
+    }
 
     out.flush()?;
     debug!("Wrote samtools stats output to {}", output_path.display());
@@ -954,6 +960,66 @@ mod tests {
     use crate::rna::bam::{self, Read as BamRead};
     use crate::rna::rseqc::accumulators::BamStatAccum;
     use std::io::Read;
+    fn stats_lines(records: impl Iterator<Item = bam::Record>) -> Vec<String> {
+        let mut accum = BamStatAccum::default();
+        for record in records {
+            accum.process_read(&record, 30);
+        }
+        let tmp_path = std::env::temp_dir().join(format!(
+            "rustqc_test_stats_lines_{}_{:?}.txt",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        write_stats(&accum.into_result(), &tmp_path).unwrap();
+        let contents = std::fs::read_to_string(&tmp_path).unwrap();
+        let _ = std::fs::remove_file(&tmp_path);
+        contents.lines().map(str::to_string).collect()
+    }
+
+    /// samtools only checks the order within a contig, and on unsorted input
+    /// writes `is sorted: 0` and leaves out COV and GCD (and their comments).
+    #[test]
+    fn test_stats_unsorted_input_drops_cov_and_gcd() {
+        let mut reader = bam::Reader::from_path("tests/data/test.bam").unwrap();
+        let mut records = Vec::new();
+        let mut record = bam::Record::new();
+        while let Some(res) = reader.read(&mut record) {
+            res.unwrap();
+            records.push(record.clone());
+        }
+        let sorted = stats_lines(records.clone().into_iter());
+        assert!(sorted.contains(&"SN\tis sorted:\t1\t# sorted by coordinate".to_string()));
+
+        // chr2 before chr1: each contig is still in order, so still sorted.
+        let tids: Vec<i32> = records.iter().map(|r| r.tid()).collect();
+        let first_chr2 = tids.iter().position(|&t| t == 1).unwrap();
+        let mut swapped = records[first_chr2..].to_vec();
+        swapped.extend_from_slice(&records[..first_chr2]);
+        let swapped = stats_lines(swapped.into_iter());
+        assert!(swapped.iter().any(|l| l.starts_with("SN\tis sorted:\t1")));
+        assert!(swapped.iter().any(|l| l.starts_with("COV\t")));
+
+        let unsorted = stats_lines(records.into_iter().rev());
+        assert!(unsorted.contains(&"SN\tis sorted:\t0\t# not sorted by coordinate".to_string()));
+        let cov_or_gcd = |l: &&String| {
+            ["COV", "GCD", "# COV", "# GC-depth"]
+                .iter()
+                .any(|p| l.starts_with(p))
+        };
+        let other = |lines: &[String]| -> Vec<String> {
+            lines
+                .iter()
+                .filter(|l| !cov_or_gcd(l) && !l.starts_with("SN\tis sorted:"))
+                .cloned()
+                .collect()
+        };
+        assert!(
+            !unsorted.iter().any(|l| cov_or_gcd(&l)),
+            "COV or GCD written"
+        );
+        assert_eq!(other(&unsorted), other(&sorted));
+    }
+
     #[test]
     fn test_stats_sn_format() {
         let mut reader =

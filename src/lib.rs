@@ -10,7 +10,7 @@
 //!
 //! ```toml
 //! [dependencies]
-//! rustqc = "0.2"
+//! rustqc = "1"
 //! ```
 //!
 //! The library uses [noodles](https://crates.io/crates/noodles) for BAM/SAM/CRAM I/O
@@ -20,7 +20,6 @@
 //!
 //! - [`gtf`] — GTF gene-annotation parsing into [`gtf::Gene`] / [`gtf::Transcript`] / [`gtf::Exon`].
 //! - [`config`] — configuration types that mirror the CLI's YAML config file.
-//! - [`summary`] — serializable types for the JSON run summary.
 //! - [`rna`] — the RNA-Seq analysis modules:
 //!   - [`rna::dupradar`], [`rna::featurecounts`], [`rna::qualimap`],
 //!     [`rna::bigwig`], [`rna::preseq`], [`rna::rseqc`].
@@ -39,14 +38,15 @@
 //! Some items are `pub` only so the `rustqc` binary and the integration
 //! tests can reach them, and are hidden from these docs: the BAM
 //! compatibility layer (`rna::bam`), the single-pass counting loop and the
-//! per-read accumulators that feed it, and the `io` and `cpu` helpers.
+//! per-read accumulators that feed it, the JSON run summary types
+//! (`summary`; the JSON file's format is the stable interface), and the
+//! `io` and `cpu` helpers.
 //! Hidden items are **not** covered by semver and can change in any
 //! release.
 //!
 //! The full single-pass RNA-Seq pipeline (the `run_rna` orchestrator that
 //! the binary uses) is not exposed as a library entry point; library
-//! consumers drive individual analyses themselves. See issue
-//! [#72](https://github.com/seqeralabs/RustQC/issues/72).
+//! consumers drive individual analyses themselves.
 //!
 //! # Examples
 //!
@@ -80,6 +80,7 @@ pub mod gtf;
 #[doc(hidden)]
 pub mod io;
 pub mod rna;
+#[doc(hidden)]
 pub mod summary;
 
 /// Library strandedness protocol.

@@ -32,7 +32,8 @@ cargo fmt                # auto-format
 cargo fmt --check        # check only (CI uses this)
 
 # Lint (enforced in CI — default clippy, warnings are errors)
-cargo clippy -- -D warnings
+cargo clippy --all-targets -- -D warnings
+RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --lib   # docs.rs build, no broken links
 
 # Pre-commit hooks (runs fmt --check + clippy + file hygiene)
 # Install: brew install prek (or cargo install prek)
@@ -130,6 +131,8 @@ tests/
   data/                — Test BAM/GTF input files
   expected/            — R-generated reference outputs
   create_test_data.R   — R script to regenerate test data + references
+  create_*_test_data.sh — regenerate upstream-tool parity fixtures (bigwig, split_bam,
+                         gene_body_pileup, qualimap_sa)
 scripts/
   benchmark_per_tool.py — per-tool speed/memory benchmark (docs: usage/performance)
   benchmark_all.py      — whole benchmark on one Linux node: RustQC, scaling and upstream tools, resumable
@@ -264,7 +267,7 @@ GitHub Actions (`.github/workflows/ci.yml`) runs on push to `main` and all PRs:
 
 1. **Test** (matrix: `linux-x86_64`, `linux-x86_64-v3`, `macos-aarch64`) — `cargo build --release`, then `cargo test --release`
 2. **Formatting** — `cargo fmt --check`
-3. **Clippy** — `cargo clippy -- -D warnings`
+3. **Clippy** — `cargo clippy --all-targets -- -D warnings`, then `cargo doc --no-deps --lib` with `RUSTDOCFLAGS=-D warnings`
 4. **MSRV check** — `cargo check` on the toolchain in `rust-version` (`Cargo.toml`)
 5. **Security audit** — `cargo audit`
 
@@ -272,10 +275,11 @@ All five must pass. Actions are pinned by commit hash (`dtolnay/rust-toolchain`,
 
 ## Release Process
 
-Releases are triggered via **workflow dispatch** (GitHub Actions UI or `gh workflow run release`).
+Releases are triggered via **workflow dispatch** on `main` (GitHub Actions UI or `gh workflow run release`);
+the workflow refuses to release from any other branch.
 The workflow (`.github/workflows/release.yml`) does the following:
 
-1. Reads the version from `Cargo.toml` and validates it matches `Cargo.lock`.
+1. Reads the version from `Cargo.toml` and validates it matches `Cargo.lock` and has no tag yet.
 2. Builds all binary variants (8 targets) and Docker images (baseline + 3 SIMD).
 3. Only after all builds pass: creates a git tag, GitHub release (with changelog from `CHANGELOG.md`), and uploads binary artifacts.
 4. Publishes to crates.io as the final step.
@@ -289,7 +293,8 @@ To prepare a release:
    `scripts/benchmark_per_tool.py --keep-warmup-output` with the release build
    and update `docs/src/data/per-tool-benchmarks.json` from its results. Then run
    `scripts/update_docs_plots.py WORKDIR/out_warmup`, so every RustQC plot in the docs
-   comes from the release, and look over the tool pages.
+   and the example Qualimap report (`docs/public/examples/qualimap/`) come from the
+   release, and look over the tool pages.
 5. Whole-workflow benchmark (on AWS, about 16 hours), from the release commit:
    - Start a Seqera Studio (VS Code image) on an AWS Cloud compute environment with
      an `m5d.8xlarge` (32 vCPUs, local NVMe SSDs), clone RustQC at the release commit.
@@ -315,6 +320,7 @@ To prepare a release:
 | `noodles`              | BAM/SAM/CRAM file I/O (pure Rust)     |
 | `plotters`             | Chart generation (PNG + SVG)          |
 | `serde`                | YAML config deserialization           |
+| `serde_ignored`        | Warnings for unknown config keys      |
 | `anyhow`               | Error handling                        |
 | `log`                  | Logging facade                        |
 | `env_logger`           | Log output backend                    |

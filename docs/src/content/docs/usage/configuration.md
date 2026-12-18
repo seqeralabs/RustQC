@@ -12,7 +12,9 @@ rustqc rna sample.bam --gtf genes.gtf -p -c config.yaml -o results/
 ```
 
 All sections and fields are optional. Missing fields use their default values.
-Unknown fields are silently ignored, so config files remain forward-compatible.
+Unknown fields are ignored with a warning that names the full key (for example
+`Ignoring unknown config key 'rna.tin.enabeld'`), so a typo does not pass
+unnoticed and config files written for newer versions still load.
 
 The configuration file mirrors the CLI subcommand hierarchy. All RNA-Seq QC
 settings live under a top-level `rna:` key, matching the `rustqc rna` subcommand.
@@ -202,7 +204,7 @@ rna:
 
   # Output settings
   sample_name: "MySample" # Override BAM-derived sample name for output filenames
-  flat_output: false # Set to true to skip subdirectories (Qualimap still uses <sample>.qualimap/ with several inputs)
+  flat_output: false # Set to true to skip subdirectories (Qualimap still uses <sample>.qualimap/ with several inputs); CLI --flat-output[=BOOL]
 
   # dupRadar output toggles
   dupradar:
@@ -335,8 +337,9 @@ fragment.
 
 **Default:** `false` (single-end mode)
 
-This can also be set via the `-p` / `--paired` CLI flag. If either the CLI flag
-or the config file value is `true`, paired-end mode is enabled.
+This can also be set via the `-p` / `--paired` CLI flag, which takes precedence
+over the config file value: `--paired=false` turns off `paired: true` from the
+config file.
 
 ```yaml
 rna:
@@ -713,12 +716,12 @@ rna:
     enabled: true
     max_extrap: 10000000000 # Maximum extrapolation depth (default: 1e10)
     step_size: 1000000 # Step size between extrapolation points (default: 1e6)
-    n_bootstraps: 100 # Bootstrap replicates for confidence intervals (default: 100)
+    n_bootstraps: 100 # Bootstrap replicates for confidence intervals; 0 = no CIs (default: 100)
     confidence_level: 0.95 # CI confidence level (default: 0.95)
-    seed: 408 # Random seed for reproducibility (default: 408, matching upstream preseq)
+    seed: 408 # Random seed for reproducibility, 0 to 4294967295 (default: 408, matching upstream preseq)
     max_terms: 100 # Maximum terms in power series (default: 100)
     max_segment_length: 100000000 # Max merged PE fragment length in bp (default: 1e8)
-    defects: false # Use defects model for problematic histograms (default: false)
+    defects: false # Skip the stability tests, like preseq -D (default: false)
 ```
 
 Only needs BAM fragment info (no annotation required). The `max_extrap`,
