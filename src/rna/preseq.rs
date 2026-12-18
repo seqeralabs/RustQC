@@ -1046,8 +1046,13 @@ pub fn estimate_complexity(
         .iter()
         .enumerate()
         .map(|(i, &target)| {
-            let mut vals = bootstrap_curves[i].clone();
-            // Defects mode keeps NaN replicates, which partial_cmp cannot order.
+            // Defects mode can give NaN replicates. Their sign bit, and so their
+            // total_cmp order, differs between x86 and aarch64.
+            let mut vals: Vec<f64> = bootstrap_curves[i]
+                .iter()
+                .copied()
+                .filter(|v| !v.is_nan())
+                .collect();
             vals.sort_by(f64::total_cmp);
             (
                 target,

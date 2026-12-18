@@ -373,7 +373,8 @@ fn run_rna(args: cli::RnaArgs, ui: &Ui) -> Result<()> {
     );
 
     // Resolve effective stranded/paired early for display (config loaded above)
-    let stranded_set = args.stranded.is_some() || config.stranded.is_some();
+    let stranded_from_cli = args.stranded.is_some();
+    let stranded_from_config = config.stranded.is_some();
     let effective_stranded = args
         .stranded
         .or(config.stranded)
@@ -816,9 +817,14 @@ fn run_rna(args: cli::RnaArgs, ui: &Ui) -> Result<()> {
                         .and_then(|s| s.to_str())
                         .unwrap_or(bam_path);
                     let line1 = "Strandedness mismatch detected!".to_string();
-                    let line2 = if stranded_set {
+                    let line2 = if stranded_from_cli {
                         format!(
                             "{bam_name} - you specified '--stranded {effective_stranded}' \
+                             but infer_experiment suggests '{inferred}'"
+                        )
+                    } else if stranded_from_config {
+                        format!(
+                            "{bam_name} - the config file sets 'stranded: {effective_stranded}' \
                              but infer_experiment suggests '{inferred}'"
                         )
                     } else {
@@ -1511,6 +1517,26 @@ fn process_single_bam(
         if any_plot && !any_expressed {
             ui.warn("Skipping dupRadar plots: no reads were counted on any gene");
         }
+        let density_path = dr_dir.join(format!("{}_duprateExpDens.png", sample_name));
+        let boxplot_path = dr_dir.join(format!("{}_duprateExpBoxplot.png", sample_name));
+        let histogram_path = dr_dir.join(format!("{}_expressionHist.png", sample_name));
+        for (skipped, path) in [
+            (
+                config.dupradar.density_scatter_plot && (!any_expressed || fit_ok.is_none()),
+                &density_path,
+            ),
+            (config.dupradar.boxplot && !any_expressed, &boxplot_path),
+            (
+                config.dupradar.expression_histogram && !any_expressed,
+                &histogram_path,
+            ),
+        ] {
+            if skipped {
+                for ext in ["png", "svg"] {
+                    remove_stale_file(&path.with_extension(ext), "dupRadar plot")?;
+                }
+            }
+        }
 
         if any_plot && any_expressed {
             let rpkm_threshold = 0.5;
@@ -1523,10 +1549,6 @@ fn process_single_bam(
                     rpkm_threshold,
                 )
             });
-
-            let density_path = dr_dir.join(format!("{}_duprateExpDens.png", sample_name));
-            let boxplot_path = dr_dir.join(format!("{}_duprateExpBoxplot.png", sample_name));
-            let histogram_path = dr_dir.join(format!("{}_expressionHist.png", sample_name));
 
             let sample_name_str = sample_name.as_str();
             std::thread::scope(|s| -> Result<()> {
