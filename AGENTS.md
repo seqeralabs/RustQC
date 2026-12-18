@@ -320,6 +320,7 @@ To prepare a release:
 | `noodles`              | BAM/SAM/CRAM file I/O (pure Rust)     |
 | `plotters`             | Chart generation (PNG + SVG)          |
 | `serde`                | YAML config deserialization           |
+| `serde_ignored`        | Warnings for unknown config keys      |
 | `anyhow`               | Error handling                        |
 | `log`                  | Logging facade                        |
 | `env_logger`           | Log output backend                    |

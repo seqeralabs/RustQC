@@ -44,6 +44,7 @@ plotters-svg = "0.3"
 # Configuration
 serde = { version = "1", features = ["derive"] }
 serde_yaml_ng = "0.10"
+serde_ignored = "0.1"
 dirs = "7"
 
 # Interval trees

@@ -146,10 +146,14 @@ See [bigWig](../../rna/bigwig/) for details.
   correct value.
 </Aside>
 
-#### `-p, --paired`
+#### `-p, --paired[=BOOL]`
 
 Enable paired-end mode. When set, read pairs are counted as a single fragment.
 Both mates must overlap the gene for the pair to be assigned.
+
+`--paired=false` (or `-p=false`) turns off `paired: true` from a
+[configuration file](../../usage/configuration/). A value needs the `=`, so
+`--paired sample.bam` still reads `sample.bam` as an input.
 
 **Default:** single-end mode
 
@@ -248,7 +252,7 @@ identically-named outputs.
 rustqc rna sample.markdup.sorted.bam --gtf genes.gtf --sample-name sample
 ```
 
-#### `--flat-output`
+#### `--flat-output[=BOOL]`
 
 Write all output files directly into the output directory instead of organizing
 them into subdirectories. By default, RustQC creates `dupradar/`,
@@ -259,7 +263,7 @@ several input alignments: each report still goes in its own `<sample>.qualimap/`
 directory, even in flat mode.
 
 This can also be set in the [configuration file](../../usage/configuration/) under
-the `rna:` section as `flat_output: true`.
+the `rna:` section as `flat_output: true`. `--flat-output=false` turns that off.
 
 **Default:** `false` (nested subdirectories)
 

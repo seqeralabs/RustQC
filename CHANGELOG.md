@@ -99,6 +99,13 @@ A default run also takes less than half the time it did in 0.2, even with the ne
 - File names with quotes or backslashes no longer break the generated R scripts, and the Qualimap report HTML-escapes them ([#254])
   - `--sample-name` rejects an empty name, `.`, `..`, and names containing `/` or `\`.
 - `--tin-seed` and `tin.seed` never changed the output, because TIN is deterministic. They are still accepted, but the flag is now hidden ([#258])
+- Config files and the command line ([#280])
+  - Unknown keys in a config file give a warning with the full key name, for example `rna.tin.enabeld`. Before, they were ignored without a word.
+  - `--paired=false` and `--flat-output=false` turn off `paired` and `flat_output` set in a config file.
+  - Several input files with the same name are rejected before the GTF is read, not after.
+  - The strandedness warning only mentions `--stranded` when you set it.
+  - The featureCounts header records the command line exactly as it was run.
+  - GTF errors give the line number.
 
 ### Installation and performance
 
@@ -181,6 +188,7 @@ A default run also takes less than half the time it did in 0.2, even with the ne
 [#265]: https://github.com/seqeralabs/RustQC/pull/265
 [#266]: https://github.com/seqeralabs/RustQC/pull/266
 [#268]: https://github.com/seqeralabs/RustQC/pull/268
+[#280]: https://github.com/seqeralabs/RustQC/issues/280
 [#281]: https://github.com/seqeralabs/RustQC/issues/281
 
 ## [Version 0.2.1](https://github.com/seqeralabs/RustQC/releases/tag/v0.2.1) - 2026-04-09

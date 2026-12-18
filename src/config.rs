@@ -87,7 +87,8 @@ pub struct RnaConfig {
     /// Enable paired-end mode.
     ///
     /// When `true`, read pairs are counted as a single fragment.
-    /// The CLI `-p` / `--paired` flag takes precedence over this setting.
+    /// The CLI `-p` / `--paired[=BOOL]` flag takes precedence over this setting,
+    /// so `--paired=false` turns it off.
     /// **Default:** `false` (single-end mode).
     #[serde(default)]
     pub paired: Option<bool>,
@@ -105,8 +106,7 @@ pub struct RnaConfig {
     /// By default (`false`), output files are organised into subdirectories by
     /// tool: `dupradar/`, `featurecounts/`, and `rseqc/{tool}/`. When `true`,
     /// all files are written directly to the output directory (legacy behaviour).
-    /// The CLI `--flat-output` flag enables flat output regardless of this
-    /// setting (either source being `true` produces flat output).
+    /// The CLI `--flat-output[=BOOL]` flag takes precedence over this setting.
     #[serde(default)]
     pub flat_output: bool,
 
@@ -1253,14 +1253,16 @@ fn user_config_candidates(
 /// overrides only the leaf fields it explicitly sets, preserving sibling
 /// fields from lower-priority files.
 ///
-/// Returns the merged config together with the list of files that were loaded
-/// (for diagnostic logging).
+/// Returns the merged config, the list of files that were loaded (for
+/// diagnostic logging), and the dotted paths of keys that matched no setting
+/// (such as `rna.tin.enabeld`), which are ignored so the caller can warn.
+#[allow(clippy::type_complexity)]
 pub fn load_merged_config(
     cli_config: Option<&str>,
-) -> Result<(Config, Vec<(PathBuf, &'static str)>)> {
+) -> Result<(Config, Vec<(PathBuf, &'static str)>, Vec<String>)> {
     let paths = collect_config_paths(cli_config);
     if paths.is_empty() {
-        return Ok((Config::default(), vec![]));
+        return Ok((Config::default(), vec![], vec![]));
     }
 
     let mut merged = Value::Mapping(serde_yaml_ng::Mapping::new());
@@ -1272,13 +1274,15 @@ pub fn load_merged_config(
         deep_merge(&mut merged, layer);
     }
 
+    let mut unknown_keys = Vec::new();
     let config: Config =
-        serde_yaml_ng::from_value(merged).context("Failed to deserialize merged configuration")?;
+        serde_ignored::deserialize(merged, |path| unknown_keys.push(path.to_string()))
+            .context("Failed to deserialize merged configuration")?;
     config.rna.validate_chromosome_mapping().with_context(|| {
         let files: Vec<String> = paths.iter().map(|(p, _)| p.display().to_string()).collect();
         format!("Invalid configuration (from {})", files.join(", "))
     })?;
-    Ok((config, paths))
+    Ok((config, paths, unknown_keys))
 }
 
 /// Most points (preseq) or bins (inner_distance) a parameter range may ask for.

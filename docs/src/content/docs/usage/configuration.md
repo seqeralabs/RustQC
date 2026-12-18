@@ -12,7 +12,9 @@ rustqc rna sample.bam --gtf genes.gtf -p -c config.yaml -o results/
 ```
 
 All sections and fields are optional. Missing fields use their default values.
-Unknown fields are silently ignored, so config files remain forward-compatible.
+Unknown fields are ignored with a warning that names the full key (for example
+`Ignoring unknown config key 'rna.tin.enabeld'`), so a typo does not pass
+unnoticed and config files written for newer versions still load.
 
 The configuration file mirrors the CLI subcommand hierarchy. All RNA-Seq QC
 settings live under a top-level `rna:` key, matching the `rustqc rna` subcommand.
@@ -202,7 +204,7 @@ rna:
 
   # Output settings
   sample_name: "MySample" # Override BAM-derived sample name for output filenames
-  flat_output: false # Set to true to skip subdirectories (Qualimap still uses <sample>.qualimap/ with several inputs)
+  flat_output: false # Set to true to skip subdirectories (Qualimap still uses <sample>.qualimap/ with several inputs); CLI --flat-output[=BOOL]
 
   # dupRadar output toggles
   dupradar:
@@ -335,8 +337,9 @@ fragment.
 
 **Default:** `false` (single-end mode)
 
-This can also be set via the `-p` / `--paired` CLI flag. If either the CLI flag
-or the config file value is `true`, paired-end mode is enabled.
+This can also be set via the `-p` / `--paired` CLI flag, which takes precedence
+over the config file value: `--paired=false` turns off `paired: true` from the
+config file.
 
 ```yaml
 rna:

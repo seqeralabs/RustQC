@@ -909,13 +909,14 @@ fn test_single_input_qualimap_keeps_flat_layout() {
 #[test]
 fn test_duplicate_bam_stems_rejected() {
     let bin = rustqc_binary();
+    // A missing GTF shows the stems are checked before the annotation is read.
     let output = Command::new(&bin)
         .args([
             "rna",
             "tests/data/test.bam",
             "tests/data/test.bam",
             "--gtf",
-            "tests/data/test.gtf",
+            "tests/data/missing.gtf",
             "--outdir",
             "tests/output_dup_stems",
         ])
@@ -929,7 +930,7 @@ fn test_duplicate_bam_stems_rejected() {
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("duplicate") || stderr.contains("Duplicate"),
+        stderr.contains("Duplicate BAM file stem 'test'"),
         "Error message should mention duplicate stems, got:\n{}",
         stderr
     );
@@ -2937,7 +2938,7 @@ fn test_no_genic_reads_with_wrong_strand_is_assignment_failure() {
 // ===================================================================
 
 /// Replace the output directory echoed in some files with `OUT`, and blank the
-/// parts that legitimately differ between the two runs: the `-t N` echoed in the
+/// parts that legitimately differ between the two runs: the `--threads N` echoed in the
 /// featureCounts `# Program:` command line, and the two Qualimap HTML lines
 /// holding the analysis date (`Analysis date:` row and the footer).
 /// Binary files (PDFs) are compared byte for byte, untouched.
@@ -2949,7 +2950,7 @@ fn normalise_for_thread_compare(bytes: &[u8], dir: &Path) -> Vec<u8> {
     text.split('\n')
         .map(|l| {
             if l.starts_with("# Program:featureCounts") {
-                l.replace(" -t 3 ", " ").replace(" -t 1 ", " ")
+                l.replace(" --threads 3", "").replace(" --threads 1", "")
             } else if l.contains("Analysis date: ") || l.contains("class=\"footer\"") {
                 String::new()
             } else {
@@ -3045,8 +3046,8 @@ fn relative_files(dir: &Path) -> Vec<PathBuf> {
 }
 
 /// Every file the `subset` run wrote (except CITATIONS.md) must be
-/// byte-identical to the same file from the `full` run, once the output
-/// directory echoed in the featureCounts header is masked.
+/// byte-identical to the same file from the `full` run, once the command line
+/// echoed in the featureCounts header is masked.
 fn assert_subset_matches_full(full: &Path, subset: &Path) {
     for rel in relative_files(subset) {
         if rel == Path::new("CITATIONS.md") {
@@ -3056,7 +3057,15 @@ fn assert_subset_matches_full(full: &Path, subset: &Path) {
             .unwrap_or_else(|e| panic!("{} missing from full run: {e}", rel.display()));
         let b = fs::read(subset.join(&rel)).unwrap();
         let mask = |bytes: Vec<u8>, dir: &Path| {
-            String::from_utf8_lossy(&bytes).replace(&*dir.to_string_lossy(), "OUT")
+            String::from_utf8_lossy(&bytes)
+                .replace(&*dir.to_string_lossy(), "OUT")
+                .split('\n')
+                .map(|l| match l.split_once("; Command:") {
+                    Some((program, _)) if l.starts_with("# Program:featureCounts") => program,
+                    _ => l,
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
         };
         assert!(
             mask(a, full) == mask(b, subset),
@@ -3447,4 +3456,169 @@ fn test_junction_annotation_uses_bam_chromosome_name() {
         let log = |d: &Path| fs::read_to_string(d.join("s.junction_annotation.log")).unwrap();
         assert_eq!(log(&renamed), log(&plain), "threads={threads}");
     }
+}
+
+// ===================================================================
+// CLI and config usability (issue #280)
+// ===================================================================
+
+/// `run_tools` with no user or system config files, so only `-c` is read.
+fn run_isolated(label: &str, extra: &[&str]) -> (PathBuf, std::process::Output) {
+    let root = unique_test_dir(label);
+    let outdir = root.join("out");
+    let output = Command::new(rustqc_binary())
+        .args(["rna", "tests/data/test.bam", "--outdir"])
+        .arg(&outdir)
+        .args(extra)
+        .env("HOME", &root)
+        .env("XDG_CONFIG_HOME", &root)
+        .env("XDG_CONFIG_DIRS", &root)
+        .env_remove("RUSTQC_CONFIG")
+        .env_remove("RUSTQC_PAIRED")
+        .env_remove("RUSTQC_FLAT_OUTPUT")
+        .env_remove("RUSTQC_STRANDED")
+        .output()
+        .expect("Failed to execute rustqc");
+    (root, output)
+}
+
+#[test]
+fn test_unknown_config_keys_warn_with_full_path() {
+    let root = unique_test_dir("unknown-keys");
+    let config = root.join("c.yaml");
+    fs::write(
+        &config,
+        "rna:\n  tin:\n    enabeld: false\n  featurecounts:\n    biotype_atribute: x\nrnaa: {}\n",
+    )
+    .unwrap();
+    let (dir, out) = run_isolated(
+        "unknown-keys-run",
+        &["-c", config.to_str().unwrap(), "--tools", "flagstat"],
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    for key in [
+        "rna.tin.enabeld",
+        "rna.featurecounts.biotype_atribute",
+        "rnaa",
+    ] {
+        assert!(
+            stderr.contains(&format!("Ignoring unknown config key '{key}'")),
+            "no warning for {key}:\n{stderr}"
+        );
+    }
+    assert!(!stderr.contains("chromosome_mapping"), "{stderr}");
+    fs::remove_dir_all(root).unwrap();
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// `--paired=false` and `--flat-output=false` turn off `true` from the config.
+#[test]
+fn test_cli_switches_off_config_paired_and_flat_output() {
+    let root = unique_test_dir("cli-off");
+    let config = root.join("c.yaml");
+    fs::write(&config, "rna:\n  paired: true\n  flat_output: true\n").unwrap();
+    let cfg = config.to_str().unwrap();
+
+    let (on, out) = run_isolated("cli-off-on", &["-c", cfg, "--tools", "flagstat"]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    assert!(stderr.contains("Paired:      true"), "{stderr}");
+    assert!(on.join("out/test.flagstat").is_file());
+
+    let (off, out) = run_isolated(
+        "cli-off-off",
+        &[
+            "-c",
+            cfg,
+            "--tools",
+            "flagstat",
+            "--paired=false",
+            "--flat-output=false",
+        ],
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    assert!(stderr.contains("Paired:      false"), "{stderr}");
+    assert!(off.join("out/samtools/test.flagstat").is_file());
+
+    for d in [root, on, off] {
+        fs::remove_dir_all(d).unwrap();
+    }
+}
+
+/// The strandedness warning names `--stranded` only when it was given.
+#[test]
+fn test_strandedness_warning_names_only_given_flag() {
+    let (default, out) = run_isolated(
+        "strand-default",
+        &[
+            "--gtf",
+            "tests/data/test.gtf",
+            "--tools",
+            "infer_experiment",
+        ],
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    assert!(
+        stderr.contains(
+            "test.bam - ran as unstranded (the default) but infer_experiment suggests 'forward'"
+        ),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("you specified"), "{stderr}");
+
+    let (given, out) = run_isolated(
+        "strand-given",
+        &[
+            "--gtf",
+            "tests/data/test.gtf",
+            "--tools",
+            "infer_experiment",
+            "-s",
+            "reverse",
+        ],
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    assert!(
+        stderr
+            .contains("you specified '--stranded reverse' but infer_experiment suggests 'forward'"),
+        "{stderr}"
+    );
+    fs::remove_dir_all(default).unwrap();
+    fs::remove_dir_all(given).unwrap();
+}
+
+/// The featureCounts header records the command line exactly as run.
+#[test]
+fn test_featurecounts_header_records_full_command_line() {
+    let (dir, out) = run_isolated(
+        "fc-cmdline",
+        &[
+            "--gtf",
+            "tests/data/test.gtf",
+            "--tools",
+            "featurecounts",
+            "-Q",
+            "10",
+            "--sample-name",
+            "my sample",
+            "--bigwig-bga=false",
+        ],
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    let counts =
+        fs::read_to_string(dir.join("out/featurecounts/my sample.featureCounts.tsv")).unwrap();
+    let header = counts.lines().next().unwrap();
+    let expected = format!(
+        "; Command:\"{} rna tests/data/test.bam --outdir {} --gtf tests/data/test.gtf \
+         --tools featurecounts -Q 10 --sample-name 'my sample' --bigwig-bga=false\"",
+        rustqc_binary(),
+        dir.join("out").display()
+    );
+    assert!(header.ends_with(&expected), "{header}\n{expected}");
+    fs::remove_dir_all(dir).unwrap();
 }

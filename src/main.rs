@@ -72,59 +72,12 @@ fn main() -> Result<()> {
     }
 }
 
-/// Reconstruct the command line for the featureCounts-compatible header comment.
-fn reconstruct_command_line(args: &cli::RnaArgs) -> String {
-    let mut parts = vec![format!(
-        "rustqc rna {}",
-        args.input
-            .iter()
-            .map(|s| shell_escape(s))
-            .collect::<Vec<_>>()
-            .join(" "),
-    )];
-    if let Some(ref gtf) = args.gtf {
-        parts.push(format!("--gtf {}", shell_escape(gtf)));
-    }
-    if let Some(s) = args.stranded {
-        parts.push(format!("-s {}", s));
-    }
-    if args.paired {
-        parts.push("-p".to_string());
-    }
-    if args.count_multi_mapping {
-        parts.push("--count-multi-mapping".to_string());
-    }
-    if args.count_multi_overlapping {
-        parts.push("--count-multi-overlapping".to_string());
-    }
-    if args.threads != 1 {
-        parts.push(format!("-t {}", args.threads));
-    }
-    if args.outdir != "." {
-        parts.push(format!("-o {}", shell_escape(&args.outdir)));
-    }
-    if let Some(ref config_path) = args.config {
-        parts.push(format!("-c {}", shell_escape(config_path)));
-    }
-    if let Some(ref biotype) = args.biotype_attribute {
-        parts.push(format!("--biotype-attribute {}", shell_escape(biotype)));
-    }
-    if let Some(ref reference) = args.reference {
-        parts.push(format!("--reference {}", shell_escape(reference)));
-    }
-    if args.flat_output {
-        parts.push("--flat-output".to_string());
-    }
-    if args.skip_dup_check {
-        parts.push("--skip-dup-check".to_string());
-    }
-    if let Some(ref bed) = args.split_bam_bed {
-        parts.push(format!("--split-bam-bed {}", shell_escape(bed)));
-    }
-    if args.split_bam_write_bams {
-        parts.push("--split-bam-write-bams".to_string());
-    }
-    parts.join(" ")
+/// The command line as run, shell-quoted, for the featureCounts-compatible header comment.
+fn command_line() -> String {
+    std::env::args_os()
+        .map(|a| shell_escape(&a.to_string_lossy()))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Shell-escaping: wrap in single quotes if the string contains shell metacharacters.
@@ -155,8 +108,11 @@ fn run_rna(args: cli::RnaArgs, ui: &Ui) -> Result<()> {
     // Load and merge configuration files from all sources:
     // XDG system → XDG user → RUSTQC_CONFIG env → explicit -c flag.
     // Each layer overrides only the leaf fields it sets.
-    let (cfg, config_sources) = config::load_merged_config(args.config.as_deref())?;
+    let (cfg, config_sources, unknown_keys) = config::load_merged_config(args.config.as_deref())?;
     let mut config = cfg.rna;
+    for key in &unknown_keys {
+        ui.warn(&format!("Ignoring unknown config key '{key}'"));
+    }
 
     if !config_sources.is_empty() {
         for (path, source) in &config_sources {
@@ -382,6 +338,23 @@ fn run_rna(args: cli::RnaArgs, ui: &Ui) -> Result<()> {
              (would produce identical output filenames)"
         );
     }
+    // Validate that input file stems are unique (otherwise outputs would collide).
+    if n_bams > 1 {
+        let mut seen_stems = HashSet::new();
+        for bam_path in &args.input {
+            let stem = Path::new(bam_path)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or(bam_path);
+            anyhow::ensure!(
+                seen_stems.insert(stem.to_owned()),
+                "Duplicate BAM file stem '{}': multiple BAM files with the same \
+                 filename would produce conflicting output files. Rename or \
+                 reorganise input files so each has a unique filename.",
+                stem
+            );
+        }
+    }
 
     let cpu_target = cpu::binary_target();
     let cpu_features = cpu::detected_features();
@@ -394,11 +367,12 @@ fn run_rna(args: cli::RnaArgs, ui: &Ui) -> Result<()> {
     );
 
     // Resolve effective stranded/paired early for display (config loaded above)
+    let stranded_set = args.stranded.is_some() || config.stranded.is_some();
     let effective_stranded = args
         .stranded
         .or(config.stranded)
         .unwrap_or(rustqc::Strandedness::Unstranded);
-    let effective_paired = args.paired || config.paired.unwrap_or(false);
+    let effective_paired = args.paired.or(config.paired).unwrap_or(false);
 
     if n_bams == 1 {
         ui.config("Input", &args.input[0]);
@@ -618,26 +592,7 @@ fn run_rna(args: cli::RnaArgs, ui: &Ui) -> Result<()> {
     let chrom_mapping = config.alignment_to_gtf_mapping();
     let chrom_prefix = config.chromosome_prefix().map(|s| s.to_owned());
 
-    // Reconstruct command line for featureCounts-compatible header
-    let command_line = reconstruct_command_line(&args);
-
-    // Validate that input file stems are unique (otherwise outputs would collide).
-    if n_bams > 1 {
-        let mut seen_stems = HashSet::new();
-        for bam_path in &args.input {
-            let stem = Path::new(bam_path)
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or(bam_path);
-            anyhow::ensure!(
-                seen_stems.insert(stem.to_owned()),
-                "Duplicate BAM file stem '{}': multiple BAM files with the same \
-                 filename would produce conflicting output files. Rename or \
-                 reorganise input files so each has a unique filename.",
-                stem
-            );
-        }
-    }
+    let command_line = command_line();
 
     // Determine thread allocation for parallel BAM processing.
     // When processing multiple BAMs, we run BAMs in parallel and divide threads
@@ -664,8 +619,7 @@ fn run_rna(args: cli::RnaArgs, ui: &Ui) -> Result<()> {
     // Determine if biotype attribute was found in the GTF
     let biotype_in_gtf = extra_attributes.contains(&biotype_attribute);
 
-    // Effective flat_output: true if enabled by either CLI flag or config file
-    let flat_output = args.flat_output || config.flat_output;
+    let flat_output = args.flat_output.unwrap_or(config.flat_output);
 
     // Build the shared parameters struct for process_single_bam
     let shared = SharedParams {
@@ -856,10 +810,17 @@ fn run_rna(args: cli::RnaArgs, ui: &Ui) -> Result<()> {
                         .and_then(|s| s.to_str())
                         .unwrap_or(bam_path);
                     let line1 = "Strandedness mismatch detected!".to_string();
-                    let line2 = format!(
-                        "{} - you specified '--stranded {}' but infer_experiment suggests '{}'",
-                        bam_name, effective_stranded, inferred,
-                    );
+                    let line2 = if stranded_set {
+                        format!(
+                            "{bam_name} - you specified '--stranded {effective_stranded}' \
+                             but infer_experiment suggests '{inferred}'"
+                        )
+                    } else {
+                        format!(
+                            "{bam_name} - ran as unstranded (the default) \
+                             but infer_experiment suggests '{inferred}'"
+                        )
+                    };
                     let line3 = format!(
                         "(forward fraction: {:.4}, reverse fraction: {:.4})",
                         ie_result.frac_protocol1, ie_result.frac_protocol2,
