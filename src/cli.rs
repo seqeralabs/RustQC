@@ -391,7 +391,7 @@ pub struct RnaArgs {
         env = "RUSTQC_PRESEQ_SEED",
         help_heading = "Tool parameters"
     )]
-    pub preseq_seed: Option<u64>,
+    pub preseq_seed: Option<u32>,
 
     /// preseq: max extrapolation depth
     #[arg(

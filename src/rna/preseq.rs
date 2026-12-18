@@ -57,6 +57,9 @@ const TOLERANCE: f64 = 1e-20;
 /// Minimum number of observed distinct molecules for analysis.
 const MIN_DISTINCT: u64 = 10;
 
+/// Fewest usable power series terms preseq `lc_extrap` extrapolates from.
+const MIN_TERMS: usize = 4;
+
 /// Default maximum merged fragment length for PE reads (effectively unlimited).
 ///
 /// Corresponds to preseq's `-seg_len` option. The nf-core preseq module
@@ -746,53 +749,6 @@ fn extrapolate(
 }
 
 // ============================================================================
-// Extrapolation with defects model
-// ============================================================================
-
-/// Compute power series coefficients using the "defects" formulation.
-///
-/// Instead of using n_j directly, this adjusts for the expected number of
-/// unseen species, providing better extrapolation when the library has
-/// low complexity or high duplication.
-///
-/// # Arguments
-/// * `histogram` - Frequency-of-frequencies.
-/// * `total_reads` - Total observed reads.
-/// * `max_terms` - Maximum terms to compute.
-///
-/// # Returns
-/// Power series coefficients for the defects model.
-fn power_series_coeffs_defects(
-    histogram: &[(u64, u64)],
-    _total_reads: u64,
-    max_terms: usize,
-) -> Vec<f64> {
-    // Build lookup
-    let max_j = histogram.iter().map(|&(j, _)| j).max().unwrap_or(0) as usize;
-    let mut nj = vec![0u64; max_j + 2];
-    for &(j, n_j) in histogram {
-        if (j as usize) < nj.len() {
-            nj[j as usize] = n_j;
-        }
-    }
-
-    let n_terms = max_terms.min(max_j);
-    let mut coeffs = Vec::with_capacity(n_terms);
-
-    for j in 0..n_terms {
-        let freq = j + 1;
-        let n_val = if freq < nj.len() {
-            nj[freq] as f64
-        } else {
-            0.0
-        };
-        let sign = if j % 2 == 0 { 1.0 } else { -1.0 };
-        coeffs.push(sign * n_val);
-    }
-    coeffs
-}
-
-// ============================================================================
 // Bootstrap confidence intervals
 // ============================================================================
 
@@ -910,7 +866,10 @@ fn good_toulmin_2x_extrap(histogram: &[(u64, u64)]) -> f64 {
 /// * `config` - Preseq configuration parameters.
 ///
 /// # Returns
-/// A `PreseqResult` containing the complexity curve with confidence intervals.
+/// A `PreseqResult` containing the complexity curve with confidence intervals, or an
+/// error wherever preseq exits with one: too few usable terms, fewer than
+/// `n_bootstraps` stable bootstrap replicates, or (with `n_bootstraps: 0`, preseq's
+/// `-Q`) no stable degree for the observed histogram.
 pub fn estimate_complexity(
     histogram: &[(u64, u64)],
     total_reads: u64,
@@ -940,6 +899,14 @@ pub fn estimate_complexity(
         );
     }
 
+    let terms = usable_terms(histogram, config.max_terms);
+    if terms < MIN_TERMS {
+        bail!(
+            "Too few usable terms for extrapolation ({terms}, minimum {MIN_TERMS}): \
+             needs fragments seen 1 to {MIN_TERMS} times, and preseq.max_terms at least {MIN_TERMS}"
+        );
+    }
+
     let max_extrap = config.max_extrap;
     let step = config.step_size;
 
@@ -965,6 +932,12 @@ pub fn estimate_complexity(
             max_extrap,
             config.defects,
         )?;
+        if point_curve.is_empty() {
+            bail!(
+                "No stable extrapolation for this histogram without bootstrap replicates: \
+                 set preseq.n_bootstraps above 0, or preseq.defects to true"
+            );
+        }
         let curve: Vec<(f64, f64, f64, f64)> = point_curve
             .iter()
             .map(|&(t, e)| (t, e, f64::NAN, f64::NAN))
@@ -987,7 +960,7 @@ pub fn estimate_complexity(
     let boot_defects = config.defects;
     let n_targets = targets.len();
 
-    let mut rng = Mt19937::new(config.seed as u32);
+    let mut rng = Mt19937::new(config.seed);
     let mut bootstrap_curves: Vec<Vec<f64>> = vec![Vec::new(); n_targets];
     let mut successful_bootstraps = 0u32;
     let max_iter = 100 * n_bootstraps as u64;
@@ -1020,10 +993,11 @@ pub fn estimate_complexity(
             boot_defects,
         ) {
             // Upstream checks: cf.is_valid() (non-empty curve means degree was found)
-            // AND check_yield_estimates_stability on the full yield vector.
+            // AND, outside defects mode, check_yield_estimates_stability on the full
+            // yield vector.
             if !boot_curve.is_empty() {
                 let yield_vector: Vec<f64> = boot_curve.iter().map(|&(_, e)| e).collect();
-                if check_yield_estimates_stability(&yield_vector) {
+                if boot_defects || check_yield_estimates_stability(&yield_vector) {
                     for (i, &(_, expected)) in boot_curve.iter().enumerate() {
                         if i < bootstrap_curves.len() {
                             bootstrap_curves[i].push(expected);
@@ -1055,6 +1029,13 @@ pub fn estimate_complexity(
         iter_count, accept_count, reject_empty, reject_unstable
     );
 
+    if successful_bootstraps < n_bootstraps {
+        bail!(
+            "Only {successful_bootstraps} of {n_bootstraps} bootstrap replicates gave a stable \
+             extrapolation in {max_iter} attempts: set preseq.defects to true to skip the stability check"
+        );
+    }
+
     // Compute median and quantile confidence intervals (matching preseq's
     // vector_median_and_ci)
     let alpha = 1.0 - config.confidence_level;
@@ -1065,19 +1046,15 @@ pub fn estimate_complexity(
         .iter()
         .enumerate()
         .map(|(i, &target)| {
-            if i < bootstrap_curves.len() && bootstrap_curves[i].len() >= 2 {
-                let mut vals = bootstrap_curves[i].clone();
-                vals.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-                let median = median_sorted(&vals);
-                let lower = quantile(&vals, lower_q);
-                let upper = quantile(&vals, upper_q);
-                (target, median, lower, upper)
-            } else if i < bootstrap_curves.len() && bootstrap_curves[i].len() == 1 {
-                let val = bootstrap_curves[i][0];
-                (target, val, f64::NAN, f64::NAN)
-            } else {
-                (target, f64::NAN, f64::NAN, f64::NAN)
-            }
+            let mut vals = bootstrap_curves[i].clone();
+            // Defects mode keeps NaN replicates, which partial_cmp cannot order.
+            vals.sort_by(f64::total_cmp);
+            (
+                target,
+                median_sorted(&vals),
+                quantile(&vals, lower_q),
+                quantile(&vals, upper_q),
+            )
         })
         .collect();
 
@@ -1135,6 +1112,18 @@ fn check_yield_estimates_stability(estimates: &[f64]) -> bool {
     true
 }
 
+/// Number of power series terms the extrapolation can use, as preseq's `lc_extrap` caps it.
+///
+/// `max_terms` is capped below the first duplicate level with no fragments, then
+/// rounded down to an even number.
+fn usable_terms(histogram: &[(u64, u64)], max_terms: usize) -> usize {
+    let first_zero = (1..)
+        .find(|&j| !histogram.iter().any(|&(mult, n)| mult == j && n > 0))
+        .unwrap_or(1) as usize;
+    let capped = max_terms.min(first_zero - 1);
+    capped - capped % 2
+}
+
 /// Compute a single complexity curve (point estimates only).
 ///
 /// # Arguments
@@ -1145,7 +1134,11 @@ fn check_yield_estimates_stability(estimates: &[f64]) -> bool {
 /// * `targets` - Evaluation grid points.
 /// * `max_terms` - Maximum CF terms.
 /// * `max_extrap` - Maximum extrapolation value.
-/// * `use_defects` - Whether to use defects mode.
+/// * `use_defects` - Use the full-degree continued fraction without searching for a
+///   stable degree, like preseq's `-D`.
+///
+/// # Returns
+/// The curve, or an empty curve when no stable degree is found (never in defects mode).
 #[allow(clippy::too_many_arguments)]
 fn compute_curve(
     histogram: &[(u64, u64)],
@@ -1158,46 +1151,19 @@ fn compute_curve(
     use_defects: bool,
 ) -> Result<Vec<(f64, f64)>> {
     let n = total_reads as f64;
+    let max_terms = usable_terms(histogram, max_terms);
+    let ps_coeffs = power_series_coeffs(histogram, max_terms);
 
-    // Cap max_terms at first_zero - 1 (matching preseq's load_histogram behavior).
-    // first_zero is the first multiplicity index j where histogram has no entry.
-    // Then make it even so the QD algorithm produces balanced CF approximants.
-    let max_j = histogram.iter().map(|&(j, _)| j).max().unwrap_or(0) as usize;
-    let first_zero = {
-        let mut fz = max_j + 1; // default: no gap found
-        for j in 1..=max_j {
-            if !histogram.iter().any(|&(mult, _)| mult == j as u64) {
-                fz = j;
-                break;
-            }
-        }
-        fz
-    };
-    let adjusted_max_terms = if first_zero > 1 {
-        let capped = max_terms.min(first_zero - 1);
-        // Make even
-        capped - (capped % 2)
-    } else {
-        // No usable histogram entries
-        0
-    };
-    let max_terms = adjusted_max_terms;
-
-    // Compute PS coefficients
-    let ps_coeffs = if use_defects {
-        power_series_coeffs_defects(histogram, total_reads, max_terms)
-    } else {
-        power_series_coeffs(histogram, max_terms)
-    };
-
-    // Convert to continued fraction
     let cf_coeffs = qd_algorithm(&ps_coeffs)
         .context("Failed to compute continued fraction coefficients via QD algorithm")?;
 
-    // Select optimal degree
-    let degree = match select_degree(&cf_coeffs, total_reads, max_terms, max_extrap) {
-        Some(d) => d,
-        None => return Ok(Vec::new()),
+    let degree = if use_defects {
+        max_terms
+    } else {
+        match select_degree(&cf_coeffs, total_reads, max_terms, max_extrap) {
+            Some(d) => d,
+            None => return Ok(Vec::new()),
+        }
     };
 
     // Evaluate the curve — upstream pushes all values and rejects
@@ -1739,19 +1705,9 @@ mod tests {
 
     #[test]
     fn test_curve_monotone_increasing() {
-        // Create a realistic-ish histogram
-        let hist: Vec<(u64, u64)> = vec![
-            (1, 5000),
-            (2, 2500),
-            (3, 1250),
-            (4, 625),
-            (5, 300),
-            (6, 150),
-            (7, 75),
-            (8, 35),
-            (9, 18),
-            (10, 9),
-        ];
+        // Not an exact halving: equal count ratios give a zero QD denominator.
+        let hist: Vec<(u64, u64)> =
+            vec![(1, 100), (2, 45), (3, 20), (4, 10), (5, 5), (6, 3), (7, 1)];
         let total_reads: u64 = hist.iter().map(|&(j, n_j)| j * n_j).sum();
         let n_distinct: u64 = hist.iter().map(|&(_, n_j)| n_j).sum();
 
@@ -1759,10 +1715,10 @@ mod tests {
             enabled: true,
             max_extrap: total_reads as f64 * 10.0,
             step_size: total_reads as f64 / 10.0,
-            n_bootstraps: 0, // No bootstrap for this test
+            n_bootstraps: 0,
             confidence_level: 0.95,
             seed: 1,
-            max_terms: 100,
+            max_terms: 4,
             max_segment_length: 100_000_000,
             defects: false,
         };
@@ -1771,6 +1727,7 @@ mod tests {
         assert!(result.is_ok(), "Estimation should succeed: {:?}", result);
 
         let result = result.unwrap();
+        assert_eq!(result.curve.len(), 99);
         let mut prev = 0.0;
         for &(_, expected, _, _) in &result.curve {
             assert!(
@@ -1926,5 +1883,131 @@ mod tests {
                 );
             }
         }
+    }
+
+    fn histogram_totals(hist: &[(u64, u64)]) -> (u64, u64) {
+        (
+            hist.iter().map(|&(j, n)| j * n).sum(),
+            hist.iter().map(|&(_, n)| n).sum(),
+        )
+    }
+
+    fn small_grid_config(total_reads: u64) -> PreseqConfig {
+        PreseqConfig {
+            step_size: total_reads as f64,
+            max_extrap: total_reads as f64 * 50.0,
+            n_bootstraps: 10,
+            ..Default::default()
+        }
+    }
+
+    /// preseq exits when fewer than 4 terms remain after capping at the first gap.
+    #[test]
+    fn test_too_few_usable_terms_is_an_error() {
+        let cases = [
+            (vec![(1, 1000), (2, 10)], 100),
+            (vec![(1, 1000), (2, 50), (3, 5)], 2),
+        ];
+        for (hist, max_terms) in cases {
+            let (total, distinct) = histogram_totals(&hist);
+            for defects in [false, true] {
+                let config = PreseqConfig {
+                    max_terms,
+                    defects,
+                    ..small_grid_config(total)
+                };
+                let err = estimate_complexity(&hist, total, distinct, &config).unwrap_err();
+                assert!(err.to_string().contains("usable terms"), "{hist:?}: {err}");
+            }
+        }
+    }
+
+    /// Bootstraps are rejected for the first histogram every time and for the second
+    /// often enough that 10 never succeed in 1000 draws; preseq exits for both.
+    #[test]
+    fn test_too_few_stable_bootstraps_is_an_error() {
+        for hist in [
+            vec![(1, 100), (2, 1), (3, 20), (4, 5)],
+            vec![(1, 100), (2, 1), (3, 10), (4, 5)],
+        ] {
+            let (total, distinct) = histogram_totals(&hist);
+            let err =
+                estimate_complexity(&hist, total, distinct, &small_grid_config(total)).unwrap_err();
+            assert!(
+                err.to_string().contains("of 10 bootstrap"),
+                "{hist:?}: {err}"
+            );
+
+            let defects = PreseqConfig {
+                defects: true,
+                ..small_grid_config(total)
+            };
+            let result = estimate_complexity(&hist, total, distinct, &defects).unwrap();
+            assert_eq!(result.curve.len(), 49, "{hist:?}");
+        }
+    }
+
+    /// Without bootstraps (preseq `-Q`) an unstable histogram is an error, unless
+    /// defects mode uses the full-degree continued fraction.
+    #[test]
+    fn test_single_estimate_without_stable_degree() {
+        // From test_benchmark_histogram_intermediates: no stable degree.
+        let hist = vec![
+            (1, 23425),
+            (2, 443),
+            (3, 69),
+            (4, 28),
+            (5, 14),
+            (6, 5),
+            (8, 3),
+            (9, 2),
+            (10, 1),
+            (18, 1),
+        ];
+        let (total, distinct) = histogram_totals(&hist);
+        let config = PreseqConfig {
+            n_bootstraps: 0,
+            ..small_grid_config(total)
+        };
+        let err = estimate_complexity(&hist, total, distinct, &config).unwrap_err();
+        assert!(err.to_string().contains("No stable extrapolation"), "{err}");
+
+        let defects = PreseqConfig {
+            defects: true,
+            ..config
+        };
+        let result = estimate_complexity(&hist, total, distinct, &defects).unwrap();
+        assert_eq!(result.curve.len(), 49);
+        let cf_coeffs = qd_algorithm(&power_series_coeffs(&hist, 6)).unwrap();
+        let (target, expected, lower, upper) = result.curve[10];
+        assert_eq!(
+            expected,
+            extrapolate(&cf_coeffs, 6, total, distinct, target),
+            "defects mode extrapolates with all 6 usable terms"
+        );
+        assert!(lower.is_nan() && upper.is_nan());
+    }
+
+    /// With one bootstrap, preseq's median and quantiles are all that replicate.
+    #[test]
+    fn test_single_bootstrap_fills_confidence_interval() {
+        let hist = vec![(1, 5000), (2, 2500), (3, 1250), (4, 625), (5, 300)];
+        let (total, distinct) = histogram_totals(&hist);
+        let config = PreseqConfig {
+            n_bootstraps: 1,
+            ..small_grid_config(total)
+        };
+        let result = estimate_complexity(&hist, total, distinct, &config).unwrap();
+        for &(_, expected, lower, upper) in &result.curve {
+            assert!(expected.is_finite());
+            assert_eq!((lower, upper), (expected, expected));
+        }
+    }
+
+    #[test]
+    fn test_seed_above_u32_is_rejected() {
+        let parse = |yaml| serde_yaml_ng::from_str::<PreseqConfig>(yaml);
+        assert_eq!(parse("seed: 4294967295").unwrap().seed, u32::MAX);
+        assert!(parse("seed: 4294967704").is_err());
     }
 }

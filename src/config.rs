@@ -1083,14 +1083,18 @@ pub struct PreseqConfig {
     pub step_size: f64,
 
     /// Number of bootstrap replicates for confidence intervals. Defaults to 100.
+    ///
+    /// With 0, the curve comes from the observed histogram alone (preseq's `-Q`)
+    /// and the confidence interval columns are `-`.
     pub n_bootstraps: u32,
 
     /// Confidence level for bootstrap intervals (e.g. 0.95 for 95%). Defaults to 0.95.
     pub confidence_level: f64,
 
     /// Random seed for bootstrap reproducibility. Defaults to 408
-    /// (matching upstream preseq v3.2.0).
-    pub seed: u64,
+    /// (matching upstream preseq v3.2.0). At most `u32::MAX`, since the
+    /// 32-bit Mersenne Twister would fold a larger seed onto a smaller one.
+    pub seed: u32,
 
     /// Maximum number of terms in the power series / continued fraction. Defaults to 100.
     pub max_terms: usize,
@@ -1100,10 +1104,12 @@ pub struct PreseqConfig {
     /// individual reads. Corresponds to preseq's `-seg_len` option.
     pub max_segment_length: i64,
 
-    /// Use the defects model for extrapolation. Defaults to false.
+    /// Extrapolate without testing for defects, like preseq's `-D`. Defaults to false.
     ///
-    /// When true, uses a modified rational function approximation that can
-    /// handle certain problematic histograms where the standard method fails.
+    /// When true, the continued fraction uses all usable terms instead of searching
+    /// for a stable degree, and bootstrap curves are kept without the stability
+    /// check. Samples otherwise skipped for an unstable extrapolation then still
+    /// give a curve, which may be unreliable.
     pub defects: bool,
 }
 

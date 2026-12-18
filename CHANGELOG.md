@@ -109,6 +109,11 @@ A default run also takes less than half the time it did in 0.2, even with the ne
 - An empty BAM, a BAM with only unmapped reads, or `--paired` on single-end reads no longer fails the whole sample ([#273])
   - RustQC warns and skips the dupRadar plots, which have nothing to show, and every other tool still writes its output.
 - Biotype outputs are written when the featureCounts counts and summary files are both turned off in the config file ([#277])
+- preseq reports failed estimates and supports defects mode ([#275])
+  - preseq writes `preseq_skipped.txt` where upstream preseq exits with an error: fewer than 4 usable histogram terms, fewer than `n_bootstraps` stable bootstrap replicates, or no stable curve with `n_bootstraps: 0`. Before, it could write a curve of `NaN` rows and report success.
+  - `defects: true` now works like preseq's `-D`. Before, it had no effect.
+  - With `n_bootstraps: 1`, the confidence interval columns are filled, as upstream does.
+  - `seed` values above 4294967295 are rejected. Before, they were silently truncated.
 
 ### Installation and performance
 
@@ -197,6 +202,7 @@ A default run also takes less than half the time it did in 0.2, even with the ne
 [#266]: https://github.com/seqeralabs/RustQC/pull/266
 [#268]: https://github.com/seqeralabs/RustQC/pull/268
 [#273]: https://github.com/seqeralabs/RustQC/issues/273
+[#275]: https://github.com/seqeralabs/RustQC/issues/275
 [#276]: https://github.com/seqeralabs/RustQC/issues/276
 [#277]: https://github.com/seqeralabs/RustQC/issues/277
 [#278]: https://github.com/seqeralabs/RustQC/issues/278
