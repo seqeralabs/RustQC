@@ -1299,11 +1299,13 @@ pub fn write_intercept_slope(
     use std::io::Write;
     let f = std::fs::File::create(path)?;
     let mut f = std::io::BufWriter::new(f);
+    // R's paste() prints 15 significant digits.
     write!(
         f,
         "{sample_name} - dupRadar Int (duprate at low read counts): {}\n\
          {sample_name} - dupRadar Sl (progression of the duplication rate): {}\n",
-        fit.intercept, fit.slope
+        format_float(fit.intercept),
+        format_float(fit.slope)
     )?;
     f.flush()?;
     Ok(())
@@ -1430,6 +1432,27 @@ mod tests {
                                                      // Mid-point should be green
         let c_mid = density_color(0.5);
         assert_eq!((c_mid.0, c_mid.1, c_mid.2), (0, 255, 0)); // green
+    }
+
+    /// `_intercept_slope.txt` prints 15 significant digits, as R's `paste` does (#279).
+    #[test]
+    fn test_intercept_slope_uses_r_digits() {
+        let fit = FitResult {
+            beta0: 0.0,
+            beta1: 0.0,
+            intercept: 0.5972778764006748,
+            slope: 0.9671401869938842,
+        };
+        let path =
+            std::env::temp_dir().join(format!("rustqc_intercept_slope_{}.txt", std::process::id()));
+        write_intercept_slope(&fit, "s", &path).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(
+            text,
+            "s - dupRadar Int (duprate at low read counts): 0.597277876400675\n\
+             s - dupRadar Sl (progression of the duplication rate): 0.967140186993884\n"
+        );
     }
 
     #[test]

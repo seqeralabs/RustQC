@@ -1822,25 +1822,9 @@ impl InnerDistAccum {
             return;
         };
 
-        // Different chromosomes: only process from the lower-tid side to avoid
-        // double-counting in parallel mode (each chromosome is a separate worker).
-        if record.tid() != record.mtid() {
-            if record.tid() > record.mtid() {
-                return;
-            }
-
-            self.pair_num += 1;
-
-            self.pairs.push(InnerDistPair {
-                name: record.qname().to_vec(),
-                distance: None,
-                classification: "sameChrom=No",
-            });
-            push_chrom_run(&mut self.pair_runs, record.tid());
-            return;
-        }
-
-        // Same chromosome: mate dedup by position (both mates in same worker)
+        // Count each pair once, at the mate with the lower position, as upstream
+        // does before it compares chromosomes. This depends only on the record,
+        // so it is the same whichever worker sees it.
         if read2_start < read1_start {
             return;
         }
@@ -1850,6 +1834,16 @@ impl InnerDistAccum {
         }
 
         self.pair_num += 1;
+
+        if record.tid() != record.mtid() {
+            self.pairs.push(InnerDistPair {
+                name: record.qname().to_vec(),
+                distance: None,
+                classification: "sameChrom=No",
+            });
+            push_chrom_run(&mut self.pair_runs, record.tid());
+            return;
+        }
 
         let read_name = record.qname().to_vec();
 
@@ -3092,6 +3086,51 @@ mod chrom_run_tests {
             push_chrom_run(&mut runs, tid);
         }
         (items.iter().map(|x| x.1).collect(), runs)
+    }
+
+    /// A pair whose mates are on different chromosomes is counted once, at the mate
+    /// with the lower position (read 2 on a tie), as inner_distance.py does, whichever
+    /// chromosome that mate is on (#279).
+    #[test]
+    fn test_inner_distance_cross_chrom_pair_counted_at_lower_position() {
+        use noodles::core::Position;
+        use noodles::sam::alignment::record::cigar::{op::Kind, Op};
+        use noodles::sam::alignment::record::Flags;
+        use noodles::sam::alignment::RecordBuf;
+        let rec = |tid: usize, pos: usize, mtid: usize, mpos: usize, first: bool| {
+            let segment = if first {
+                Flags::FIRST_SEGMENT
+            } else {
+                Flags::LAST_SEGMENT
+            };
+            bam::Record::from_buf(
+                RecordBuf::builder()
+                    .set_name("p")
+                    .set_flags(Flags::SEGMENTED | segment)
+                    .set_reference_sequence_id(tid)
+                    .set_alignment_start(Position::new(pos + 1).unwrap())
+                    .set_mate_reference_sequence_id(mtid)
+                    .set_mate_alignment_start(Position::new(mpos + 1).unwrap())
+                    .set_cigar([Op::new(Kind::Match, 4)].into_iter().collect())
+                    .set_sequence(b"ACGT".to_vec().into())
+                    .set_quality_scores(vec![30u8; 4].into())
+                    .build(),
+                None,
+            )
+        };
+        let exons = ExonBitset::default();
+        let tree = TranscriptTree::default();
+        let counted = |record: bam::Record| {
+            let mut acc = InnerDistAccum::new(10);
+            acc.process_read(&record, "CHR", &exons, &tree, 0);
+            acc.pair_num
+        };
+        // The mate on the higher chromosome has the lower position: counted there.
+        assert_eq!(counted(rec(0, 500, 1, 100, true)), 0);
+        assert_eq!(counted(rec(1, 100, 0, 500, false)), 1);
+        // Same position on both chromosomes: counted at read 2.
+        assert_eq!(counted(rec(0, 100, 1, 100, true)), 0);
+        assert_eq!(counted(rec(1, 100, 0, 100, false)), 1);
     }
 
     #[test]
