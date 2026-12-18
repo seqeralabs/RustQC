@@ -99,30 +99,12 @@ A default run also takes less than half the time it did in 0.2, even with the ne
 - File names with quotes or backslashes no longer break the generated R scripts, and the Qualimap report HTML-escapes them ([#254])
   - `--sample-name` rejects an empty name, `.`, `..`, and names containing `/` or `\`.
 - `--tin-seed` and `tin.seed` never changed the output, because TIN is deterministic. They are still accepted, but the flag is now hidden ([#258])
-- Config files and the command line ([#280])
-  - Unknown keys in a config file give a warning with the full key name, for example `rna.tin.enabeld`. Before, they were ignored without a word.
-  - `--paired=false` and `--flat-output=false` turn off `paired` and `flat_output` set in a config file.
-  - Several input files with the same name are rejected before the GTF is read, not after.
-  - The strandedness warning only mentions `--stranded` when you set it.
-  - The featureCounts header records the command line exactly as it was run.
-  - GTF errors give the line number.
-- An empty BAM, a BAM with only unmapped reads, or `--paired` on single-end reads no longer fails the whole sample ([#273])
-  - RustQC warns and skips the dupRadar plots, which have nothing to show, and every other tool still writes its output.
-- Biotype outputs are written when the featureCounts counts and summary files are both turned off in the config file ([#277])
-- preseq reports failed estimates and supports defects mode ([#275])
-  - preseq writes `preseq_skipped.txt` where upstream preseq exits with an error: fewer than 4 usable histogram terms, fewer than `n_bootstraps` stable bootstrap replicates, or no stable curve with `n_bootstraps: 0`. Before, it could write a curve of `NaN` rows and report success.
-  - `defects: true` now works like preseq's `-D`. Before, it had no effect.
-  - With `n_bootstraps: 1`, the confidence interval columns are filled, as upstream does.
-  - `seed` values above 4294967295 are rejected. Before, they were silently truncated.
-- Unsorted input is detected ([#274])
-  - With a BAM file that is not sorted by position, such as STAR's `Aligned.out.bam`, TIN, `geneBody_coverage` and the bigWig tracks are skipped with a warning, and their files from an earlier run are removed. Before, TIN and `geneBody_coverage` gave wrong numbers without a warning.
-  - `samtools stats` says `is sorted: 0` and leaves out the `COV` and `GCD` sections, as samtools does.
-- Input files and small fixes ([#283])
-  - The alignment format is read from the file contents, not the file name, so a SAM file named `.bam`, a BAM file named `.sam` or a BGZF-compressed SAM file opens correctly.
-  - A pipe or process substitution as input gives a clear error. RustQC reads each input more than once, so it needs a regular file.
-  - SAM input with `--threads` above 1 no longer suggests `samtools index`. It suggests converting to a sorted, indexed BAM.
-  - The Qualimap report no longer links the "Reads Genomic Origin" image when that plot was not drawn.
-  - A `0M` CIGAR operation no longer crashes debug builds.
+- Unknown config keys give a warning, and `--paired=false` / `--flat-output=false` override the config file ([#280])
+- An empty BAM, or `--paired` on single-end reads, no longer fails the whole sample ([#273])
+- Biotype outputs are written when the featureCounts counts and summary files are turned off ([#277])
+- preseq writes `preseq_skipped.txt` where upstream preseq gives an error, instead of a curve of `NaN` values, and `defects: true` now works ([#275])
+- Unsorted BAM files are detected: TIN, `geneBody_coverage` and bigWig are skipped with a warning instead of giving wrong numbers, and `samtools stats` reports `is sorted: 0` ([#274])
+- The alignment format is read from the file contents, not the extension ([#283])
 
 ### Installation and performance
 
@@ -146,11 +128,8 @@ A default run also takes less than half the time it did in 0.2, even with the ne
   - Images carry OCI labels for their source repository and version.
   - Each release is also tagged without the `v` prefix (`1.0.0`, alongside `v1.0.0`, `1.0`, `1` and `latest`). The AVX2, AVX-512 and SVE images get the same version tags with their suffix, for example `1.0.0-avx2` and `1-avx2`.
   - The crate on crates.io no longer includes the benchmark scripts.
-- Less memory with many unpaired reads ([#278])
-  - With more than one thread, a read whose mate is unmapped is paired as soon as it is read, instead of being held in memory until the end of the run. This lowers peak memory on BAM files with many such reads, such as those from STAR with `--outSAMunmapped Within`. The output does not change.
-- Less memory for Qualimap on BAM files without `NH` tags ([#276])
-  - Aligners such as BWA and Bowtie 2 don't write `NH` tags. Qualimap used to hold every read pair from such files in memory until the end of the run: 1M pairs needed 1.5 GB, now 20 MB.
-  - A BAM with secondary alignments but no `NH` tags is read a second time for Qualimap, so the results still match Qualimap 2.3.
+- Less memory with many reads whose mate is unmapped, as in STAR's `--outSAMunmapped Within` output ([#278])
+- Qualimap uses far less memory on BAM files without `NH` tags, such as BWA or Bowtie 2 output ([#276])
 
 [#97]: https://github.com/seqeralabs/RustQC/issues/97
 [#101]: https://github.com/seqeralabs/RustQC/pull/101
