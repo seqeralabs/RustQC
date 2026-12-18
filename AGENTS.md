@@ -286,9 +286,12 @@ The workflow (`.github/workflows/release.yml`) does the following:
 
 To prepare a release:
 
-1. Update `version` in `Cargo.toml`.
+1. Set `version` in `Cargo.toml` to the release version. Between releases `main` carries a
+   `-dev` version (for example `1.0.1-dev`): drop the suffix. The Release workflow refuses a
+   `-dev` version.
 2. Run `cargo update --package rustqc` to sync `Cargo.lock`.
-3. Add a new section to `CHANGELOG.md` following the existing format.
+3. Add a new section to `CHANGELOG.md` following the existing format, or put the date on the
+   one already there.
 4. Per-tool benchmark (on the Apple M1 Pro laptop, about 40 minutes): rerun
    `scripts/benchmark_per_tool.py --keep-warmup-output` with the release build
    and update `docs/src/data/per-tool-benchmarks.json` from its results. Then run
@@ -311,6 +314,8 @@ To prepare a release:
      whole-workflow benchmark below).
 6. Commit and push to `main`.
 7. Trigger the Release workflow via GitHub Actions.
+8. Once it has finished, bump `version` on `main` to the next `-dev` version (for example
+   `1.0.2-dev`) and run `cargo update --package rustqc` again.
 
 ## Key Dependencies
 

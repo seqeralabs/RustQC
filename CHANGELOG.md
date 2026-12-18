@@ -1,5 +1,33 @@
 # RustQC Changelog
 
+## [Version 1.0.1](https://github.com/seqeralabs/RustQC/releases/tag/v1.0.1) - Unreleased
+
+### Bug fixes
+
+- A gzipped reference FASTA without its indexes is no longer loaded whole by every reader ([#293], [#285])
+  - RustQC decompresses it once to a temporary file in `$TMPDIR` and removes it at the end of the run. On the GM12878 benchmark BAM with `-t 8` and a bgzipped reference without indexes, peak memory drops from 29.6 GB to 5.8 GB.
+  - A reference compressed with plain `gzip`, which 1.0.0 rejected, now works too.
+- dupRadar's `_intercept_slope.txt` prints the intercept and slope with 15 significant digits, as R's `paste()` does and as the `_mqc` file already did ([#292], [#279])
+- inner_distance counts a pair whose mates are on different chromosomes at the same mate as RSeQC, so `inner_distance.txt` lists it in the same place and the same pairs fall inside `--inner-distance-sample-size` ([#292], [#279])
+- preseq with `defects: true` redraws a bootstrap replicate that has fewer than 4 usable terms, as upstream preseq does, instead of keeping it ([#290], [#286])
+
+### Other changes
+
+- Between releases, `main` carries a `-dev` version (now `1.0.1-dev`), so `:dev` images and source builds don't report a released version. The Release workflow refuses to release a `-dev` version ([#295], [#294])
+- A test checks that the gene body fixture gives the same output at every thread count ([#291])
+
+[#279]: https://github.com/seqeralabs/RustQC/issues/279
+[#285]: https://github.com/seqeralabs/RustQC/issues/285
+[#286]: https://github.com/seqeralabs/RustQC/issues/286
+[#290]: https://github.com/seqeralabs/RustQC/pull/290
+[#291]: https://github.com/seqeralabs/RustQC/pull/291
+[#292]: https://github.com/seqeralabs/RustQC/pull/292
+[#293]: https://github.com/seqeralabs/RustQC/pull/293
+[#294]: https://github.com/seqeralabs/RustQC/issues/294
+[#295]: https://github.com/seqeralabs/RustQC/pull/295
+
+**Full Changelog**: https://github.com/seqeralabs/RustQC/compare/v1.0.0...v1.0.1
+
 ## [Version 1.0.0](https://github.com/seqeralabs/RustQC/releases/tag/v1.0.0) - 2026-12-18
 
 RustQC 1.0 adds bigWig coverage tracks and three more RSeQC tools, and its results now match the upstream tools that the next nf-core/rnaseq release uses: samtools 1.25, Subread featureCounts 2.1.1, RSeQC 5.0.4, Qualimap 2.3, preseq 3.2.0 and dupRadar 1.38.0.

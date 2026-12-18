@@ -47,8 +47,10 @@ Each section below covers a linked row in the overview: an output that differs, 
 
 R fits the duplication-rate curve with `glm()`, and RustQC with its own solver.
 The intercept and slope agree to within 1.3e-8 (relative) on the full-size
-benchmark, so they and the MultiQC curve can differ in the last digits. The
-duplication matrix itself is byte-identical.
+benchmark, so they and the MultiQC curve can differ in the last digits. Both
+tools write them with 15 significant digits, so `_intercept_slope.txt` differs
+only in the digits where the fits do. The duplication matrix itself is
+byte-identical.
 
 ### samtools stats
 
@@ -77,7 +79,10 @@ reproducible, but they are not the same draws as RSeQC's. The percentages, the
 
 ### inner_distance
 
-The frequency file is byte-identical. In `inner_distance_mean.txt` the mean and
+The per-pair file `inner_distance.txt` and the frequency file are
+byte-identical. RustQC counts a pair at the same mate as RSeQC, also when the
+mates are on different chromosomes, so the same pairs fall inside the
+`--inner-distance-sample-size` cap. In `inner_distance_mean.txt` the mean and
 median are identical, but the standard deviation, which RSeQC computes with
 NumPy, differs from the 13th significant digit on the large GM12878 BAM.
 

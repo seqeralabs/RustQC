@@ -183,14 +183,19 @@ and crates.io publish after all builds pass.
 
 To prepare a release:
 
-1. Update `version` in `Cargo.toml`.
+1. Set `version` in `Cargo.toml` to the release version. Between releases `main` carries a
+   `-dev` version (for example `1.0.1-dev`): drop the suffix. The Release workflow refuses a
+   `-dev` version.
 2. Run `cargo update --package rustqc` to sync `Cargo.lock`.
-3. Add a new section to `CHANGELOG.md` following the existing format.
+3. Add a new section to `CHANGELOG.md` following the existing format, or put the date on the
+   one already there.
 4. Commit and push to `main`.
 5. Once the `:dev` image of that commit is published, run the **Full-size test on Seqera Platform**
    workflow in [RustQC-benchmarks](https://github.com/seqeralabs/RustQC-benchmarks/actions) and
    check that it passes (it compares RustQC with the upstream tools on a whole-transcriptome sample).
 6. Trigger the **Release** workflow via GitHub Actions.
+7. Once it has finished, bump `version` on `main` to the next `-dev` version (for example
+   `1.0.2-dev`) and run `cargo update --package rustqc` again.
 
 ## Reporting issues
 

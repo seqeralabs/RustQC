@@ -79,8 +79,9 @@ The estimator rejects a sample in these cases. All but the first are cases where
   curve.
 
 `defects: true` works like Preseq's `-D`. It extrapolates with all usable terms
-and keeps every bootstrap replicate without the stability check, so the last two
-cases give a curve instead. That curve can be unreliable.
+and keeps bootstrap replicates without the stability check, so the last two
+cases give a curve instead. A replicate with fewer than 4 usable terms is still
+redrawn, as upstream does. That curve can be unreliable.
 
 After a successful enabled rerun in the same output layout, only the current
 artifact remains for that sample: a skipped estimate removes the previous curve,

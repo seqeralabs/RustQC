@@ -297,7 +297,7 @@ dupRadar runs featureCounts four times before it fits its model: with and withou
 
 </details>
 
-R fits the curve with `glm()` and RustQC with its own solver, so the intercept and slope differ in the 9th or 10th significant figure. Every value of the duplication matrix, counts, duplication rates and RPKM alike, is identical.
+R fits the curve with `glm()` and RustQC with its own solver, so the intercept and slope differ in the 9th or 10th significant figure. Both tools write them to `_intercept_slope.txt` with 15 significant digits. Every value of the duplication matrix, counts, duplication rates and RPKM alike, is identical.
 
 ## Configuring outputs
 
