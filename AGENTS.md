@@ -32,7 +32,8 @@ cargo fmt                # auto-format
 cargo fmt --check        # check only (CI uses this)
 
 # Lint (enforced in CI — default clippy, warnings are errors)
-cargo clippy -- -D warnings
+cargo clippy --all-targets -- -D warnings
+RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --lib   # docs.rs build, no broken links
 
 # Pre-commit hooks (runs fmt --check + clippy + file hygiene)
 # Install: brew install prek (or cargo install prek)
@@ -130,6 +131,15 @@ tests/
   data/                — Test BAM/GTF input files
   expected/            — R-generated reference outputs
   create_test_data.R   — R script to regenerate test data + references
+  create_*_test_data.sh — regenerate upstream-tool parity fixtures (bigwig, split_bam,
+                         gene_body_pileup, qualimap_sa)
+scripts/
+  benchmark_per_tool.py — per-tool speed/memory benchmark (docs: usage/performance)
+  benchmark_all.py      — whole benchmark on one Linux node: RustQC, scaling and upstream tools, resumable
+  update_docs_plots.py  — copies a release's plots from the benchmark run into docs/public
+  update_docs_benchmarks.py — benchmark_all.py results to docs/src/data/full-benchmark.json and the CPU scaling SVGs
+  compare_outputs.py    — benchmark_all.py results: each RustQC output against the upstream tool's
+  gene_body_bed.py      — BED of RustQC's geneBody transcripts, for the upstream docs plot
 ```
 
 Nested module structure — `src/lib.rs` declares the library modules (`config`, `cpu`, `gtf`,
@@ -257,7 +267,7 @@ GitHub Actions (`.github/workflows/ci.yml`) runs on push to `main` and all PRs:
 
 1. **Test** (matrix: `linux-x86_64`, `linux-x86_64-v3`, `macos-aarch64`) — `cargo build --release`, then `cargo test --release`
 2. **Formatting** — `cargo fmt --check`
-3. **Clippy** — `cargo clippy -- -D warnings`
+3. **Clippy** — `cargo clippy --all-targets -- -D warnings`, then `cargo doc --no-deps --lib` with `RUSTDOCFLAGS=-D warnings`
 4. **MSRV check** — `cargo check` on the toolchain in `rust-version` (`Cargo.toml`)
 5. **Security audit** — `cargo audit`
 
@@ -265,10 +275,11 @@ All five must pass. Actions are pinned by commit hash (`dtolnay/rust-toolchain`,
 
 ## Release Process
 
-Releases are triggered via **workflow dispatch** (GitHub Actions UI or `gh workflow run release`).
+Releases are triggered via **workflow dispatch** on `main` (GitHub Actions UI or `gh workflow run release`);
+the workflow refuses to release from any other branch.
 The workflow (`.github/workflows/release.yml`) does the following:
 
-1. Reads the version from `Cargo.toml` and validates it matches `Cargo.lock`.
+1. Reads the version from `Cargo.toml` and validates it matches `Cargo.lock` and has no tag yet.
 2. Builds all binary variants (8 targets) and Docker images (baseline + 3 SIMD).
 3. Only after all builds pass: creates a git tag, GitHub release (with changelog from `CHANGELOG.md`), and uploads binary artifacts.
 4. Publishes to crates.io as the final step.
@@ -278,8 +289,28 @@ To prepare a release:
 1. Update `version` in `Cargo.toml`.
 2. Run `cargo update --package rustqc` to sync `Cargo.lock`.
 3. Add a new section to `CHANGELOG.md` following the existing format.
-4. Commit and push to `main`.
-5. Trigger the Release workflow via GitHub Actions.
+4. Per-tool benchmark (on the Apple M1 Pro laptop, about 40 minutes): rerun
+   `scripts/benchmark_per_tool.py --keep-warmup-output` with the release build
+   and update `docs/src/data/per-tool-benchmarks.json` from its results. Then run
+   `scripts/update_docs_plots.py WORKDIR/out_warmup`, so every RustQC plot in the docs
+   and the example Qualimap report (`docs/public/examples/qualimap/`) come from the
+   release, and look over the tool pages.
+5. Whole-workflow benchmark (on AWS, about 16 hours), from the release commit:
+   - Start a Seqera Studio (VS Code image) on an AWS Cloud compute environment with
+     an `m5d.8xlarge` (32 vCPUs, local NVMe SSDs), clone RustQC at the release commit.
+   - `python3 scripts/benchmark_all.py start --workdir /tmp/rustqc-benchmark --compare v<previous>`;
+     the work folder must be on the local SSD. `watch` reattaches to the progress view,
+     and `start` again resumes after an interruption.
+   - Download `WORKDIR/rustqc-benchmark-results.tar.gz` when it finishes, then stop the Studio.
+   - `python3 scripts/update_docs_benchmarks.py RESULTS` updates `docs/src/data/full-benchmark.json`
+     and redraws `docs/public/benchmarks/cpu_scaling_{light,dark}.svg`.
+   - `python3 scripts/compare_outputs.py RESULTS` compares every output with the upstream
+     tools; make `docs/src/content/docs/usage/accuracy.mdx`, `AccuracyOverview.astro` and
+     the tool pages' comparison sections agree with it.
+   - Update the numbers written in prose and the README images (see the notes on the
+     whole-workflow benchmark below).
+6. Commit and push to `main`.
+7. Trigger the Release workflow via GitHub Actions.
 
 ## Key Dependencies
 
@@ -290,6 +321,7 @@ To prepare a release:
 | `plotters`             | Chart generation (PNG + SVG)          |
 | `serde`                | Config deserialization                |
 | `serde-saphyr`         | YAML config parsing (pure Rust)       |
+| `serde_ignored`        | Warnings for unknown config keys      |
 | `anyhow`               | Error handling                        |
 | `log`                  | Logging facade                        |
 | `env_logger`           | Log output backend                    |
@@ -327,9 +359,25 @@ is not running (only dupRadar needs duplicate-marked input).
 - Float output formatting must match R's behavior (15 significant digits, "NA" for NaN, trailing-zero trimming).
 - The pipeline processes BAM files which can be very large — performance matters.
 - System dependencies needed for building: none beyond the Rust toolchain. noodles handles BAM/SAM/CRAM I/O, `src/rna/rng.rs` ports the C++ RNG that preseq's bootstrap needs, and plot text uses plotters' `ab_glyph` backend with DejaVu Sans bundled in `assets/fonts/` (registered in `src/rna/fonts.rs`), all in pure Rust.
-- Benchmark results are produced by the [RustQC-benchmarks](https://github.com/seqeralabs/RustQC-benchmarks)
-  Nextflow pipeline. When benchmarks are re-run, verify that all results referenced in the docs
-  and the top-level `README.md` are updated to reflect the new numbers.
+- The whole-workflow benchmark (upstream tools one after another, RustQC thread scaling) comes
+  from `scripts/benchmark_all.py` on one AWS instance; `scripts/update_docs_benchmarks.py`
+  writes its results to `docs/src/data/full-benchmark.json`, which the homepage chart,
+  Benchmark Details, the CPU scaling table and the tool pages' run-time tables read, and
+  draws the CPU scaling chart (`docs/public/benchmarks/cpu_scaling_{light,dark}.svg`). The
+  headline numbers are also written out in prose (homepage card, introduction, Benchmark
+  Details, performance page, README caption) and in the README images
+  `docs/public/benchmarks/benchmark_{light,dark}.png` (screenshots of `BenchmarkChart`);
+  update those by hand when the benchmark is rerun.
+- The per-tool charts in `docs/src/content/docs/usage/performance.mdx` and the changelog
+  pages read `docs/src/data/per-tool-benchmarks.json`, from `scripts/benchmark_per_tool.py`
+  run locally; the performance page documents the inputs and how to run it. The GM12878 BAM is GRCh37, so use the GRCh37 Ensembl GTF (not
+  GENCODE), check that the `.bai` covers every record, and keep the BAM on a local SSD.
+- The tool pages show each RustQC plot next to the upstream tool's plot for the same
+  GM12878 BAM (`docs/public/benchmarks/large/`). `scripts/update_docs_plots.py` refreshes
+  the RustQC side for each release. The upstream side changes only when nf-core/rnaseq
+  moves to a new tool version; RSeQC's geneBody_coverage plot is drawn from a BED of
+  RustQC's transcripts (`scripts/gene_body_bed.py`), and its read_GC plot from
+  `read_GC.py`'s R script rendered at 1024×1024 like the others.
 - The YAML config mirrors the CLI subcommand hierarchy: all RNA-Seq settings live
   under a top-level `rna:` key. `rna.tools` is the config form of `--tools`.
   When adding a tool, add a `Tool` variant (named after its config section) and

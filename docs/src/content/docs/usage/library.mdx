@@ -16,7 +16,7 @@ Full API reference: **[docs.rs/rustqc](https://docs.rs/rustqc)**.
 
 ```toml
 [dependencies]
-rustqc = "0.2.1"  # Or whatever the latest release is
+rustqc = "1"
 ```
 
 SAM/BAM/CRAM I/O is handled by the pure-Rust [noodles](https://crates.io/crates/noodles)
@@ -30,20 +30,14 @@ The crate exposes these modules:
 | Module                        | Contents                                                                                                  |
 | ----------------------------- | --------------------------------------------------------------------------------------------------------- |
 | [`gtf`][docs-gtf]             | GTF gene-annotation parsing. `Gene`, `Transcript`, `Exon`, `parse_gtf`.                                   |
-| [`io`][docs-io]               | Transparent gzip-aware reader, FNV-1a hashing, number formatters.                                         |
 | [`config`][docs-config]       | Configuration types mirroring the CLI's YAML config file.                                                 |
-| [`summary`][docs-summary]     | Serializable types for the JSON run summary.                                                              |
-| [`cpu`][docs-cpu]             | CPU feature detection and binary-target identification.                                                   |
 | [`rna`][docs-rna]             | RNA-Seq analyses: `dupradar`, `featurecounts`, `qualimap`, `bigwig`, `preseq`, `rseqc`.                             |
 
 [`Strandedness`][docs-strandedness] lives at the crate root because it is used
 across most analysis modules.
 
 [docs-gtf]: https://docs.rs/rustqc/latest/rustqc/gtf/
-[docs-io]: https://docs.rs/rustqc/latest/rustqc/io/
 [docs-config]: https://docs.rs/rustqc/latest/rustqc/config/
-[docs-summary]: https://docs.rs/rustqc/latest/rustqc/summary/
-[docs-cpu]: https://docs.rs/rustqc/latest/rustqc/cpu/
 [docs-rna]: https://docs.rs/rustqc/latest/rustqc/rna/
 [docs-strandedness]: https://docs.rs/rustqc/latest/rustqc/enum.Strandedness.html
 
@@ -62,19 +56,6 @@ for (gene_id, gene) in genes.iter().take(3) {
 # Ok::<(), anyhow::Error>(())
 ```
 
-Open a possibly-gzipped annotation or output file with one call:
-
-```rust
-use std::io::BufRead;
-use rustqc::io::open_reader;
-
-let reader = open_reader("counts.tsv.gz")?;
-for line in reader.lines() {
-    println!("{}", line?);
-}
-# Ok::<(), anyhow::Error>(())
-```
-
 Use the `Strandedness` enum (it derives `serde::Deserialize` and clap's
 `ValueEnum`, so it integrates with both YAML configs and CLI parsers):
 
@@ -87,15 +68,20 @@ assert_eq!(s.to_string(), "reverse");
 
 ## Stability
 
-The library is at `0.2.x` and the public surface is intentionally small. Expect
-breaking changes in minor releases until `1.0`. Module visibility may be
-narrowed in future versions if internal types are inadvertently exposed.
+Everything shown on [docs.rs](https://docs.rs/rustqc) follows semantic
+versioning from 1.0. The config and GTF types are `#[non_exhaustive]`, so new
+fields and enum variants can arrive in minor releases: build them through
+`serde` or the library's own parsers rather than struct literals, and match
+their enums with a wildcard arm.
+
+Some modules are `pub` only so the `rustqc` binary and the integration tests
+can reach them, and are hidden from docs.rs: the BAM layer, the single-pass
+counting loop and its per-read accumulators, the JSON run summary types, and
+the `io` and `cpu` helpers. Hidden items are not covered by semver and can
+change in any release.
 
 <Aside type="note">
 The full single-pass RNA-Seq pipeline (the `run_rna` orchestrator that the
-binary uses) is not yet exposed as a library entry point. For now, library
-consumers drive individual analyses themselves. Pipeline-level orchestration
-may be exposed in a future release — track [issue #72][issue-72].
+binary uses) is not exposed as a library entry point. Library consumers drive
+individual analyses themselves.
 </Aside>
-
-[issue-72]: https://github.com/seqeralabs/RustQC/issues/72

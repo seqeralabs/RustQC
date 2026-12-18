@@ -6,7 +6,7 @@
 //! depth runs, so live state is bounded by the widest read (or fragment), not
 //! by chromosome length.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 
 use crate::config::{BigwigConfig, BigwigTrack, ReadEnd};
 use crate::rna::bam;
@@ -148,13 +148,12 @@ impl TrackAccum {
 
 /// Coverage accumulators for every requested track of one BAM.
 #[derive(Debug)]
+#[doc(hidden)]
 pub struct GenomeCovAccum {
     mode: CoverageMode,
     tracks: Vec<TrackAccum>,
     tid: Option<u32>,
-    last_pos: u64,
-    done_tids: HashSet<u32>,
-    /// Set once a read arrives out of coordinate order; the tracks are then
+    /// Set by [`mark_unsorted`](Self::mark_unsorted); the tracks are then
     /// dropped rather than written wrong.
     unsorted: bool,
     blocks: Vec<(u64, u64)>,
@@ -176,8 +175,6 @@ impl GenomeCovAccum {
                 .map(|t| TrackAccum::new(t, stranded))
                 .collect(),
             tid: None,
-            last_pos: 0,
-            done_tids: HashSet::new(),
             unsorted: false,
             blocks: Vec::new(),
         }
@@ -197,11 +194,12 @@ impl GenomeCovAccum {
             for t in &mut self.tracks {
                 t.finish_chrom(tid);
             }
-            self.done_tids.insert(tid);
         }
     }
 
-    /// Add one record. `chrom_len` is the length of reference `tid`.
+    /// Add one record. `chrom_len` is the length of reference `tid`. Records
+    /// must be coordinate-sorted: call [`mark_unsorted`](Self::mark_unsorted)
+    /// instead once they are not.
     pub fn process_read(&mut self, record: &bam::Record, tid: u32, chrom_len: u64) {
         if record.is_unmapped() || self.unsorted {
             return;
@@ -209,17 +207,11 @@ impl GenomeCovAccum {
         let pos = record.pos().max(0) as u64;
         if self.tid != Some(tid) {
             self.finish();
-            if self.done_tids.contains(&tid) {
-                return self.mark_unsorted();
-            }
             for t in &mut self.tracks {
                 t.start_chrom(chrom_len);
             }
             self.tid = Some(tid);
-        } else if pos < self.last_pos {
-            return self.mark_unsorted();
         }
-        self.last_pos = pos;
 
         coverage_blocks(record, &self.mode, &mut self.blocks);
         let is_reverse = filter_is_reverse(record, self.mode.du);
@@ -237,7 +229,8 @@ impl GenomeCovAccum {
         }
     }
 
-    fn mark_unsorted(&mut self) {
+    /// Drop all coverage: the input is not coordinate-sorted.
+    pub fn mark_unsorted(&mut self) {
         self.unsorted = true;
         self.tid = None;
         for t in &mut self.tracks {
@@ -624,8 +617,12 @@ mod tests {
 
     #[test]
     fn test_unsorted_input_drops_tracks() {
-        let reads = [sam(0, 101, "10M"), sam(0, 51, "10M")];
-        let result = run(&BigwigConfig::default(), Strandedness::Unstranded, &reads);
+        let mut acc = GenomeCovAccum::new(&BigwigConfig::default(), Strandedness::Unstranded);
+        acc.process_read(&sam(0, 101, "10M"), 0, SIZE);
+        acc.mark_unsorted();
+        acc.process_read(&sam(0, 151, "10M"), 0, SIZE);
+        acc.finish();
+        let result = acc.into_result(vec![("c".to_string(), SIZE)]);
         assert!(result.unsorted);
         assert!(track_bedgraph(&result, 0).is_empty());
     }

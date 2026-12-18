@@ -348,6 +348,10 @@ pub struct BamStatAccum {
     gcd_pos: i64,
     /// Chromosome tid of the current GCD bin.
     gcd_tid: i32,
+    /// Start of the previous read seen by the samtools stats sort check.
+    stats_pos: i64,
+    /// A read started before the previous one on the same contig.
+    stats_unsorted: bool,
     /// Collect the samtools stats counters (CHK and everything in
     /// `process_stats_read`). Off when only bam_stat / flagstat / idxstats run.
     collect_stats: bool,
@@ -437,6 +441,8 @@ impl Default for BamStatAccum {
             gcd_cur: None,
             gcd_pos: -1,
             gcd_tid: -1,
+            stats_pos: 0,
+            stats_unsorted: false,
             collect_stats: true,
         }
     }
@@ -758,6 +764,16 @@ impl BamStatAccum {
                 _ => 0,
             })
             .sum::<u64>();
+
+        // Like samtools, only a step back on the same contig counts as unsorted,
+        // and that ends GC-depth and coverage collection.
+        if tid == self.gcd_tid && pos < self.stats_pos {
+            self.stats_unsorted = true;
+        }
+        self.stats_pos = pos;
+        if self.stats_unsorted {
+            return;
+        }
 
         // GC-depth bins (no reference): a new bin on the first read, a contig
         // change, or a read starting more than GCD_BIN_SIZE past the bin start.
@@ -1108,6 +1124,8 @@ impl BamStatAccum {
         for i in 0..3 {
             self.chk[i] = self.chk[i].wrapping_add(other.chk[i]);
         }
+
+        self.stats_unsorted |= other.stats_unsorted;
 
         // COV histogram (additive merge)
         for (depth, count) in other.cov_hist {
@@ -1532,10 +1550,15 @@ pub struct JuncAnnotAccum {
 
 impl JuncAnnotAccum {
     /// Process a single BAM record.
+    ///
+    /// `chrom_upper` is the GTF-resolved name, used to classify the junction
+    /// against the annotation. `bam_chrom_upper` is the BAM reference name,
+    /// stored in the `Junction` and written to the outputs, as RSeQC does.
     pub fn process_read(
         &mut self,
         record: &bam::Record,
         chrom_upper: &str,
+        bam_chrom_upper: &str,
         ref_junctions: &ReferenceJunctions,
         min_intron: u64,
         mapq_cut: u8,
@@ -1578,7 +1601,7 @@ impl JuncAnnotAccum {
             }
 
             let junction = Junction {
-                chrom: chrom_upper.to_string(),
+                chrom: bam_chrom_upper.to_string(),
                 intron_start,
                 intron_end,
             };
@@ -2020,6 +2043,9 @@ pub struct RseqcAccumulators {
     pub gene_body: Option<super::gene_body_coverage::GeneBodyCoverageAccum>,
     /// read GC distribution accumulator (`None` when disabled).
     pub read_gc: Option<super::read_gc::ReadGcAccum>,
+    /// The input is not coordinate-sorted, so TIN and geneBody_coverage
+    /// stopped counting and their results must not be written.
+    pub unsorted: bool,
 }
 
 impl RseqcAccumulators {
@@ -2038,6 +2064,7 @@ impl RseqcAccumulators {
             split_bam: None,
             gene_body: None,
             read_gc: None,
+            unsorted: false,
         }
     }
 
@@ -2116,6 +2143,7 @@ impl RseqcAccumulators {
             } else {
                 None
             },
+            unsorted: false,
         }
     }
 
@@ -2129,6 +2157,7 @@ impl RseqcAccumulators {
         record: &bam::Record,
         chrom: &str,
         chrom_upper: &str,
+        bam_chrom_upper: &str,
         annotations: &RseqcAnnotations,
         config: &RseqcConfig,
     ) {
@@ -2160,6 +2189,7 @@ impl RseqcAccumulators {
             accum.process_read(
                 record,
                 chrom_upper,
+                bam_chrom_upper,
                 ref_junctions,
                 config.min_intron,
                 config.mapq_cut,
@@ -2192,7 +2222,9 @@ impl RseqcAccumulators {
         let shared_pileup = self.tin.is_some()
             && self.gene_body.is_some()
             && annotations.tin_index.is_some_and(|i| i.shares_pileup());
-        if let (Some(ref mut accum), Some(tin_index)) = (&mut self.tin, annotations.tin_index) {
+        if let (false, Some(ref mut accum), Some(tin_index)) =
+            (self.unsorted, &mut self.tin, annotations.tin_index)
+        {
             match &mut self.gene_body {
                 Some(gene_body) if shared_pileup => {
                     accum.process_read_with_gene_body(record, chrom_upper, tin_index, gene_body)
@@ -2222,9 +2254,11 @@ impl RseqcAccumulators {
         }
 
         // gene body coverage: needs sampled positions, uses uppercased chrom
-        if let (Some(ref mut accum), Some(index)) =
-            (&mut self.gene_body, annotations.gene_body_index)
-        {
+        if let (false, Some(ref mut accum), Some(index)) = (
+            self.unsorted,
+            &mut self.gene_body,
+            annotations.gene_body_index,
+        ) {
             if !shared_pileup {
                 accum.process_read(record, chrom_upper, index);
             }
@@ -2263,7 +2297,10 @@ impl RseqcAccumulators {
             split_bam,
             gene_body,
             read_gc,
+            unsorted,
         } = self;
+        *unsorted |= other.unsorted;
+        let sorted = !*unsorted;
         rayon::scope(|s| {
             spawn_merge(s, bam_stat, other.bam_stat, |a, b| a.merge(b));
             spawn_merge(s, infer_exp, other.infer_exp, |a, b| a.merge(b));
@@ -2272,10 +2309,12 @@ impl RseqcAccumulators {
             spawn_merge(s, junc_annot, other.junc_annot, |a, b| a.merge(b));
             spawn_merge(s, junc_sat, other.junc_sat, |a, b| a.merge(b));
             spawn_merge(s, inner_dist, other.inner_dist, |a, b| a.merge(b));
-            spawn_merge(s, tin, other.tin, |a, b| a.merge(b));
+            spawn_merge(s, tin, other.tin.filter(|_| sorted), |a, b| a.merge(b));
             spawn_merge(s, preseq, other.preseq, |a, b| a.merge(b));
             spawn_merge(s, split_bam, other.split_bam, |a, b| a.merge(b));
-            spawn_merge(s, gene_body, other.gene_body, |a, b| a.merge(b));
+            spawn_merge(s, gene_body, other.gene_body.filter(|_| sorted), |a, b| {
+                a.merge(b)
+            });
             spawn_merge(s, read_gc, other.read_gc, |a, b| a.merge(b));
         });
     }
@@ -2545,6 +2584,7 @@ impl BamStatAccum {
             chk: self.chk,
             cov_hist: self.cov_hist.into_iter().collect(),
             gcd_bins,
+            is_sorted: !self.stats_unsorted,
             other_fragments: self.other_fragments,
             stats_qcfail: self.stats_qcfail,
             stats_unmapped: self.stats_unmapped,

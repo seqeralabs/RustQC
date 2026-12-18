@@ -191,6 +191,55 @@ fn test_preseq_negative_good_toulmin_writes_status_without_curve() {
 }
 
 #[test]
+fn test_preseq_histogram_gap_writes_status_without_curve() {
+    // No fragment seen 3 times, so only 2 terms are usable.
+    let multiplicities: Vec<_> = [(1, 20), (2, 5), (4, 2)]
+        .into_iter()
+        .flat_map(|(copies, molecules)| std::iter::repeat_n(copies, molecules))
+        .collect();
+    let fixture = Fixture::new(&multiplicities);
+    assert_skipped(&fixture, "Too few usable terms for extrapolation (2", false);
+    fs::remove_dir_all(fixture.root).unwrap();
+}
+
+/// Defects mode keeps unstable bootstrap replicates, NaN ones included; these
+/// must not abort the median and quantiles, and must change the curve.
+#[test]
+fn test_preseq_defects_mode_changes_curve() {
+    let root = std::env::temp_dir().join(format!(
+        "rustqc-preseq-defects-{}-{}",
+        std::process::id(),
+        FIXTURE_COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    let run = |defects: bool| {
+        let out = root.join(format!("out-{defects}"));
+        let config = root.join(format!("config-{defects}.yaml"));
+        fs::create_dir_all(&root).unwrap();
+        fs::write(
+            &config,
+            format!("rna:\n  preseq:\n    defects: {defects}\n"),
+        )
+        .unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_rustqc"))
+            .args([
+                "rna",
+                concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/test.bam"),
+            ])
+            .args(["--tools", "preseq", "--threads", "1", "--config"])
+            .arg(&config)
+            .arg("--outdir")
+            .arg(&out)
+            .env("XDG_CONFIG_HOME", root.join("config-home"))
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", messages(&output));
+        fs::read_to_string(out.join("preseq/test.lc_extrap.txt")).unwrap()
+    };
+    assert_ne!(run(true), run(false));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn test_preseq_skipped_status_respects_flat_output() {
     let fixture = Fixture::new(&[1, 1]);
     assert_skipped(&fixture, "Too few distinct molecules (2)", true);
@@ -226,7 +275,9 @@ fn test_preseq_skipped_status_write_error_is_not_swallowed() {
 }
 
 fn estimable_fixture() -> Fixture {
-    let multiplicities: Vec<_> = [(1, 100), (2, 50), (3, 25), (4, 12), (5, 6), (6, 3), (7, 1)]
+    // Not an exact halving (100, 50, 25, ...): equal count ratios give a zero
+    // QD denominator, and preseq rejects that curve.
+    let multiplicities: Vec<_> = [(1, 100), (2, 45), (3, 20), (4, 10), (5, 5), (6, 3), (7, 1)]
         .into_iter()
         .flat_map(|(copies, molecules)| std::iter::repeat_n(copies, molecules))
         .collect();

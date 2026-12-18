@@ -1,27 +1,81 @@
 ---
+// Bar lengths, tooltips and times come from src/data/full-benchmark.json;
+// `release="0.1"` draws the measurement from before RustQC 0.1 instead.
+import { dur, rustqc, traditional, upstream } from '../scripts/full-benchmark';
+
 interface Props {
   className?: string;
+  release?: '0.1';
 }
 
-const { className = '' } = Astro.props;
+const { className = '', release } = Astro.props;
+
+const sum = (...steps: string[]) => steps.reduce((t, s) => t + upstream[s].wall_s, 0);
+// Measured on AWS on 9 March 2026, with a development build from before 0.1.0.
+const V01 = {
+  rustqc: 894,
+  dupradar: 8064,
+  qualimap: 3734,
+  samtools: 789,
+  preseq: 2349,
+  featurecounts: 183,
+  rseqc: 5843,
+  rseqcLabel: 'RSeQC (7 tools, excl. TIN)',
+  tin: 35086,
+  bigwig: 0,
+};
+const t =
+  release === '0.1'
+    ? V01
+    : {
+        rustqc: rustqc.wall_s,
+        dupradar: sum('dupradar'),
+        qualimap: sum('samtools_sort_n', 'qualimap'),
+        samtools: sum('samtools_flagstat', 'samtools_idxstats', 'samtools_stats'),
+        preseq: sum('preseq'),
+        featurecounts: sum('featurecounts'),
+        rseqc: sum(
+          'bam_stat', 'infer_experiment', 'inner_distance', 'junction_annotation',
+          'junction_saturation', 'read_distribution', 'read_duplication', 'read_gc',
+          'genebody_coverage', 'gtf2bed',
+        ),
+        rseqcLabel: 'RSeQC (9 tools, excl. TIN)',
+        tin: sum('tin'),
+        bigwig: sum('bigwig'),
+      };
+const total = release === '0.1' ? 56048 : traditional.wall_s;
+const pad = (n: number) => String(n).padStart(2, '0');
+// Tooltip times keep a zero-padded second unit: "1h 02m", "3m 03s".
+const tip = (s: number) => {
+  const r = Math.round(s);
+  if (r >= 3600) {
+    const m = Math.round(r / 60);
+    return `${Math.floor(m / 60)}h ${pad(m % 60)}m`;
+  }
+  return `${Math.floor(r / 60)}m ${pad(r % 60)}s`;
+};
+const caption =
+  release === '0.1'
+    ? 'Run time for a large paired-end RNA-seq BAM (~186M reads) on AWS. RSeQC TIN alone takes 9h 45m; RustQC completes everything in 14m 54s.'
+    : `Run time for a large paired-end RNA-seq BAM (201.6M alignments) on AWS. RSeQC TIN alone takes ${dur(t.tin)}; RustQC completes everything in ${dur(t.rustqc)}.`;
 ---
 
 <div
   class={`benchmark-chart ${className}`.trim()}
   role="img"
-  aria-label="Benchmark: RustQC 14m 54s vs traditional tools ~15h 34m sequential (AWS)"
+  aria-label={`Benchmark: RustQC ${dur(t.rustqc)} vs traditional tools ~${dur(total)} sequential (AWS)`}
 >
   <div class="bench-row">
     <span class="bench-label">RustQC</span>
     <div class="bench-track">
       <div
         class="bench-bar rustqc-bar"
-        style="--pct: 1.60%"
-        data-tip="RustQC total runtime — 14m 54s"
+        style={`--pct: ${((t.rustqc / total) * 100).toFixed(2)}%`}
+        data-tip={`RustQC total runtime — ${tip(t.rustqc)}`}
       >
-        <div class="bench-seg" style="flex: 894"></div>
+        <div class="bench-seg" style={`flex: ${Math.round(t.rustqc)}`}></div>
       </div>
-      <span class="bench-time">14m 54s</span>
+      <span class="bench-time">{dur(t.rustqc)}</span>
     </div>
   </div>
   <div class="bench-row">
@@ -30,47 +84,53 @@ const { className = '' } = Astro.props;
       <div class="bench-bar trad-bar" style="--pct: 100%">
         <div
           class="bench-seg seg-dupradar"
-          data-tip="dupRadar — 2h 14m"
-          style="flex: 8064"
+          data-tip={`dupRadar — ${tip(t.dupradar)}`}
+          style={`flex: ${Math.round(t.dupradar)}`}
         ></div>
         <div
           class="bench-seg seg-qualimap"
-          data-tip="Qualimap — 1h 02m"
-          style="flex: 3734"
+          data-tip={`Qualimap — ${tip(t.qualimap)}`}
+          style={`flex: ${Math.round(t.qualimap)}`}
         ></div>
         <div
           class="bench-seg seg-samtools"
-          data-tip="samtools (3 tools) — 13m 09s"
-          style="flex: 789"
+          data-tip={`samtools (3 tools) — ${tip(t.samtools)}`}
+          style={`flex: ${Math.round(t.samtools)}`}
         ></div>
         <div
           class="bench-seg seg-preseq"
-          data-tip="preseq — 39m 09s"
-          style="flex: 2349"
+          data-tip={`preseq — ${tip(t.preseq)}`}
+          style={`flex: ${Math.round(t.preseq)}`}
         ></div>
         <div
           class="bench-seg seg-fc"
-          data-tip="featureCounts — 3m 03s"
-          style="flex: 183"
+          data-tip={`featureCounts — ${tip(t.featurecounts)}`}
+          style={`flex: ${Math.round(t.featurecounts)}`}
         ></div>
+        {t.bigwig > 0 && (
+          <div
+            class="bench-seg seg-bigwig"
+            data-tip={`bigWig (bedtools) — ${tip(t.bigwig)}`}
+            style={`flex: ${Math.round(t.bigwig)}`}
+          ></div>
+        )}
         <div
           class="bench-seg seg-rseqc"
-          data-tip="RSeQC (7 tools, excl. TIN) — 1h 37m"
-          style="flex: 5843"
+          data-tip={`${t.rseqcLabel} — ${tip(t.rseqc)}`}
+          style={`flex: ${Math.round(t.rseqc)}`}
         ></div>
         <div
           class="bench-seg seg-tin"
-          data-tip="tin.py — 9h 45m"
-          style="flex: 35086"
+          data-tip={`tin.py — ${tip(t.tin)}`}
+          style={`flex: ${Math.round(t.tin)}`}
         ></div>
       </div>
-      <span class="bench-time">15h 34m</span>
+      <span class="bench-time">{dur(total)}</span>
     </div>
   </div>
   <div class="bench-tooltip"></div>
   <p class="bench-caption">
-    Run time for a large paired-end RNA-seq BAM (~186M reads) on AWS. RSeQC TIN
-    alone takes 9h 45m; RustQC completes everything in 14m 54s.
+    {caption}
   </p>
 </div>
 
@@ -146,6 +206,9 @@ const { className = '' } = Astro.props;
   .seg-fc {
     background: #f97316;
   }
+  .seg-bigwig {
+    background: #14b8a6;
+  }
   .seg-rseqc {
     background: #3b82f6;
   }
@@ -187,9 +250,9 @@ const { className = '' } = Astro.props;
       document.querySelectorAll('.benchmark-chart').forEach((chart) => {
         const tip = chart.querySelector('.bench-tooltip');
         if (!tip) return;
-        chart.querySelectorAll('.bench-seg[data-tip]').forEach((seg) => {
+        chart.querySelectorAll('[data-tip]').forEach((seg) => {
           seg.addEventListener('mouseenter', (e) => {
-            tip.textContent = e.target.dataset.tip;
+            tip.textContent = e.currentTarget.dataset.tip;
             tip.style.display = 'block';
           });
           seg.addEventListener('mousemove', (e) => {
@@ -213,6 +276,5 @@ const { className = '' } = Astro.props;
     }
 
     initBenchTooltips();
-    document.addEventListener('astro:page-load', initBenchTooltips);
   })();
 </script>

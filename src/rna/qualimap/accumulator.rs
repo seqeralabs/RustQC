@@ -244,6 +244,8 @@ pub struct QualimapAccum {
     chrom_names: Vec<Option<String>>,
     /// Strandedness protocol.
     stranded: Strandedness,
+    /// See `QualimapResult::secondary_without_nh`.
+    secondary_without_nh: bool,
 }
 
 impl QualimapAccum {
@@ -256,6 +258,7 @@ impl QualimapAccum {
             fragments: FxHashMap::default(),
             chrom_names: Vec::new(),
             stranded,
+            secondary_without_nh: false,
         }
     }
 
@@ -389,11 +392,17 @@ impl QualimapAccum {
             // A pair is complete with its two primary records unless the name
             // may have more records that pass the filters: a supplementary
             // record (announced by the SA tag on every part of a chimeric
-            // alignment), or secondary records, which are only kept when they
-            // lack an NH tag (with NH present they have NH > 1).
+            // alignment), or secondary records without an NH tag, which nothing
+            // announces. Holding every NH-less pair for those would keep the
+            // whole input in memory, so that is done only when re-reading a BAM
+            // that has them.
+            let has_sa = record.has_aux(b"SA");
+            if nh.is_none() && (is_secondary || (flags & BAM_FSUPPLEMENTARY != 0 && !has_sa)) {
+                self.secondary_without_nh = true;
+            }
             let extra_records_possible = flags & (BAM_FSECONDARY | BAM_FSUPPLEMENTARY) != 0
-                || nh.is_none()
-                || record.has_aux(b"SA");
+                || has_sa
+                || (index.hold_pairs_without_nh && nh.is_none());
             self.add_to_fragment(record.qname(), data, extra_records_possible, index);
         } else {
             // SE mode or non-proper pair: processRead (numReads = 1)
@@ -678,6 +687,7 @@ impl QualimapAccum {
         self.counters.merge(&other.counters);
         self.coverage.merge(other.coverage);
         self.junction_motifs.merge(&other.junction_motifs);
+        self.secondary_without_nh |= other.secondary_without_nh;
         if other.chrom_names.len() > self.chrom_names.len() {
             self.chrom_names.resize(other.chrom_names.len(), None);
         }
@@ -746,6 +756,7 @@ impl QualimapAccum {
             transcript_coverage_raw: self.coverage,
             ssp_fwd: self.counters.ssp_fwd,
             ssp_rev: self.counters.ssp_rev,
+            secondary_without_nh: self.secondary_without_nh,
         }
     }
 }
@@ -1107,5 +1118,66 @@ mod tests {
         j1.merge(&j2);
         assert_eq!(j1.counts[&(*b"GT", *b"AG")], 8);
         assert_eq!(j1.counts[&(*b"GC", *b"AG")], 1);
+    }
+
+    /// `tests/data/qualimap_nh` (proper pairs without NH tags): its records in
+    /// coordinate order, as `(read name, chromosome, record)`, and the Qualimap
+    /// index of its GTF.
+    fn nh_fixture() -> (Vec<(String, String, bam::Record)>, QualimapIndex) {
+        use crate::rna::bam::header::{HeaderRecord, HeaderView};
+        let genes = crate::gtf::parse_gtf("tests/data/qualimap_nh/genes.gtf", &[]).unwrap();
+        let sam = std::fs::read_to_string("tests/data/qualimap_nh/qualimap_nh.sam").unwrap();
+        let mut header = bam::Header::new();
+        for chrom in ["chr1", "chr2"] {
+            header.push_record(
+                HeaderRecord::new(b"SQ")
+                    .push_tag(b"SN", chrom)
+                    .push_tag(b"LN", "20000"),
+            );
+        }
+        let view = HeaderView::from_header(&header);
+        let mut records: Vec<_> = sam
+            .lines()
+            .filter(|line| !line.starts_with('@'))
+            .map(|line| {
+                let fields: Vec<&str> = line.split('\t').collect();
+                let record = bam::Record::from_sam(&view, line.as_bytes()).unwrap();
+                (fields[0].to_string(), fields[2].to_string(), record)
+            })
+            .collect();
+        records.sort_by_key(|(_, _, r)| (r.tid(), r.pos()));
+        (records, QualimapIndex::from_genes(&genes))
+    }
+
+    #[test]
+    fn test_pair_without_nh_is_counted_when_both_mates_are_seen() {
+        let (records, index) = nh_fixture();
+        let mut accum = QualimapAccum::new(Strandedness::Unstranded);
+        for (_, chrom, record) in records.iter().filter(|(name, ..)| name == "pair_plain") {
+            accum.process_read(record, chrom, &index);
+        }
+        assert_eq!(accum.unmatched_count(), 0, "pair held without NH tags");
+        assert_eq!(accum.counters.exonic_reads, 2);
+    }
+
+    #[test]
+    fn test_secondary_without_nh_needs_pairs_held() {
+        let (records, mut index) = nh_fixture();
+        let run = |index: &QualimapIndex| {
+            let mut accum = QualimapAccum::new(Strandedness::Unstranded);
+            for (_, chrom, record) in &records {
+                accum.process_read(record, chrom, index);
+            }
+            accum.flush_unpaired(index);
+            accum.into_result()
+        };
+        assert!(run(&index).secondary_without_nh);
+
+        index.hold_pairs_without_nh = true;
+        let held = run(&index);
+        assert_eq!(
+            held.exonic_reads, 4,
+            "only pair_plain and pair_gene3 are two-record groups"
+        );
     }
 }

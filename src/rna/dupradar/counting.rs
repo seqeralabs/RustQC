@@ -25,8 +25,9 @@ use indexmap::IndexMap;
 use indicatif::ProgressBar;
 use log::{debug, warn};
 use rayon::prelude::*;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 // ===================================================================
@@ -287,10 +288,6 @@ pub struct CountResult {
     pub fc_multimapping: u64,
     /// Per-read: unmapped reads
     pub fc_unmapped: u64,
-    /// Per-read: singleton reads (unmatched mates after cross-chromosome reconciliation)
-    pub fc_singleton: u64,
-    /// Per-read: chimeric reads (mates on different chromosomes)
-    pub fc_chimera: u64,
 
     // --- featureCounts biotype-level per-read counts ---
     // Matches `featureCounts -g gene_biotype` behaviour where exons are grouped
@@ -310,7 +307,6 @@ pub struct CountResult {
     /// Accumulated RSeQC tool results, if RSeQC tools were enabled
     pub rseqc: Option<RseqcAccumulators>,
     /// Qualimap RNA-Seq QC results (if enabled).
-    #[allow(dead_code)]
     pub qualimap: Option<crate::rna::qualimap::QualimapResult>,
     /// Genome coverage for bigWig tracks (if enabled).
     pub genomecov: Option<crate::rna::bigwig::GenomeCovResult>,
@@ -459,9 +455,12 @@ fn cigar_to_aligned_blocks(
             // Alignment match (M), sequence match (=), sequence mismatch (X):
             // These consume both reference and query bases. They represent
             // actual aligned segments.
+            // A zero-length block (`0M`) covers no base: skip it.
             Cigar::Match(len) | Cigar::Equal(len) | Cigar::Diff(len) => {
                 let len = *len as u64;
-                blocks.push((ref_pos, ref_pos + len));
+                if len > 0 {
+                    blocks.push((ref_pos, ref_pos + len));
+                }
                 ref_pos += len;
             }
             // Reference skip (N): intron in RNA-seq. Advances reference only.
@@ -516,6 +515,51 @@ fn hash_qname(qname: &[u8]) -> u64 {
     crate::io::fnv1a(qname)
 }
 
+/// Detects input that is not coordinate-sorted: a mapped read starting
+/// before the previous one on its reference, or a reference coming back after
+/// another one. TIN, geneBody_coverage and bigWig give wrong numbers then.
+#[derive(Debug, Default)]
+struct SortCheck {
+    tid: Option<i32>,
+    pos: i64,
+    done_tids: FxHashSet<i32>,
+    unsorted: bool,
+}
+
+impl SortCheck {
+    /// Check `record`, which comes before any accumulator sees it, and on the
+    /// first one out of order tell the accumulators that need sorted input.
+    #[inline]
+    fn check(
+        &mut self,
+        record: &bam::Record,
+        genomecov: Option<&mut GenomeCovAccum>,
+        rseqc: Option<&mut RseqcAccumulators>,
+    ) {
+        if self.unsorted || record.is_unmapped() || record.tid() < 0 {
+            return;
+        }
+        let (tid, pos) = (record.tid(), record.pos());
+        if self.tid != Some(tid) {
+            if let Some(prev) = self.tid.replace(tid) {
+                self.done_tids.insert(prev);
+            }
+            self.unsorted = self.done_tids.contains(&tid);
+        } else {
+            self.unsorted = pos < self.pos;
+        }
+        self.pos = pos;
+        if self.unsorted {
+            if let Some(gc) = genomecov {
+                gc.mark_unsorted();
+            }
+            if let Some(rseqc) = rseqc {
+                rseqc.unsorted = true;
+            }
+        }
+    }
+}
+
 /// Accumulated results from processing a batch of chromosomes.
 /// Each parallel worker produces one of these, which are then merged.
 #[derive(Debug)]
@@ -560,10 +604,6 @@ struct ChromResult {
     fc_no_features: u64,
     fc_multimapping: u64,
     fc_unmapped: u64,
-    /// Per-read: singleton reads (mate unmapped or missing)
-    fc_singleton: u64,
-    /// Per-read: chimeric reads (mates on different chromosomes)
-    fc_chimera: u64,
 
     // --- featureCounts biotype-level per-read statistics ---
     // Matches `featureCounts -g gene_biotype` behaviour: exons are grouped
@@ -610,8 +650,6 @@ impl ChromResult {
             fc_no_features: 0,
             fc_multimapping: 0,
             fc_unmapped: 0,
-            fc_singleton: 0,
-            fc_chimera: 0,
             biotype_reads: vec![0u64; num_biotypes],
             fc_biotype_assigned: 0,
             fc_biotype_ambiguous: 0,
@@ -755,8 +793,6 @@ impl ChromResult {
         self.fc_no_features += other.fc_no_features;
         self.fc_multimapping += other.fc_multimapping;
         self.fc_unmapped += other.fc_unmapped;
-        self.fc_singleton += other.fc_singleton;
-        self.fc_chimera += other.fc_chimera;
         // Merge biotype-level counts
         for (i, &count) in other.biotype_reads.iter().enumerate() {
             self.biotype_reads[i] += count;
@@ -1057,7 +1093,10 @@ fn process_counting_record(
         is_unmapped,
         mate_unmapped,
     };
-    if parallel && own_tid != mate_tid {
+    // RNEXT is where the mate record sits, even when it is unmapped (`mate_tid`
+    // is then -1). RNEXT `*`: the mate is unplaced and never reaches the pairer.
+    let rnext = record.mtid();
+    if parallel && rnext >= 0 && rnext != record.tid() {
         // Pairing in each worker could consume two records that should have
         // been matched to records from another chromosome first.
         result
@@ -1113,6 +1152,9 @@ fn process_chromosome_batch(
     let tid_to_rseqc_chrom = &tid_to_gtf_chrom;
     let tid_to_rseqc_chrom_upper: Vec<String> =
         tid_to_gtf_chrom.iter().map(|s| s.to_uppercase()).collect();
+    // BAM reference names, uppercased: junction_annotation writes these (as RSeQC does).
+    let tid_to_bam_chrom_upper: Vec<String> =
+        tid_to_name.iter().map(|s| s.to_uppercase()).collect();
 
     // Open an indexed reader for this thread (supports BAM with .bai/.csi and CRAM with .crai)
     let mut bam = bam::IndexedReader::from_path(bam_path)
@@ -1132,6 +1174,7 @@ fn process_chromosome_batch(
     let mut gene_hits: Vec<GeneIdx> = Vec::new();
     let mut biotype_hits_buf: Vec<u16> = Vec::new();
     let mut record = bam::Record::new();
+    let mut sort_check = SortCheck::default();
 
     for &tid in tids {
         // Seek to this chromosome
@@ -1150,6 +1193,8 @@ fn process_chromosome_batch(
                 }
             }
 
+            sort_check.check(&record, result.genomecov.as_mut(), rseqc_accums.as_mut());
+
             // --- RSeQC per-read dispatch (before counting filters) ---
             // RSeQC tools apply their own filter logic internally.
             // bam_stat and read_duplication need to see records that
@@ -1158,16 +1203,17 @@ fn process_chromosome_batch(
                 (&mut rseqc_accums, rseqc_annotations, rseqc_config)
             {
                 let rec_tid = record.tid();
-                let (chrom, chrom_upper) =
+                let (chrom, chrom_upper, bam_chrom_upper) =
                     if rec_tid >= 0 && (rec_tid as usize) < tid_to_rseqc_chrom.len() {
                         (
                             tid_to_rseqc_chrom[rec_tid as usize].as_str(),
                             tid_to_rseqc_chrom_upper[rec_tid as usize].as_str(),
+                            tid_to_bam_chrom_upper[rec_tid as usize].as_str(),
                         )
                     } else {
-                        ("", "")
+                        ("", "", "")
                     };
-                accums.process_read(&record, chrom, chrom_upper, annots, cfg);
+                accums.process_read(&record, chrom, chrom_upper, bam_chrom_upper, annots, cfg);
             }
 
             // --- Qualimap per-read dispatch (before counting filters) ---
@@ -1273,7 +1319,7 @@ fn sweep_unmapped_reads(
         if let (Some(ref mut accums), Some(annots), Some(cfg)) =
             (&mut *rseqc_accums, rseqc_annotations, rseqc_config)
         {
-            accums.process_read(&record, "", "", annots, cfg);
+            accums.process_read(&record, "", "", "", annots, cfg);
         }
 
         // Qualimap dispatch — count unmapped reads for not_aligned
@@ -1415,6 +1461,25 @@ fn sample_infer_experiment(
     Ok(accum)
 }
 
+/// Count reads from an alignment file (SAM/BAM/CRAM) and assign them to genes.
+///
+/// Performs four simultaneous counting modes matching dupRadar's approach:
+/// - With/without multimappers
+/// - With/without PCR duplicates
+///
+/// When `threads > 1`, processing is parallelized by chromosome: the alignment
+/// index is used to divide chromosomes among threads, each opening its own reader
+/// and processing independently. Per-chromosome results are merged, and any
+/// unmatched paired-end mates (from cross-chromosome pairs) are reconciled in a
+/// final pass.
+///
+/// For paired-end data, this function buffers mates by a composite key matching
+/// featureCounts' `SAM_pairer_get_read_full_name()` (read name, R1/R2 refIDs,
+/// R1/R2 positions, HI tag). Gene assignment uses featureCounts' scoring strategy:
+/// genes overlapped by both mates score higher than genes overlapped by only one.
+///
+/// # Arguments
+/// * `bam_path` - Path to the duplicate-marked alignment file (BAM/CRAM must have
 ///   an index for `threads > 1`; SAM files always use single-threaded mode)
 /// * `genes` - Gene annotation map from GTF parsing
 /// * `stranded` - Library strandedness (unstranded, forward, or reverse)
@@ -1521,11 +1586,22 @@ pub fn count_reads(
         }
     };
     if threads > 1 && !use_parallel {
-        warn!(
-            "Alignment index not found for {}; falling back to single-threaded processing. \
-             Create an index with 'samtools index' to enable parallel processing.",
-            bam_path
-        );
+        if matches!(
+            bam::detect_format(Path::new(bam_path)),
+            Ok(bam::AlignmentFormat::Sam { .. })
+        ) {
+            warn!(
+                "{} is SAM, which is read on a single thread. Convert it to a sorted, \
+                 indexed BAM to enable parallel processing.",
+                bam_path
+            );
+        } else {
+            warn!(
+                "Alignment index not found for {}; falling back to single-threaded processing. \
+                 Create an index with 'samtools index' to enable parallel processing.",
+                bam_path
+            );
+        }
     }
 
     // Build gene_idx → biotype_idx lookup for biotype-level featureCounts counting.
@@ -1704,6 +1780,8 @@ pub fn count_reads(
             .iter()
             .map(|s| s.to_uppercase())
             .collect();
+        let tid_to_bam_chrom_upper: Vec<String> =
+            tid_to_name.iter().map(|s| s.to_uppercase()).collect();
 
         let mut bam = bam::Reader::from_path(bam_path)
             .with_context(|| format!("Failed to open alignment file: {}", bam_path))?;
@@ -1723,6 +1801,7 @@ pub fn count_reads(
         let mut gene_hits: Vec<GeneIdx> = Vec::new();
         let mut biotype_hits_buf: Vec<u16> = Vec::new();
         let mut record = bam::Record::new();
+        let mut sort_check = SortCheck::default();
 
         while let Some(read_result) = bam.read(&mut record) {
             read_result.context("Error reading alignment record")?;
@@ -1735,6 +1814,8 @@ pub fn count_reads(
                 }
             }
 
+            sort_check.check(&record, genomecov_accum.as_mut(), rseqc_accums.as_mut());
+
             let flags = record.flags();
 
             // --- RSeQC per-read dispatch (before counting filters) ---
@@ -1743,16 +1824,17 @@ pub fn count_reads(
                 (&mut rseqc_accums, rseqc_annotations, rseqc_config)
             {
                 let tid = record.tid();
-                let (chrom, chrom_upper) = if tid >= 0 && (tid as usize) < tid_to_rseqc_chrom.len()
-                {
-                    (
-                        tid_to_rseqc_chrom[tid as usize].as_str(),
-                        tid_to_rseqc_chrom_upper[tid as usize].as_str(),
-                    )
-                } else {
-                    ("", "")
-                };
-                accums.process_read(&record, chrom, chrom_upper, annots, cfg);
+                let (chrom, chrom_upper, bam_chrom_upper) =
+                    if tid >= 0 && (tid as usize) < tid_to_rseqc_chrom.len() {
+                        (
+                            tid_to_rseqc_chrom[tid as usize].as_str(),
+                            tid_to_rseqc_chrom_upper[tid as usize].as_str(),
+                            tid_to_bam_chrom_upper[tid as usize].as_str(),
+                        )
+                    } else {
+                        ("", "", "")
+                    };
+                accums.process_read(&record, chrom, chrom_upper, bam_chrom_upper, annots, cfg);
             }
 
             // --- Qualimap per-read dispatch (before counting filters) ---
@@ -1820,10 +1902,6 @@ pub fn count_reads(
         // own: featureCounts defaults to requireBothEndsMapped=FALSE, so a
         // singleton (one mate unmapped or missing) is still assigned to a gene
         // from the mapped mate's overlap.
-        //
-        // These reads were already classified individually through
-        // classify_read_fc() when first encountered, so we do NOT
-        // increment fc_singleton here (that would double-count).
         merged.finish_pairing();
     }
 
@@ -1961,8 +2039,6 @@ pub fn count_reads(
         fc_no_features: merged.fc_no_features,
         fc_multimapping: merged.fc_multimapping,
         fc_unmapped: merged.fc_unmapped,
-        fc_singleton: merged.fc_singleton,
-        fc_chimera: merged.fc_chimera,
         biotype_reads: merged.biotype_reads,
         biotype_names,
         fc_biotype_assigned: merged.fc_biotype_assigned,
@@ -2510,57 +2586,62 @@ mod tests {
         line
     }
 
-    /// Feed `lines` (in file order) through `process_counting_record`. With
-    /// `split` the chromosomes are counted separately, as parallel workers do
-    /// (one worker per chromosome, merged in `merge_order`); otherwise in one
-    /// sequential pass.
+    /// Feed the records of `lines` (in file order) through `process_counting_record` into
+    /// `result`: all of them in one sequential pass, or with `chrom` only that chromosome's,
+    /// as the parallel worker for it does. Pairing is left unfinished.
+    fn count_into(
+        scene: &SamScene,
+        lines: &[String],
+        paired: bool,
+        chrom: Option<&str>,
+        result: &mut ChromResult,
+    ) {
+        let biotypes = vec![u16::MAX; 3];
+        let mut blocks = Vec::new();
+        let mut hits = Vec::new();
+        let mut bio_hits = Vec::new();
+        let view = bam::header::HeaderView::from_header(&scene.header);
+        for line in lines {
+            let rec = bam::Record::from_sam(&view, line.as_bytes()).unwrap();
+            let c = match usize::try_from(rec.tid()) {
+                Ok(tid) => String::from_utf8_lossy(scene.header.tid2name(tid as u32)).into_owned(),
+                Err(_) => String::new(),
+            };
+            if chrom.is_some_and(|only| only != c) {
+                continue;
+            }
+            process_counting_record(
+                &rec,
+                result,
+                &scene.index,
+                &c,
+                Strandedness::Unstranded,
+                paired,
+                &biotypes,
+                FeatureCountsOptions::default(),
+                &mut blocks,
+                &mut hits,
+                &mut bio_hits,
+                chrom.is_some(),
+            );
+        }
+    }
+
+    /// Count `lines` in one sequential pass or, with `split`, one worker per
+    /// chromosome merged in `merge_order`, then finish pairing.
     fn count_sam(
         scene: &SamScene,
         lines: &[String],
         paired: bool,
         split: Option<&[&str]>,
     ) -> ChromResult {
-        let biotypes = vec![u16::MAX; 3];
-        let mut blocks = Vec::new();
-        let mut hits = Vec::new();
-        let mut bio_hits = Vec::new();
-        let view = bam::header::HeaderView::from_header(&scene.header);
-        let records: Vec<(String, bam::Record)> = lines
-            .iter()
-            .map(|l| {
-                let rec = bam::Record::from_sam(&view, l.as_bytes()).unwrap();
-                let chrom = String::from_utf8_lossy(scene.header.tid2name(rec.tid() as u32));
-                (chrom.into_owned(), rec)
-            })
-            .collect();
-        let mut run = |result: &mut ChromResult, chrom: Option<&str>| {
-            for (c, rec) in &records {
-                if chrom.is_some_and(|only| only != c) {
-                    continue;
-                }
-                process_counting_record(
-                    rec,
-                    result,
-                    &scene.index,
-                    c,
-                    Strandedness::Unstranded,
-                    paired,
-                    &biotypes,
-                    FeatureCountsOptions::default(),
-                    &mut blocks,
-                    &mut hits,
-                    &mut bio_hits,
-                    chrom.is_some(),
-                );
-            }
-        };
         let mut merged = ChromResult::new(3, 0);
         match split {
-            None => run(&mut merged, None),
+            None => count_into(scene, lines, paired, None, &mut merged),
             Some(merge_order) => {
                 for chrom in merge_order {
                     let mut part = ChromResult::new(3, 0);
-                    run(&mut part, Some(chrom));
+                    count_into(scene, lines, paired, Some(chrom), &mut part);
                     merged.merge(part);
                 }
             }
@@ -2669,5 +2750,110 @@ mod tests {
             assert_eq!(summary(&split), summary(&seq), "merge order {order:?}");
             assert_eq!(split.total_fragments, seq.total_fragments);
         }
+    }
+
+    #[test]
+    fn test_unmapped_mate_pairs_within_its_worker() {
+        // A read and its unmapped mate placed next to it (STAR --outSAMunmapped Within) pair
+        // in the worker for their chromosome; one with its mate unplaced waits there alone.
+        let scene = sam_scene();
+        let lines = vec![
+            sam_line("s", 73, "chr1", 1101, ("=", 1101), "NH:i:1"),
+            sam_line("s", 133, "chr1", 1101, ("=", 1101), ""),
+            sam_line("u", 73, "chr1", 3101, ("*", 0), "NH:i:1"),
+        ];
+        let mut worker = ChromResult::new(3, 0);
+        count_into(&scene, &lines, true, Some("chr1"), &mut worker);
+        assert!(worker.cross_chromosome_mates.is_empty());
+        assert_eq!(worker.total_fragments, 1);
+        assert_eq!(worker.unmatched_mates.len(), 1);
+    }
+
+    #[test]
+    fn test_unmapped_mate_pairing_is_the_same_split_or_sequential() {
+        // Every way a record can lack a mapped mate gives the same fragments whether the
+        // chromosomes are counted together or in separate workers.
+        let scene = sam_scene();
+        let lines = vec![
+            // Mapped read and its unmapped mate placed beside it.
+            sam_line("a", 73 | 1024, "chr1", 1101, ("=", 1101), "NH:i:1"),
+            sam_line("a", 133, "chr1", 1101, ("=", 1101), ""),
+            // Unmapped mate placed on another chromosome than its mate.
+            sam_line("b", 73, "chr1", 3101, ("chr2", 1101), "NH:i:1"),
+            // Both unmapped, placed.
+            sam_line("c", 77, "chr1", 3201, ("=", 3201), ""),
+            sam_line("c", 141, "chr1", 3201, ("=", 3201), ""),
+            // Mate missing from the file.
+            sam_line("d", 65, "chr1", 3301, ("chr2", 1301), "NH:i:1"),
+            // Multi-mapper with an unmapped mate placed beside each hit.
+            sam_line("e", 73, "chr1", 3401, ("=", 3401), "NH:i:2\tHI:i:1"),
+            sam_line("e", 133, "chr1", 3401, ("=", 3401), "HI:i:1"),
+            sam_line("b", 133, "chr2", 1101, ("chr1", 3101), ""),
+            sam_line("e", 329, "chr2", 1401, ("=", 1401), "NH:i:2\tHI:i:2"),
+            sam_line("e", 389, "chr2", 1401, ("=", 1401), "HI:i:2"),
+            // Mapped read whose mate is in the unplaced segment.
+            sam_line("f", 89, "chr2", 1501, ("*", 0), "NH:i:1"),
+            sam_line("f", 165, "*", 0, ("chr2", 1501), ""),
+        ];
+        let seq = count_sam(&scene, &lines, true, None);
+        // a, b, d, e (x2), f; c is not a fragment.
+        assert_eq!(seq.total_fragments, 6);
+        assert_eq!(unique_counts(&seq), vec![1, 2, 1]);
+        for order in [["chr1", "chr2"], ["chr2", "chr1"]] {
+            let split = count_sam(&scene, &lines, true, Some(&order));
+            assert_eq!(summary(&split), summary(&seq), "merge order {order:?}");
+            assert_eq!(split.n_unique_nodup, seq.n_unique_nodup);
+        }
+    }
+
+    #[test]
+    fn test_zero_length_block_is_skipped() {
+        let scene = sam_scene();
+        let line = format!(
+            "z\t0\tchr1\t1\t60\t0M10S10M\t*\t0\t0\t{}\t*",
+            "A".repeat(20)
+        );
+        let result = count_sam(&scene, &[line], false, None);
+        assert_eq!(result.fc_no_features, 1);
+
+        let view = bam::header::HeaderView::from_header(&scene.header);
+        let line = format!("z\t0\tchr1\t5\t60\t3M0M4M\t*\t0\t0\t{}\t*", "A".repeat(7));
+        let rec = bam::Record::from_sam(&view, line.as_bytes()).unwrap();
+        let mut blocks = Vec::new();
+        cigar_to_aligned_blocks(4, &rec.cigar(), &mut blocks);
+        assert_eq!(blocks, vec![(4, 7), (7, 11)]);
+    }
+
+    /// Run `(chrom, pos)` reads through a [`SortCheck`]; true if it flagged them.
+    fn flags_unsorted(reads: &[(&str, u32, u16)]) -> bool {
+        let scene = sam_scene();
+        let view = bam::header::HeaderView::from_header(&scene.header);
+        let mut rseqc = RseqcAccumulators::empty();
+        let mut check = SortCheck::default();
+        for (i, &(chrom, pos, flag)) in reads.iter().enumerate() {
+            let line = sam_line(&format!("r{i}"), flag, chrom, pos, ("*", 0), "");
+            let rec = bam::Record::from_sam(&view, line.as_bytes()).unwrap();
+            check.check(&rec, None, Some(&mut rseqc));
+        }
+        rseqc.unsorted
+    }
+
+    #[test]
+    fn test_sort_check_flags_unsorted_input() {
+        assert!(!flags_unsorted(&[
+            ("chr1", 100, 0),
+            ("chr1", 100, 0),
+            ("chr1", 200, 0),
+            ("chr2", 50, 0),
+        ]));
+        assert!(flags_unsorted(&[("chr1", 200, 0), ("chr1", 100, 0)]));
+        // A reference that comes back after another one.
+        assert!(flags_unsorted(&[
+            ("chr1", 100, 0),
+            ("chr2", 100, 0),
+            ("chr1", 300, 0),
+        ]));
+        // Unmapped records do not count.
+        assert!(!flags_unsorted(&[("chr1", 200, 0), ("chr1", 100, 4)]));
     }
 }

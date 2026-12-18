@@ -17,7 +17,7 @@
 <p align="center">
   <a href="https://seqeralabs.github.io/RustQC/">Documentation</a> &bull;
   <a href="https://seqeralabs.github.io/RustQC/getting-started/quickstart/">Quickstart</a> &bull;
-  <a href="https://seqeralabs.github.io/RustQC/rna/benchmark-details/">Benchmarks</a> &bull;
+  <a href="https://seqeralabs.github.io/RustQC/usage/accuracy/">Output accuracy</a> &bull;
   <a href="https://github.com/seqeralabs/RustQC/releases">Releases</a>
 </p>
 
@@ -28,11 +28,11 @@
 <p align="center">
 <picture>
    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/seqeralabs/RustQC/main/docs/public/benchmarks/benchmark_dark.png">
-   <img src="https://raw.githubusercontent.com/seqeralabs/RustQC/main/docs/public/benchmarks/benchmark_light.png" alt="Benchmark: RustQC ~14m 54s vs traditional tools ~15h 34m sequential (dupRadar + featureCounts + 8 RSeQC tools incl. TIN + preseq + samtools + Qualimap + bigWig)" width="600">
+   <img src="https://raw.githubusercontent.com/seqeralabs/RustQC/main/docs/public/benchmarks/benchmark_light.png" alt="Benchmark: RustQC 2m 56s vs traditional tools 11h 16m sequential (dupRadar + featureCounts + 10 RSeQC tools incl. TIN + preseq + samtools + Qualimap + bigWig)" width="600">
 </picture>
 </p>
 
-<p align="center"><em>Run time for a large paired-end RNA-seq BAM (~186M reads) on AWS.</em></p>
+<p align="center"><em>Run time for a large paired-end RNA-seq BAM (201.6M alignments) on AWS, RustQC 1.0 with 8 threads against the traditional tools run one after another. See <a href="https://seqeralabs.github.io/RustQC/rna/benchmark-details/">benchmark details</a>.</em></p>
 
 It currently includes:
 
@@ -95,7 +95,7 @@ The crate is also published as a library, so the QC analysis modules (GTF parsin
 
 ```toml
 [dependencies]
-rustqc = "0.2"
+rustqc = "1"
 ```
 
 See the [library guide](https://seqeralabs.github.io/RustQC/usage/library/) and the full API reference on [docs.rs/rustqc](https://docs.rs/rustqc).

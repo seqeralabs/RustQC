@@ -301,6 +301,7 @@ impl SplitBamCounts {
 
 /// Single-pass split_bam accumulator; one per worker, merged afterwards.
 #[derive(Debug, Default)]
+#[doc(hidden)]
 pub struct SplitBamAccum {
     counts: SplitBamCounts,
 }
@@ -376,7 +377,7 @@ pub fn write_split_bam_stats(counts: &SplitBamCounts, prefix: &str, path: &Path)
 /// * `reference` - Reference FASTA (CRAM input only)
 /// * `regions` - Parsed BED regions
 /// * `prefix` - Output path prefix (directory + sample name)
-/// * `threads` - Threads for BGZF decompression/compression
+/// * `threads` - Threads for BGZF decompression (the output BAMs are compressed on one thread)
 /// * `cram_tags` - `NM`/`MD` to regenerate on CRAM input (the output BAMs carry them)
 pub fn write_split_bams(
     bam_path: &str,
@@ -408,7 +409,6 @@ pub fn write_split_bams(
     let prefix = prefix.to_string_lossy();
     let open = |suffix: &str| -> Result<bam::Writer> {
         let path = format!("{prefix}.{suffix}.bam");
-        // ponytail: single-threaded BGZF compression; use noodles' multithreaded bgzf writer if this pass gets slow
         bam::Writer::from_path(Path::new(&path), &header, bam::Format::Bam)
             .with_context(|| format!("Failed to create {path}"))
     };

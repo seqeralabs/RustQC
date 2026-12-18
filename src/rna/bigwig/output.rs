@@ -81,13 +81,7 @@ fn write_track(
     let written = write_bigwig(path, chrom_sizes, intervals)
         .with_context(|| format!("Failed to write bigWig: {}", path.display()))?;
     if !written {
-        match std::fs::remove_file(path) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                return Err(e)
-                    .with_context(|| format!("Failed to remove stale bigWig: {}", path.display()));
-            }
-            _ => {}
-        }
+        crate::io::remove_stale_file(path, "bigWig")?;
     }
     Ok(written)
 }

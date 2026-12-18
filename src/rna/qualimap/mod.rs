@@ -3,15 +3,19 @@
 //! Reimplements Qualimap's RNA-Seq quality control analysis with enclosure-based
 //! gene assignment, per-transcript coverage tracking, and Qualimap-compatible output.
 
+#[doc(hidden)]
 pub mod accumulator;
 pub mod coverage;
 mod format;
+#[doc(hidden)]
 pub mod index;
 pub mod output;
 pub mod plots;
 pub mod report;
 
+#[doc(hidden)]
 pub use accumulator::QualimapAccum;
+#[doc(hidden)]
 pub use index::QualimapIndex;
 
 use std::collections::HashMap;
@@ -84,6 +88,12 @@ pub struct QualimapResult {
     pub ssp_fwd: u64,
     /// Reverse strand estimation count for SSP.
     pub ssp_rev: u64,
+    /// A proper-pair secondary record (or a supplementary one without an SA
+    /// tag) had no NH tag. Qualimap groups such records with the pair of the
+    /// same name, which was counted here as soon as both mates were seen, so
+    /// these counts are not Qualimap's: read the BAM again with
+    /// `QualimapIndex::hold_pairs_without_nh` set.
+    pub secondary_without_nh: bool,
 }
 
 // ============================================================================

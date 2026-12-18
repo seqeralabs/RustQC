@@ -4,6 +4,7 @@ description: RustQC's dupRadar output files, including the duplication matrix, f
 ---
 
 import { Aside, Card, CardGrid, FileTree } from "@astrojs/starlight/components";
+import ToolTiming from "../../../components/ToolTiming.astro";
 
 export const base = import.meta.env.BASE_URL;
 
@@ -65,7 +66,7 @@ where `x` is `log10(reads per kilobase)`.
 
 ## Output files
 
-All dupRadar output files use the BAM file stem as a prefix (e.g., `sample.bam` produces `sample_dupMatrix.txt`) and are written to a `dupradar/` subdirectory under the output directory. Use `--flat-output` to write all files directly to the output directory instead. Each output can be individually enabled or disabled via the [configuration file](../usage/configuration/).
+All dupRadar output files use the BAM file stem as a prefix (e.g., `sample.bam` produces `sample_dupMatrix.txt`) and are written to a `dupradar/` subdirectory under the output directory. Use `--flat-output` to write all files directly to the output directory instead. Each output can be individually enabled or disabled via the [configuration file](../../usage/configuration/).
 
 <FileTree>
 - dupradar/
@@ -247,31 +248,13 @@ Duplication rates near zero across all expression levels, including highly expre
 
 ## Benchmarks
 
-RustQC produces output matching R dupRadar to floating-point precision. All 14 output columns are identical, and the fitted model parameters agree to 9-10 significant figures. The benchmarks below quantify the performance difference on real RNA-seq data, measured on AWS (2026-03-09).
+The large-dataset results below are from the GM12878 BAM, from the [benchmark run](../benchmark-details/) on AWS in December 2026 with RustQC 1.0.0, against dupRadar 1.38.0. The duplication matrix is byte-identical: all 827,801 values in its 14 columns, for all 63,677 genes. The fitted intercept and slope agree to 9-10 significant figures.
 
 ### Performance
 
-<details>
-<summary>Small dataset (~52K reads, chr6)</summary>
+dupRadar runs featureCounts four times before it fits its model: with and without duplicates, for unique and for multi-mapping reads. Here it ran on one thread.
 
-| Tool               | Runtime | Max RSS  |
-| ------------------ | ------- | -------- |
-| R dupRadar         | 7.2s    | 219.1 MB |
-| RustQC (all tools) | 25.9s   | 182.1 MB |
-
-</details>
-
-<details>
-<summary>Large dataset (GM12878 REP1, ~186M reads)</summary>
-
-| Tool               | Runtime    | Max RSS |
-| ------------------ | ---------- | ------- |
-| R dupRadar         | 2h 14m 24s | 491 MB  |
-| RustQC (all tools) | 14m 54s    | 11.4 GB |
-
-</details>
-
-> **Note:** RustQC runtime shown is for all tools combined in a single pass. See [Benchmark Details](../benchmark-details/) for a full breakdown.
+<ToolTiming rows={[["dupradar", "dupradar"]]} />
 
 ### Results comparison
 
@@ -314,11 +297,11 @@ RustQC produces output matching R dupRadar to floating-point precision. All 14 o
 
 </details>
 
-The intercept and slope differences are at the 9th-10th significant figure, arising purely from floating-point arithmetic order-of-operations variance. All count columns are integer-identical. Model fit parameters match to 9-10 significant figures across all 63,677 genes, including integer count columns, duplication rates, and RPKM-normalised values.
+R fits the curve with `glm()` and RustQC with its own solver, so the intercept and slope differ in the 9th or 10th significant figure. Every value of the duplication matrix, counts, duplication rates and RPKM alike, is identical.
 
 ## Configuring outputs
 
-Each output file can be individually enabled or disabled. See the [Configuration](../usage/configuration/#dupradar-output-toggles) page for details.
+Each output file can be individually enabled or disabled. See the [Configuration](../../usage/configuration/#dupradar-output-toggles) page for details.
 
 ## References
 

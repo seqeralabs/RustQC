@@ -23,6 +23,75 @@ use noodles::csi::BinningIndex;
 use noodles::fasta as noodles_fasta;
 use noodles::sam as noodles_sam;
 
+/// Alignment file format, as read from the file's first bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AlignmentFormat {
+    /// BGZF-compressed data starting with `BAM\1`.
+    Bam,
+    /// Starts with `CRAM`.
+    Cram,
+    /// Anything else, read as SAM text (BGZF-compressed when it starts with
+    /// the gzip magic bytes).
+    Sam {
+        /// The SAM text is BGZF-compressed.
+        compressed: bool,
+    },
+}
+
+/// Detect the format of an alignment file from its magic bytes, whatever its
+/// name, as htslib does.
+pub fn detect_format(path: &Path) -> Result<AlignmentFormat> {
+    use std::io::Read as _;
+    let open = || {
+        File::open(path)
+            .with_context(|| format!("failed to open alignment file {}", path.display()))
+    };
+    // Each input is opened several times, which a pipe cannot be. Checked
+    // before opening, as opening a FIFO with no writer blocks.
+    let metadata = std::fs::metadata(path)
+        .with_context(|| format!("failed to open alignment file {}", path.display()))?;
+    anyhow::ensure!(
+        metadata.is_file(),
+        "{} is not a regular file: RustQC reads each input more than once, so it \
+         cannot read from a pipe or process substitution",
+        path.display()
+    );
+    let mut magic = Vec::with_capacity(4);
+    open()?
+        .take(4)
+        .read_to_end(&mut magic)
+        .with_context(|| format!("failed to read {}", path.display()))?;
+    ensure_not_truncated(path, &magic)?;
+    if magic == b"CRAM" {
+        return Ok(AlignmentFormat::Cram);
+    }
+    if !magic.starts_with(&[0x1f, 0x8b]) {
+        return Ok(AlignmentFormat::Sam { compressed: false });
+    }
+    let mut inner = Vec::with_capacity(4);
+    flate2::read::MultiGzDecoder::new(open()?)
+        .take(4)
+        .read_to_end(&mut inner)
+        .with_context(|| format!("failed to decompress {}", path.display()))?;
+    ensure_not_truncated(path, &inner)?;
+    Ok(if inner == b"BAM\x01" {
+        AlignmentFormat::Bam
+    } else {
+        AlignmentFormat::Sam { compressed: true }
+    })
+}
+
+/// No SAM, BAM or CRAM file is shorter than four bytes; htslib fails on such
+/// a file instead of reading it as an empty SAM.
+fn ensure_not_truncated(path: &Path, magic: &[u8]) -> Result<()> {
+    anyhow::ensure!(
+        magic.len() == 4,
+        "{} is empty or truncated: no alignment data to read",
+        path.display()
+    );
+    Ok(())
+}
+
 fn store_record(record: &mut Record, loaded: Record) -> Result<()> {
     *record = loaded;
     Ok(())
@@ -231,14 +300,24 @@ fn open_bam_reader(path: &Path) -> Result<noodles_bam::io::Reader<BgzfInput>> {
     Ok(noodles_bam::io::Reader::from(BgzfInput::open(path)?))
 }
 
+/// Path of the `ext` index next to an alignment file: `x.bam.bai`, or else
+/// `x.bai` (Picard's naming) if only that exists, like htslib.
+fn index_path(path: &Path, ext: &str) -> PathBuf {
+    let mut appended = path.as_os_str().to_os_string();
+    appended.push(".");
+    appended.push(ext);
+    let appended = PathBuf::from(appended);
+    let replaced = path.with_extension(ext);
+    if !appended.exists() && replaced.exists() {
+        replaced
+    } else {
+        appended
+    }
+}
+
 /// Read the `.bai` (or, failing that, `.csi`) index next to a BAM file.
 fn read_bam_index(path: &Path) -> Result<Box<dyn BinningIndex>> {
-    let sibling = |ext: &str| {
-        let mut p = path.as_os_str().to_os_string();
-        p.push(".");
-        p.push(ext);
-        PathBuf::from(p)
-    };
+    let sibling = |ext: &str| index_path(path, ext);
     match noodles_bam::bai::fs::read(sibling("bai")) {
         Ok(index) => Ok(Box::new(index)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -253,14 +332,9 @@ fn read_bam_index(path: &Path) -> Result<Box<dyn BinningIndex>> {
 }
 
 fn cram_container_query_index(path: &Path) -> Result<noodles_cram::crai::Index> {
-    let mut index_path = path.as_os_str().to_os_string();
-    index_path.push(".crai");
-    let mut index = noodles_cram::crai::fs::read(&index_path).with_context(|| {
-        format!(
-            "failed to read CRAM index {}",
-            Path::new(&index_path).display()
-        )
-    })?;
+    let index_path = index_path(path, "crai");
+    let mut index = noodles_cram::crai::fs::read(&index_path)
+        .with_context(|| format!("failed to read CRAM index {}", index_path.display()))?;
     // noodles decodes the whole container for each CRAI slice entry.
     // Keep one entry per reference/container, preserving other references'
     // queries and all physical records, including repeated read names.
@@ -329,16 +403,13 @@ pub struct Reader {
 }
 
 impl Reader {
-    /// Open an alignment file, detecting the format from the extension.
+    /// Open an alignment file, detecting the format from its contents.
     pub fn from_path<P: AsRef<Path>>(path: P) -> Result<Self> {
         let path = path.as_ref().to_path_buf();
-        let path_str = path.to_string_lossy();
-        let backend = if path_str.ends_with(".sam") {
-            Self::open_sam(&path)?
-        } else if path_str.ends_with(".cram") {
-            Self::open_cram(&path, noodles_fasta::Repository::default())?
-        } else {
-            Self::open_bam(&path)?
+        let backend = match detect_format(&path)? {
+            AlignmentFormat::Sam { compressed } => Self::open_sam(&path, compressed)?,
+            AlignmentFormat::Cram => Self::open_cram(&path, noodles_fasta::Repository::default())?,
+            AlignmentFormat::Bam => Self::open_bam(&path)?,
         };
         Ok(Self {
             backend,
@@ -360,8 +431,14 @@ impl Reader {
         })
     }
 
-    fn open_sam(path: &Path) -> Result<ReaderBackend> {
+    fn open_sam(path: &Path, compressed: bool) -> Result<ReaderBackend> {
+        let compression = if compressed {
+            noodles_sam::io::CompressionMethod::Bgzf
+        } else {
+            noodles_sam::io::CompressionMethod::None
+        };
         let mut reader = noodles_sam::io::reader::Builder::default()
+            .set_compression_method(compression)
             .build_from_path(path)
             .with_context(|| format!("failed to open SAM file {}", path.display()))?;
         let header =
@@ -526,10 +603,16 @@ pub struct IndexedReader {
 }
 
 impl IndexedReader {
-    /// Open an indexed alignment file.
+    /// Open an indexed BAM or CRAM file (SAM input cannot be read by region).
     pub fn from_path<P: AsRef<Path>>(path: P) -> Result<Self> {
         let path = path.as_ref().to_path_buf();
-        let backend = if path.to_string_lossy().ends_with(".cram") {
+        let format = detect_format(&path)?;
+        anyhow::ensure!(
+            !matches!(format, AlignmentFormat::Sam { .. }),
+            "{} is SAM, which cannot be read by region",
+            path.display()
+        );
+        let backend = if format == AlignmentFormat::Cram {
             let mut reader = noodles_cram::io::indexed_reader::Builder::default()
                 .set_index(cram_container_query_index(&path)?)
                 .build_from_path(&path)
@@ -908,7 +991,9 @@ mod tests {
     use noodles::sam::header::record::value::Map;
     use noodles::{cram, sam};
 
-    use super::{FetchTarget, IndexedReader, Read, Reader};
+    use super::{
+        detect_format, index_path, AlignmentFormat, FetchTarget, IndexedReader, Read, Reader,
+    };
     use crate::rna::bam::{index, Record};
 
     static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -919,6 +1004,86 @@ mod tests {
             "rustqc_cram_test_{}_{id}_{suffix}",
             std::process::id()
         ))
+    }
+
+    #[test]
+    fn test_index_found_with_replaced_extension() {
+        let dir = temp_path("picard_index");
+        std::fs::create_dir_all(&dir).unwrap();
+        let bam = dir.join("x.bam");
+        std::fs::copy("tests/data/test.bam", &bam).unwrap();
+        std::fs::copy("tests/data/test.bam.bai", dir.join("x.bai")).unwrap();
+        assert_eq!(index_path(&bam, "bai"), dir.join("x.bai"));
+        assert_eq!(index_path(&bam, "csi"), dir.join("x.bam.csi"));
+        let opened = IndexedReader::from_path(&bam);
+        std::fs::remove_dir_all(&dir).ok();
+        assert!(opened.is_ok(), "{:?}", opened.err());
+    }
+
+    fn count_records(path: &std::path::Path) -> usize {
+        let mut reader = Reader::from_path(path).unwrap();
+        let mut record = Record::new();
+        let mut n = 0;
+        while let Some(r) = reader.read(&mut record) {
+            r.unwrap();
+            n += 1;
+        }
+        n
+    }
+
+    #[test]
+    fn test_format_comes_from_contents_not_name() {
+        let sam = std::fs::read("tests/data/test.sam").unwrap();
+        let bgzf_sam = {
+            let mut w = noodles::bgzf::io::Writer::new(Vec::new());
+            std::io::Write::write_all(&mut w, &sam).unwrap();
+            w.finish().unwrap()
+        };
+        let cases = [
+            (
+                std::fs::read("tests/data/test.bam").unwrap(),
+                "a.sam",
+                AlignmentFormat::Bam,
+            ),
+            (
+                sam.clone(),
+                "b.BAM",
+                AlignmentFormat::Sam { compressed: false },
+            ),
+            (bgzf_sam, "c.bam", AlignmentFormat::Sam { compressed: true }),
+            (
+                std::fs::read("tests/data/cram31/test.cram").unwrap(),
+                "d.CRAM",
+                AlignmentFormat::Cram,
+            ),
+        ];
+        let expected = count_records(std::path::Path::new("tests/data/test.sam"));
+        for (bytes, name, format) in cases {
+            let path = temp_path(name);
+            std::fs::write(&path, bytes).unwrap();
+            assert_eq!(detect_format(&path).unwrap(), format, "{name}");
+            if format != AlignmentFormat::Cram {
+                assert_eq!(count_records(&path), expected, "{name}");
+            }
+            std::fs::remove_file(path).unwrap();
+        }
+        assert!(IndexedReader::from_path("tests/data/test.sam").is_err());
+    }
+
+    #[test]
+    fn test_empty_or_truncated_input_is_an_error() {
+        let empty_bgzf = noodles::bgzf::io::Writer::new(Vec::new()).finish().unwrap();
+        for (bytes, name) in [
+            (&b""[..], "empty.bam"),
+            (b"@H", "short.sam"),
+            (&empty_bgzf, "eof.bam"),
+        ] {
+            let path = temp_path(name);
+            std::fs::write(&path, bytes).unwrap();
+            let err = detect_format(&path).unwrap_err().to_string();
+            assert!(err.contains("empty or truncated"), "{name}: {err}");
+            std::fs::remove_file(path).unwrap();
+        }
     }
 
     // Writes a tiny reference-backed CRAM file and streams it back through the

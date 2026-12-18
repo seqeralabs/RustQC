@@ -38,6 +38,7 @@ where
 /// ```
 #[derive(Debug, Deserialize, Default)]
 #[serde(default)]
+#[non_exhaustive]
 pub struct Config {
     /// RNA-Seq QC configuration (matches the `rna` subcommand).
     #[serde(default)]
@@ -55,6 +56,7 @@ pub struct Config {
 /// without breaking existing config files.
 #[derive(Debug, Deserialize, Default)]
 #[serde(default)]
+#[non_exhaustive]
 pub struct RnaConfig {
     /// Prefix to prepend to alignment file chromosome names before matching to GTF names.
     ///
@@ -96,7 +98,8 @@ pub struct RnaConfig {
     /// Enable paired-end mode.
     ///
     /// When `true`, read pairs are counted as a single fragment.
-    /// The CLI `-p` / `--paired` flag takes precedence over this setting.
+    /// The CLI `-p` / `--paired[=BOOL]` flag takes precedence over this setting,
+    /// so `--paired=false` turns it off.
     /// **Default:** `false` (single-end mode).
     #[serde(default)]
     pub paired: Option<bool>,
@@ -114,8 +117,7 @@ pub struct RnaConfig {
     /// By default (`false`), output files are organised into subdirectories by
     /// tool: `dupradar/`, `featurecounts/`, and `rseqc/{tool}/`. When `true`,
     /// all files are written directly to the output directory (legacy behaviour).
-    /// The CLI `--flat-output` flag enables flat output regardless of this
-    /// setting (either source being `true` produces flat output).
+    /// The CLI `--flat-output[=BOOL]` flag takes precedence over this setting.
     #[serde(default)]
     pub flat_output: bool,
 
@@ -229,6 +231,7 @@ impl RnaConfig {
     /// `NM`/`MD` to regenerate for the main counting pass over a CRAM file.
     ///
     /// Only samtools `stats` reads a tag here (`NM`, for its mismatch count).
+    #[doc(hidden)]
     pub fn cram_tags_for_counting(&self) -> CramTags {
         match self.cram.decode_md {
             CramDecodeMd::Never => CramTags::NONE,
@@ -240,6 +243,7 @@ impl RnaConfig {
 
     /// `NM`/`MD` to regenerate for the split_bam BAM-writing pass over a CRAM
     /// file, which copies records (tags included) into the output BAMs.
+    #[doc(hidden)]
     pub fn cram_tags_for_split_bam(&self) -> CramTags {
         match self.cram.decode_md {
             CramDecodeMd::Never => CramTags::NONE,
@@ -257,6 +261,7 @@ impl RnaConfig {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[value(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum Tool {
     Dupradar,
     Featurecounts,
@@ -316,6 +321,7 @@ impl std::fmt::Display for Tool {
 /// reference while decoding, noodles does not, so RustQC does it itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum CramDecodeMd {
     /// Regenerate only the tags an enabled tool needs: `NM` for samtools
     /// `stats`, `NM` and `MD` for the split_bam output BAMs.
@@ -347,6 +353,7 @@ impl std::fmt::Display for CramDecodeMd {
 /// ```
 #[derive(Debug, Deserialize, Default)]
 #[serde(default)]
+#[non_exhaustive]
 pub struct CramConfig {
     /// Regenerate `NM`/`MD` tags on CRAM input. The CLI `--cram-decode-md`
     /// flag takes precedence. **Default:** `auto`.
@@ -375,6 +382,7 @@ pub struct CramConfig {
 /// ```
 #[derive(Debug, Deserialize)]
 #[serde(default)]
+#[non_exhaustive]
 pub struct DupradarConfig {
     /// Write the duplication matrix TSV file.
     pub dup_matrix: bool,
@@ -436,6 +444,7 @@ impl Default for DupradarConfig {
 /// ```
 #[derive(Debug, Deserialize)]
 #[serde(default)]
+#[non_exhaustive]
 pub struct FeatureCountsConfig {
     /// Write the featureCounts-compatible counts file.
     pub counts_file: bool,
@@ -512,6 +521,7 @@ impl Default for FeatureCountsConfig {
 /// ```
 #[derive(Debug, Deserialize)]
 #[serde(default)]
+#[non_exhaustive]
 pub struct BamStatConfig {
     /// Whether to run bam_stat analysis. Defaults to true.
     pub enabled: bool,
@@ -533,6 +543,7 @@ impl Default for BamStatConfig {
 /// ```
 #[derive(Debug, Deserialize)]
 #[serde(default)]
+#[non_exhaustive]
 pub struct InferExperimentConfig {
     /// Whether to run infer_experiment analysis. Defaults to true.
     pub enabled: bool,
@@ -561,6 +572,7 @@ impl Default for InferExperimentConfig {
 /// ```
 #[derive(Debug, Deserialize)]
 #[serde(default)]
+#[non_exhaustive]
 pub struct ReadDuplicationConfig {
     /// Whether to run read_duplication analysis. Defaults to true.
     pub enabled: bool,
@@ -581,6 +593,7 @@ impl Default for ReadDuplicationConfig {
 /// ```
 #[derive(Debug, Deserialize)]
 #[serde(default)]
+#[non_exhaustive]
 pub struct ReadDistributionConfig {
     /// Whether to run read_distribution analysis. Defaults to true.
     pub enabled: bool,
@@ -602,6 +615,7 @@ impl Default for ReadDistributionConfig {
 /// ```
 #[derive(Debug, Deserialize)]
 #[serde(default)]
+#[non_exhaustive]
 pub struct JunctionAnnotationConfig {
     /// Whether to run junction_annotation analysis. Defaults to true.
     pub enabled: bool,
@@ -633,6 +647,7 @@ impl Default for JunctionAnnotationConfig {
 /// ```
 #[derive(Debug, Deserialize)]
 #[serde(default)]
+#[non_exhaustive]
 pub struct JunctionSaturationConfig {
     /// Whether to run junction_saturation analysis. Defaults to true.
     pub enabled: bool,
@@ -684,6 +699,7 @@ impl Default for JunctionSaturationConfig {
 /// ```
 #[derive(Debug, Deserialize)]
 #[serde(default)]
+#[non_exhaustive]
 pub struct InnerDistanceConfig {
     /// Whether to run inner_distance analysis. Defaults to true.
     pub enabled: bool,
@@ -733,6 +749,7 @@ impl Default for InnerDistanceConfig {
 /// ```
 #[derive(Debug, Deserialize)]
 #[serde(default)]
+#[non_exhaustive]
 pub struct FlagstatConfig {
     /// Whether to generate flagstat output. Defaults to true.
     pub enabled: bool,
@@ -758,6 +775,7 @@ impl Default for FlagstatConfig {
 /// ```
 #[derive(Debug, Deserialize)]
 #[serde(default)]
+#[non_exhaustive]
 pub struct TinConfig {
     /// Whether to run TIN analysis. Defaults to true.
     pub enabled: bool,
@@ -799,6 +817,7 @@ impl Default for TinConfig {
 /// ```
 #[derive(Debug, Deserialize)]
 #[serde(default)]
+#[non_exhaustive]
 pub struct SplitBamConfig {
     /// Whether to run split_bam when a BED file is set. Defaults to true.
     pub enabled: bool,
@@ -844,6 +863,7 @@ impl SplitBamConfig {
 /// ```
 #[derive(Debug, Deserialize)]
 #[serde(default)]
+#[non_exhaustive]
 pub struct QualimapConfig {
     /// Whether to produce Qualimap RNA-Seq QC output. Defaults to true.
     pub enabled: bool,
@@ -859,6 +879,7 @@ impl Default for QualimapConfig {
 /// for a reverse-stranded library `forward` counts reads on the `-` strand.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum BigwigTrack {
     /// All reads (`{sample}.bigWig`).
     Combined,
@@ -880,6 +901,7 @@ impl std::fmt::Display for BigwigTrack {
 
 /// Count only one end of each read (bedtools genomecov `-5` / `-3`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Deserialize)]
+#[non_exhaustive]
 pub enum ReadEnd {
     /// The 5' end (`-5`).
     #[value(name = "5p")]
@@ -911,6 +933,7 @@ pub enum ReadEnd {
 /// ```
 #[derive(Debug, Deserialize)]
 #[serde(default)]
+#[non_exhaustive]
 pub struct BigwigConfig {
     /// Whether to generate bigWig coverage tracks. Defaults to true.
     pub enabled: bool,
@@ -973,6 +996,7 @@ impl BigwigConfig {
 /// ```
 #[derive(Debug, Deserialize)]
 #[serde(default)]
+#[non_exhaustive]
 pub struct GeneBodyCoverageConfig {
     /// Whether to profile gene body coverage. Defaults to true.
     pub enabled: bool,
@@ -993,6 +1017,7 @@ impl Default for GeneBodyCoverageConfig {
 /// ```
 #[derive(Debug, Deserialize)]
 #[serde(default)]
+#[non_exhaustive]
 pub struct ReadGcConfig {
     /// Whether to compute the read GC distribution. Defaults to true.
     pub enabled: bool,
@@ -1016,6 +1041,7 @@ impl Default for ReadGcConfig {
 /// ```
 #[derive(Debug, Deserialize)]
 #[serde(default)]
+#[non_exhaustive]
 pub struct IdxstatsConfig {
     /// Whether to generate idxstats output. Defaults to true.
     pub enabled: bool,
@@ -1039,6 +1065,7 @@ impl Default for IdxstatsConfig {
 /// ```
 #[derive(Debug, Deserialize)]
 #[serde(default)]
+#[non_exhaustive]
 pub struct SamtoolsStatsConfig {
     /// Whether to generate samtools stats SN output. Defaults to true.
     pub enabled: bool,
@@ -1075,6 +1102,7 @@ impl Default for SamtoolsStatsConfig {
 /// ```
 #[derive(Debug, Deserialize)]
 #[serde(default)]
+#[non_exhaustive]
 pub struct PreseqConfig {
     /// Whether to run preseq lc_extrap analysis. Defaults to true.
     pub enabled: bool,
@@ -1086,14 +1114,18 @@ pub struct PreseqConfig {
     pub step_size: f64,
 
     /// Number of bootstrap replicates for confidence intervals. Defaults to 100.
+    ///
+    /// With 0, the curve comes from the observed histogram alone (preseq's `-Q`)
+    /// and the confidence interval columns are `-`.
     pub n_bootstraps: u32,
 
     /// Confidence level for bootstrap intervals (e.g. 0.95 for 95%). Defaults to 0.95.
     pub confidence_level: f64,
 
     /// Random seed for bootstrap reproducibility. Defaults to 408
-    /// (matching upstream preseq v3.2.0).
-    pub seed: u64,
+    /// (matching upstream preseq v3.2.0). At most `u32::MAX`, since the
+    /// 32-bit Mersenne Twister would fold a larger seed onto a smaller one.
+    pub seed: u32,
 
     /// Maximum number of terms in the power series / continued fraction. Defaults to 100.
     pub max_terms: usize,
@@ -1103,10 +1135,12 @@ pub struct PreseqConfig {
     /// individual reads. Corresponds to preseq's `-seg_len` option.
     pub max_segment_length: i64,
 
-    /// Use the defects model for extrapolation. Defaults to false.
+    /// Extrapolate without testing for defects, like preseq's `-D`. Defaults to false.
     ///
-    /// When true, uses a modified rational function approximation that can
-    /// handle certain problematic histograms where the standard method fails.
+    /// When true, the continued fraction uses all usable terms instead of searching
+    /// for a stable degree, and bootstrap curves are kept without the stability
+    /// check. Samples otherwise skipped for an unstable extrapolation then still
+    /// give a curve, which may be unreliable.
     pub defects: bool,
 }
 
@@ -1138,7 +1172,7 @@ impl Config {
     #[allow(dead_code)]
     pub fn from_file(path: &Path) -> Result<Self> {
         let layer = read_yaml_layer(path)?;
-        config_from_merged(layer)
+        config_from_merged(layer).map(|(config, _)| config)
     }
 }
 
@@ -1168,7 +1202,9 @@ fn yaml_options() -> serde_saphyr::Options {
 }
 
 /// Parse a YAML string into `T` with [`yaml_options`].
-fn parse_yaml<T: serde::de::DeserializeOwned>(input: &str) -> Result<T, serde_saphyr::Error> {
+pub(crate) fn parse_yaml<T: serde::de::DeserializeOwned>(
+    input: &str,
+) -> Result<T, serde_saphyr::Error> {
     serde_saphyr::from_str_with_options(input, yaml_options())
 }
 
@@ -1181,13 +1217,39 @@ fn read_yaml_layer(path: &Path) -> Result<Value> {
 }
 
 /// Turn a merged layer value into a [`Config`]; an empty document (null) means defaults.
-fn config_from_merged(merged: Value) -> Result<Config> {
+///
+/// Also returns the dotted paths of keys that matched no setting (such as
+/// `rna.tin.enabeld`), which are ignored so the caller can warn.
+fn config_from_merged(merged: Value) -> Result<(Config, Vec<String>)> {
     let merged = if merged.is_null() {
         Value::Object(serde_json::Map::new())
     } else {
         merged
     };
-    serde_json::from_value(merged).context("Failed to deserialize merged configuration")
+    let mut unknown_keys = Vec::new();
+    let config = serde_ignored::deserialize(merged, |path| unknown_keys.push(dotted_path(&path)))
+        .context("Failed to deserialize merged configuration")?;
+    Ok((config, unknown_keys))
+}
+
+/// The dotted path of an ignored key, such as `rna.tin.enabeld`.
+///
+/// `serde_ignored` prints each `Option` level as `?`, and every section goes
+/// through one in [`null_as_default`], so those levels are skipped here.
+fn dotted_path(path: &serde_ignored::Path) -> String {
+    use serde_ignored::Path;
+    let (parent, segment) = match path {
+        Path::Root => return String::new(),
+        Path::Seq { parent, index } => (*parent, index.to_string()),
+        Path::Map { parent, key } => (*parent, key.clone()),
+        Path::Some { parent }
+        | Path::NewtypeStruct { parent }
+        | Path::NewtypeVariant { parent } => return dotted_path(parent),
+    };
+    match dotted_path(parent) {
+        prefix if prefix.is_empty() => segment,
+        prefix => format!("{prefix}.{segment}"),
+    }
 }
 
 // ============================================================================
@@ -1210,6 +1272,8 @@ fn deep_merge(base: &mut Value, overlay: Value) {
                 }
             }
         }
+        // An empty file or section parses as null and must not erase lower layers.
+        (_, Value::Null) => {}
         (base, overlay) => {
             *base = overlay;
         }
@@ -1301,14 +1365,16 @@ fn user_config_candidates(
 /// overrides only the leaf fields it explicitly sets, preserving sibling
 /// fields from lower-priority files.
 ///
-/// Returns the merged config together with the list of files that were loaded
-/// (for diagnostic logging).
+/// Returns the merged config, the list of files that were loaded (for
+/// diagnostic logging), and the dotted paths of keys that matched no setting
+/// (such as `rna.tin.enabeld`), which are ignored so the caller can warn.
+#[allow(clippy::type_complexity)]
 pub fn load_merged_config(
     cli_config: Option<&str>,
-) -> Result<(Config, Vec<(PathBuf, &'static str)>)> {
+) -> Result<(Config, Vec<(PathBuf, &'static str)>, Vec<String>)> {
     let paths = collect_config_paths(cli_config);
     if paths.is_empty() {
-        return Ok((Config::default(), vec![]));
+        return Ok((Config::default(), vec![], vec![]));
     }
 
     let mut merged = Value::Object(serde_json::Map::new());
@@ -1316,12 +1382,12 @@ pub fn load_merged_config(
         deep_merge(&mut merged, read_yaml_layer(path)?);
     }
 
-    let config = config_from_merged(merged)?;
+    let (config, unknown_keys) = config_from_merged(merged)?;
     config.rna.validate_chromosome_mapping().with_context(|| {
         let files: Vec<String> = paths.iter().map(|(p, _)| p.display().to_string()).collect();
         format!("Invalid configuration (from {})", files.join(", "))
     })?;
-    Ok((config, paths))
+    Ok((config, paths, unknown_keys))
 }
 
 /// Most points (preseq) or bins (inner_distance) a parameter range may ask for.
@@ -2028,7 +2094,7 @@ preseq:
 
     /// Parse a YAML document through the same path as one config layer.
     fn config_from_yaml(yaml: &str) -> Result<Config> {
-        config_from_merged(parse_yaml::<Value>(yaml)?)
+        config_from_merged(parse_yaml::<Value>(yaml)?).map(|(config, _)| config)
     }
 
     #[test]
@@ -2161,6 +2227,22 @@ preseq:
         let result: std::collections::HashMap<String, i64> = serde_json::from_value(base).unwrap();
         assert_eq!(result["a"], 1);
         assert_eq!(result["b"], 2);
+    }
+
+    #[test]
+    fn test_unknown_keys_have_dotted_paths() {
+        let yaml = "rna:\n  tin:\n    enabeld: false\nrnaa: {}\n";
+        let (_, unknown) = config_from_merged(parse_yaml(yaml).unwrap()).unwrap();
+        assert_eq!(unknown, ["rna.tin.enabeld", "rnaa"]);
+    }
+
+    #[test]
+    fn test_deep_merge_null_overlay_keeps_base() {
+        let mut base: Value = parse_yaml("rna:\n  paired: true").unwrap();
+        deep_merge(&mut base, parse_yaml("# all commented out").unwrap());
+        deep_merge(&mut base, parse_yaml("rna:").unwrap());
+        let (config, _) = config_from_merged(base).unwrap();
+        assert_eq!(config.rna.paired, Some(true));
     }
 
     #[test]

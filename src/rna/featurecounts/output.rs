@@ -120,9 +120,10 @@ pub fn write_summary_file(path: &Path, counts: &CountResult, bam_path: &str) -> 
     writeln!(w, "Assigned\t{}", assigned)?;
     writeln!(w, "Unassigned_Unmapped\t{}", counts.fc_unmapped)?;
     writeln!(w, "Unassigned_Read_Type\t0")?;
-    writeln!(w, "Unassigned_Singleton\t{}", counts.fc_singleton)?;
+    // featureCounts only counts singletons and chimeras with -B / -C.
+    writeln!(w, "Unassigned_Singleton\t0")?;
     writeln!(w, "Unassigned_MappingQuality\t0")?;
-    writeln!(w, "Unassigned_Chimera\t{}", counts.fc_chimera)?;
+    writeln!(w, "Unassigned_Chimera\t0")?;
     writeln!(w, "Unassigned_FragmentLength\t0")?;
     writeln!(w, "Unassigned_Duplicate\t0")?;
     writeln!(w, "Unassigned_MultiMapping\t{}", counts.fc_multimapping)?;
@@ -154,9 +155,9 @@ pub fn write_biotype_summary_file(path: &Path, counts: &CountResult, bam_path: &
     writeln!(w, "Assigned\t{}", counts.fc_biotype_assigned)?;
     writeln!(w, "Unassigned_Unmapped\t{}", counts.fc_unmapped)?;
     writeln!(w, "Unassigned_Read_Type\t0")?;
-    writeln!(w, "Unassigned_Singleton\t{}", counts.fc_singleton)?;
+    writeln!(w, "Unassigned_Singleton\t0")?;
     writeln!(w, "Unassigned_MappingQuality\t0")?;
-    writeln!(w, "Unassigned_Chimera\t{}", counts.fc_chimera)?;
+    writeln!(w, "Unassigned_Chimera\t0")?;
     writeln!(w, "Unassigned_FragmentLength\t0")?;
     writeln!(w, "Unassigned_Duplicate\t0")?;
     writeln!(w, "Unassigned_MultiMapping\t{}", counts.fc_multimapping)?;
@@ -384,8 +385,6 @@ mod tests {
             fc_no_features: 10,
             fc_multimapping: 0,
             fc_unmapped: 0,
-            fc_singleton: 0,
-            fc_chimera: 0,
             biotype_reads: vec![150, 25],
             biotype_names: vec!["protein_coding".to_string(), "rRNA".to_string()],
             fc_biotype_assigned: 175,

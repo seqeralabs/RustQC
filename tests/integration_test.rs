@@ -814,25 +814,24 @@ fn test_multi_input_qualimap_keeps_both_reports() {
     fs::remove_dir_all(root).unwrap();
 }
 
-/// A chimeric proper pair (SA tag plus a supplementary record) is a three-record
-/// group, which Qualimap 2.3 leaves out of the counts, whether the supplementary
-/// record sorts before or after the pair (#240). The reference report comes from
+/// Run `--tools qualimap` on `tests/data/<fixture>/<fixture>.bam` at one and four
+/// threads and compare `rnaseq_qc_results.txt` with the Qualimap 2.3 report made by
 /// `tests/create_qualimap_sa_test_data.sh`.
-#[test]
-fn test_qualimap_skips_chimeric_proper_pairs_like_qualimap() {
+fn assert_qualimap_report_matches(fixture: &str) {
     let input_lines = |text: &str| -> Vec<String> {
         text.lines()
             .filter(|line| !line.contains("bam file =") && !line.contains("gff file ="))
             .map(str::to_string)
             .collect()
     };
-    let expected = fs::read_to_string("tests/expected/qualimap_sa/rnaseq_qc_results.txt").unwrap();
-    let root = unique_test_dir("qualimap-sa");
+    let expected =
+        fs::read_to_string(format!("tests/expected/{fixture}/rnaseq_qc_results.txt")).unwrap();
+    let root = unique_test_dir(fixture);
     for threads in ["1", "4"] {
         let outdir = root.join(format!("t{threads}"));
         let output = Command::new(rustqc_binary())
-            .args(["rna", "tests/data/qualimap_sa/qualimap_sa.bam"])
-            .args(["--gtf", "tests/data/qualimap_sa/genes.gtf"])
+            .args(["rna", &format!("tests/data/{fixture}/{fixture}.bam")])
+            .args(["--gtf", &format!("tests/data/{fixture}/genes.gtf")])
             .args(["--paired", "--tools", "qualimap", "--threads", threads])
             .arg("--outdir")
             .arg(&outdir)
@@ -848,10 +847,26 @@ fn test_qualimap_skips_chimeric_proper_pairs_like_qualimap() {
         assert_eq!(
             input_lines(&report),
             input_lines(&expected),
-            "rnaseq_qc_results.txt differs from Qualimap 2.3 at --threads {threads}"
+            "{fixture}: rnaseq_qc_results.txt differs from Qualimap 2.3 at --threads {threads}"
         );
     }
     fs::remove_dir_all(root).unwrap();
+}
+
+/// A chimeric proper pair (SA tag plus a supplementary record) is a three-record
+/// group, which Qualimap 2.3 leaves out of the counts, whether the supplementary
+/// record sorts before or after the pair (#240).
+#[test]
+fn test_qualimap_skips_chimeric_proper_pairs_like_qualimap() {
+    assert_qualimap_report_matches("qualimap_sa");
+}
+
+/// Without NH tags, Qualimap 2.3 groups secondary records with the pair of the
+/// same name and leaves the group out, whether they sort before or after the
+/// pair or on another chromosome (#276).
+#[test]
+fn test_qualimap_skips_pairs_with_secondary_records_without_nh() {
+    assert_qualimap_report_matches("qualimap_nh");
 }
 
 /// With a single BAM, the Qualimap report must stay directly under `qualimap/`
@@ -909,13 +924,14 @@ fn test_single_input_qualimap_keeps_flat_layout() {
 #[test]
 fn test_duplicate_bam_stems_rejected() {
     let bin = rustqc_binary();
+    // A missing GTF shows the stems are checked before the annotation is read.
     let output = Command::new(&bin)
         .args([
             "rna",
             "tests/data/test.bam",
             "tests/data/test.bam",
             "--gtf",
-            "tests/data/test.gtf",
+            "tests/data/missing.gtf",
             "--outdir",
             "tests/output_dup_stems",
         ])
@@ -929,7 +945,7 @@ fn test_duplicate_bam_stems_rejected() {
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("duplicate") || stderr.contains("Duplicate"),
+        stderr.contains("Duplicate BAM file stem 'test'"),
         "Error message should mention duplicate stems, got:\n{}",
         stderr
     );
@@ -994,6 +1010,114 @@ fn test_sam_input_matches_bam() {
     // Cleanup
     let _ = fs::remove_dir_all(outdir_bam);
     let _ = fs::remove_dir_all(outdir_sam);
+}
+
+/// TIN, geneBody_coverage, bigWig and the samtools stats COV/GCD sections need
+/// coordinate-sorted input: on unsorted input they are skipped with a warning,
+/// and files an earlier run left are removed.
+#[test]
+fn test_unsorted_input_skips_sorted_only_outputs() {
+    let root = unique_test_dir("unsorted");
+    let sam = fs::read_to_string("tests/data/test.sam").unwrap();
+    let (header, records): (Vec<&str>, Vec<&str>) = sam.lines().partition(|l| l.starts_with('@'));
+    let unsorted_sam = root.join("test.sam");
+    let mut text = header.join("\n") + "\n";
+    for line in records.iter().rev() {
+        text.push_str(line);
+        text.push('\n');
+    }
+    fs::write(&unsorted_sam, text).unwrap();
+
+    let gtf = Path::new("tests/data/test.gtf");
+    let sorted_out = root.join("sorted");
+    let output = run_rustqc_custom(
+        &sorted_out,
+        Path::new("tests/data/test.sam"),
+        gtf,
+        1,
+        true,
+        &[],
+    );
+    assert!(output.status.success());
+    assert!(sorted_out.join("rseqc/tin/test.tin.xls").exists());
+
+    let out = root.join("unsorted");
+    let stale = [
+        "rseqc/tin/test.tin.xls",
+        "rseqc/tin/test.summary.txt",
+        "rseqc/gene_body_coverage/test.geneBodyCoverage.txt",
+        "rseqc/gene_body_coverage/test.geneBodyCoverage.curves.png",
+        "bigwig/test.bigWig",
+    ];
+    for f in stale {
+        let path = out.join(f);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "stale").unwrap();
+    }
+    let output = run_rustqc_custom(&out, &unsorted_sam, gtf, 1, true, &[]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "rustqc failed:\n{stderr}");
+    for tool in ["TIN", "geneBody_coverage"] {
+        assert!(
+            stderr.contains(&format!("is not coordinate-sorted, so {tool} was not run")),
+            "no {tool} warning:\n{stderr}"
+        );
+    }
+    assert!(stderr.contains("is not coordinate-sorted, so no bigWig tracks were written"));
+    for f in stale {
+        assert!(!out.join(f).exists(), "{f} survived");
+    }
+
+    let stats = |dir: &Path| fs::read_to_string(dir.join("samtools/test.stats")).unwrap();
+    let unsorted_stats = stats(&out);
+    assert!(unsorted_stats.contains("SN\tis sorted:\t0\t# not sorted by coordinate\n"));
+    assert!(!unsorted_stats.contains("\nCOV\t") && !unsorted_stats.contains("\nGCD\t"));
+    // Everything else matches the sorted run.
+    let same = |text: &str| -> Vec<String> {
+        text.lines()
+            .filter(|l| !l.starts_with('#') && !l.starts_with("COV") && !l.starts_with("GCD"))
+            .filter(|l| !l.starts_with("SN\tis sorted:"))
+            .map(str::to_string)
+            .collect()
+    };
+    assert_eq!(same(&unsorted_stats), same(&stats(&sorted_out)));
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// SAM has no index, so the hint for single-threaded reading must not
+/// suggest `samtools index`; and a pipe, which cannot be read more than once,
+/// is refused with a clear error instead of being read as BAM.
+#[cfg(unix)]
+#[test]
+fn test_sam_hint_and_pipe_input() {
+    let root = unique_test_dir("sam-pipe");
+    let gtf = Path::new("tests/data/test.gtf");
+    let output = run_rustqc_custom(
+        &root.join("sam"),
+        Path::new("tests/data/test.sam"),
+        gtf,
+        2,
+        true,
+        &[],
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("is SAM, which is read on a single thread"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("samtools index"), "{stderr}");
+
+    let fifo = root.join("pipe.sam");
+    let status = Command::new("mkfifo").arg(&fifo).status().unwrap();
+    assert!(status.success());
+    let output = run_rustqc_custom(&root.join("pipe"), &fifo, gtf, 1, true, &[]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success());
+    assert!(stderr.contains("is not a regular file"), "{stderr}");
+
+    let _ = fs::remove_dir_all(&root);
 }
 
 // ===================================================================
@@ -2937,7 +3061,7 @@ fn test_no_genic_reads_with_wrong_strand_is_assignment_failure() {
 // ===================================================================
 
 /// Replace the output directory echoed in some files with `OUT`, and blank the
-/// parts that legitimately differ between the two runs: the `-t N` echoed in the
+/// parts that legitimately differ between the two runs: the `--threads N` echoed in the
 /// featureCounts `# Program:` command line, and the two Qualimap HTML lines
 /// holding the analysis date (`Analysis date:` row and the footer).
 /// Binary files (PDFs) are compared byte for byte, untouched.
@@ -2949,7 +3073,7 @@ fn normalise_for_thread_compare(bytes: &[u8], dir: &Path) -> Vec<u8> {
     text.split('\n')
         .map(|l| {
             if l.starts_with("# Program:featureCounts") {
-                l.replace(" -t 3 ", " ").replace(" -t 1 ", " ")
+                l.replace(" --threads 3", "").replace(" --threads 1", "")
             } else if l.contains("Analysis date: ") || l.contains("class=\"footer\"") {
                 String::new()
             } else {
@@ -2963,8 +3087,8 @@ fn normalise_for_thread_compare(bytes: &[u8], dir: &Path) -> Vec<u8> {
 
 /// Run the default tool set at `--threads 1` and `--threads 3` and require every
 /// output file to be byte-identical (after `normalise_for_thread_compare`).
-fn assert_thread_invariant(label: &str, input: &str, extra: &[&str]) {
-    let mut args = vec!["--gtf", "tests/data/test.gtf"];
+fn assert_thread_invariant(label: &str, input: &str, gtf: &str, extra: &[&str]) {
+    let mut args = vec!["--gtf", gtf];
     args.extend_from_slice(extra);
     let mut dirs = Vec::new();
     for t in ["1", "3"] {
@@ -3001,13 +3125,64 @@ fn assert_thread_invariant(label: &str, input: &str, extra: &[&str]) {
 
 #[test]
 fn test_all_outputs_identical_across_thread_counts() {
-    assert_thread_invariant("thr-single", "tests/data/test.bam", &[]);
+    let gtf = "tests/data/test.gtf";
+    assert_thread_invariant("thr-single", "tests/data/test.bam", gtf, &[]);
     // Unmarked BAM: dupRadar sees no duplicates, so the check is skipped.
     assert_thread_invariant(
         "thr-nodup",
         "tests/data/test_nodup.bam",
+        gtf,
         &["--skip-dup-check"],
     );
+}
+
+/// Paired-end records without a mapped mate in every placement, next to chimeric
+/// pairs, HI-tagged multi-mappers and duplicates.
+#[test]
+fn test_paired_outputs_identical_across_thread_counts() {
+    let root = unique_test_dir("thr-paired");
+    let bam_path = root.join("pe.bam");
+    let gtf_path = root.join("pe.gtf");
+    write_test_gtf(&gtf_path, &["chr1", "chr2", "chr3"]);
+    let r = "\t60\t10M\t";
+    let u = "\t0\t*\t";
+    let sq = "\t0\tACGTACGTAC\tIIIIIIIIII";
+    let lines = [
+        format!("a\t1097\tchr1\t5{r}=\t5{sq}\tNH:i:1"),
+        format!("a\t133\tchr1\t5{u}=\t5{sq}"),
+        format!("b\t73\tchr1\t20{r}chr3\t30{sq}\tNH:i:1"),
+        format!("c\t97\tchr1\t40{r}chr2\t40{sq}\tNH:i:1"),
+        format!("d\t77\tchr1\t50{u}=\t50{sq}"),
+        format!("d\t141\tchr1\t50{u}=\t50{sq}"),
+        format!("e\t65\tchr1\t60{r}chr2\t500{sq}\tNH:i:1"),
+        format!("m\t73\tchr1\t70{r}=\t70{sq}\tNH:i:2\tHI:i:1"),
+        format!("m\t133\tchr1\t70{u}=\t70{sq}\tHI:i:1"),
+        format!("p\t1123\tchr1\t80{r}=\t90{sq}\tNH:i:1"),
+        format!("p\t1171\tchr1\t90{r}=\t80{sq}\tNH:i:1"),
+        format!("f\t89\tchr1\t95{r}*\t0{sq}\tNH:i:1"),
+        format!("c\t145\tchr2\t40{r}chr1\t40{sq}\tNH:i:1"),
+        format!("m\t329\tchr2\t60{r}=\t60{sq}\tNH:i:2\tHI:i:2"),
+        format!("m\t389\tchr2\t60{u}=\t60{sq}\tHI:i:2"),
+        format!("g\t99\tchr2\t150{r}=\t160{sq}\tNH:i:1"),
+        format!("g\t147\tchr2\t160{r}=\t150{sq}\tNH:i:1"),
+        format!("b\t133\tchr3\t30{u}chr1\t20{sq}"),
+        format!("f\t165\t*\t0{u}chr1\t95{sq}"),
+        format!("z\t77\t*\t0{u}*\t0{sq}"),
+        format!("z\t141\t*\t0{u}*\t0{sq}"),
+    ];
+    let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+    write_bam_fixture(
+        &bam_path,
+        &[("chr1", 1000), ("chr2", 1000), ("chr3", 1000)],
+        &lines,
+    );
+    assert_thread_invariant(
+        "thr-paired",
+        bam_path.to_str().unwrap(),
+        gtf_path.to_str().unwrap(),
+        &["--paired", "--skip-dup-check"],
+    );
+    fs::remove_dir_all(root).unwrap();
 }
 
 // ===================================================================
@@ -3045,8 +3220,8 @@ fn relative_files(dir: &Path) -> Vec<PathBuf> {
 }
 
 /// Every file the `subset` run wrote (except CITATIONS.md) must be
-/// byte-identical to the same file from the `full` run, once the output
-/// directory echoed in the featureCounts header is masked.
+/// byte-identical to the same file from the `full` run, once the command line
+/// echoed in the featureCounts header is masked.
 fn assert_subset_matches_full(full: &Path, subset: &Path) {
     for rel in relative_files(subset) {
         if rel == Path::new("CITATIONS.md") {
@@ -3056,7 +3231,15 @@ fn assert_subset_matches_full(full: &Path, subset: &Path) {
             .unwrap_or_else(|e| panic!("{} missing from full run: {e}", rel.display()));
         let b = fs::read(subset.join(&rel)).unwrap();
         let mask = |bytes: Vec<u8>, dir: &Path| {
-            String::from_utf8_lossy(&bytes).replace(&*dir.to_string_lossy(), "OUT")
+            String::from_utf8_lossy(&bytes)
+                .replace(&*dir.to_string_lossy(), "OUT")
+                .split('\n')
+                .map(|l| match l.split_once("; Command:") {
+                    Some((program, _)) if l.starts_with("# Program:featureCounts") => program,
+                    _ => l,
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
         };
         assert!(
             mask(a, full) == mask(b, subset),
@@ -3309,5 +3492,441 @@ fn test_paired_mode_on_single_end_bam_warns() {
         stderr.contains("records lack the paired flag (FLAG 0x1)"),
         "{stderr}"
     );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// A sample with no reads on any gene (empty BAM, unmapped reads only, or
+/// `--paired` on single-end data) skips the dupRadar plots but still succeeds
+/// and writes every other tool's output.
+#[test]
+fn test_no_counted_reads_skips_dupradar_plots() {
+    let root = unique_test_dir("no-counted-reads");
+    let chroms = [("chr1", 20000), ("chr2", 20000)];
+    let empty = root.join("empty.bam");
+    write_bam_fixture(&empty, &chroms, &[]);
+    let unmapped = root.join("unmapped.bam");
+    write_bam_fixture(
+        &unmapped,
+        &chroms,
+        &["u1\t4\t*\t0\t0\t*\t*\t0\t0\tACGT\tIIII"],
+    );
+
+    let cases = [
+        (
+            empty.display().to_string(),
+            "empty",
+            vec!["--skip-dup-check"],
+        ),
+        (
+            unmapped.display().to_string(),
+            "unmapped",
+            vec!["--skip-dup-check"],
+        ),
+        ("tests/data/test.bam".to_string(), "test", vec!["--paired"]),
+    ];
+    for (input, stem, extra) in &cases {
+        for threads in ["1", "2"] {
+            let summary = root.join(format!("{stem}-{threads}.json"));
+            let mut args = vec![
+                "--gtf".to_string(),
+                "tests/data/test.gtf".to_string(),
+                "--threads".to_string(),
+                threads.to_string(),
+                format!("--json-summary={}", summary.display()),
+            ];
+            args.extend(extra.iter().map(|s| s.to_string()));
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            let (dir, out) = run_tools(&format!("no-reads-{stem}"), input, &args);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "{input} -t {threads}: {stderr}");
+            assert!(stderr.contains("Skipping dupRadar plots"), "{stderr}");
+
+            let json: serde_json::Value =
+                serde_json::from_str(&fs::read_to_string(&summary).unwrap()).unwrap();
+            assert_eq!(json["inputs"][0]["status"], "success", "{json}");
+
+            for f in [
+                format!("dupradar/{stem}_dupMatrix.txt"),
+                format!("featurecounts/{stem}.featureCounts.tsv"),
+                format!("samtools/{stem}.flagstat"),
+                format!("samtools/{stem}.stats"),
+                format!("rseqc/bam_stat/{stem}.bam_stat.txt"),
+                format!("rseqc/tin/{stem}.tin.xls"),
+                "qualimap/rnaseq_qc_results.txt".to_string(),
+            ] {
+                assert!(dir.join(&f).exists(), "{input}: missing {f}");
+            }
+            for f in ["duprateExpDens", "duprateExpBoxplot", "expressionHist"] {
+                assert!(
+                    !dir.join(format!("dupradar/{stem}_{f}.png")).exists(),
+                    "{input}: {f} should be skipped"
+                );
+            }
+            fs::remove_dir_all(dir).unwrap();
+        }
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// Biotype outputs are written even when the featureCounts counts and
+/// summary files are turned off.
+#[test]
+fn test_biotype_outputs_without_featurecounts_files() {
+    let root = unique_test_dir("biotype-only");
+    let gtf = root.join("biotype.gtf");
+    let gtf_text: String = fs::read_to_string("tests/data/test.gtf")
+        .unwrap()
+        .lines()
+        .map(|l| format!("{l} gene_biotype \"protein_coding\";\n"))
+        .collect();
+    fs::write(&gtf, gtf_text).unwrap();
+    let config = root.join("config.yaml");
+    fs::write(
+        &config,
+        "rna:\n  featurecounts:\n    counts_file: false\n    summary_file: false\n",
+    )
+    .unwrap();
+    let summary = root.join("summary.json");
+
+    let (dir, out) = run_tools(
+        "biotype-only-out",
+        "tests/data/test.bam",
+        &[
+            "--gtf",
+            gtf.to_str().unwrap(),
+            "--config",
+            config.to_str().unwrap(),
+            "--tools",
+            "featurecounts",
+            &format!("--json-summary={}", summary.display()),
+        ],
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let fc = dir.join("featurecounts");
+    for f in [
+        "test.featureCounts.biotype.tsv.summary",
+        "test.biotype_counts.tsv",
+        "test.biotype_counts_mqc.tsv",
+        "test.biotype_counts_rrna_mqc.tsv",
+    ] {
+        assert!(fc.join(f).exists(), "missing {f}");
+    }
+    assert!(!fc.join("test.featureCounts.tsv").exists());
+    assert!(!fc.join("test.featureCounts.tsv.summary").exists());
+
+    let json: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&summary).unwrap()).unwrap();
+    assert_eq!(
+        json["inputs"][0]["outputs"].as_array().unwrap().len(),
+        4,
+        "{json}"
+    );
+    fs::remove_dir_all(dir).unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+// ===================================================================
+// junction_annotation names junctions after the BAM reference, like RSeQC
+// (`samfile.get_reference_name(read.tid).upper()`), even when
+// chromosome_mapping renames the contig for GTF lookups.
+// ===================================================================
+
+/// Run junction_annotation on a fixture whose BAM contig is `bam_chrom` and
+/// whose GTF contig is `chr6`. Returns the junction_annotation output dir.
+fn run_junction_annotation_fixture(
+    label: &str,
+    bam_chrom: &str,
+    mapping: bool,
+    threads: usize,
+) -> PathBuf {
+    let root = unique_test_dir(label);
+    let gtf_path = root.join("a.gtf");
+    write_test_gtf_two_exon(&gtf_path, "chr6");
+    let bam_path = root.join("s.bam");
+    let seq = "ACGT".repeat(10);
+    let qual = "I".repeat(40);
+    let lines: Vec<String> = [
+        // known junction (exon 1 end -> exon 2 start), twice
+        ("k1", 81, "20M100N20M"),
+        ("k2", 81, "20M100N20M"),
+        // partial novel: known donor, novel acceptor
+        ("p1", 81, "20M150N20M"),
+        // complete novel
+        ("n1", 11, "20M120N20M"),
+    ]
+    .iter()
+    .map(|(name, pos, cigar)| {
+        format!("{name}\t0\t{bam_chrom}\t{pos}\t60\t{cigar}\t*\t0\t0\t{seq}\t{qual}")
+    })
+    .collect();
+    let line_refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+    // Coordinate order: pos 11 first.
+    let mut sorted = line_refs.clone();
+    sorted.sort_by_key(|l| l.split('\t').nth(3).unwrap().parse::<u64>().unwrap());
+    write_bam_fixture(&bam_path, &[(bam_chrom, 1000)], &sorted);
+
+    let outdir = root.join("out");
+    let mut cmd = Command::new(rustqc_binary());
+    cmd.args(["rna", "--skip-dup-check", "--threads", &threads.to_string()])
+        .arg("--gtf")
+        .arg(&gtf_path)
+        .arg("--outdir")
+        .arg(&outdir);
+    if mapping {
+        let config_path = root.join("rustqc.yml");
+        fs::write(
+            &config_path,
+            format!("rna:\n  chromosome_mapping:\n    chr6: \"{bam_chrom}\"\n"),
+        )
+        .unwrap();
+        cmd.arg("-c").arg(&config_path);
+    }
+    let output = cmd
+        .arg(&bam_path)
+        .output()
+        .expect("Failed to execute rustqc");
+    assert!(
+        output.status.success(),
+        "rustqc failed:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    outdir.join("rseqc").join("junction_annotation")
+}
+
+/// A gene with two exons (1-100 and 201-300), so 101-200 is a known intron.
+fn write_test_gtf_two_exon(path: &Path, chrom: &str) {
+    let attrs = "gene_id \"G1\"; gene_name \"G1\";";
+    fs::write(
+        path,
+        format!(
+            "{chrom}\ttest\tgene\t1\t300\t.\t+\t.\t{attrs}\n\
+             {chrom}\ttest\texon\t1\t100\t.\t+\t.\t{attrs} exon_number \"1\";\n\
+             {chrom}\ttest\texon\t201\t300\t.\t+\t.\t{attrs} exon_number \"2\";\n"
+        ),
+    )
+    .unwrap();
+}
+
+/// Junction rows (start, end, count, class) of the .junction.xls, without the
+/// chromosome column, plus the chromosome names seen.
+fn junction_xls_rows(dir: &Path) -> (Vec<String>, Vec<String>) {
+    let text = fs::read_to_string(dir.join("s.junction.xls")).unwrap();
+    let mut rows = Vec::new();
+    let mut chroms = Vec::new();
+    for line in text.lines().skip(1).filter(|l| !l.is_empty()) {
+        let (chrom, rest) = line.split_once('\t').unwrap();
+        chroms.push(chrom.to_string());
+        rows.push(rest.to_string());
+    }
+    (rows, chroms)
+}
+
+#[test]
+fn test_junction_annotation_uses_bam_chromosome_name() {
+    // Baseline: BAM and GTF both say chr6, no mapping.
+    let plain = run_junction_annotation_fixture("junc-plain", "chr6", false, 1);
+    let (plain_rows, plain_chroms) = junction_xls_rows(&plain);
+    assert_eq!(plain_rows.len(), 3, "expected 3 junctions: {plain_rows:?}");
+    assert!(plain_chroms.iter().all(|c| c == "chr6"));
+    let plain_bed = fs::read_to_string(plain.join("s.junction.bed")).unwrap();
+    assert!(plain_bed.lines().all(|l| l.starts_with("chr6\t")));
+
+    // Renamed: BAM contig "6", GTF contig chr6, mapped in the config.
+    for threads in [1, 4] {
+        let renamed = run_junction_annotation_fixture("junc-renamed", "6", true, threads);
+        let (rows, chroms) = junction_xls_rows(&renamed);
+        // Same classification (annotation column) and counts as without the rename.
+        assert_eq!(rows, plain_rows, "threads={threads}");
+        assert!(chroms.iter().all(|c| c == "6"), "xls chroms: {chroms:?}");
+        let classes: Vec<&str> = rows
+            .iter()
+            .map(|r| r.rsplit('\t').next().unwrap().trim())
+            .collect();
+        for class in ["annotated", "partial_novel", "complete_novel"] {
+            assert!(classes.contains(&class), "missing {class}: {classes:?}");
+        }
+
+        let bed = fs::read_to_string(renamed.join("s.junction.bed")).unwrap();
+        assert!(bed.lines().all(|l| l.starts_with("6\t")), "bed:\n{bed}");
+        for file in [
+            "s.junction.bed",
+            "s.junction.Interact.bed",
+            "s.junction.xls",
+        ] {
+            let text = fs::read_to_string(renamed.join(file)).unwrap();
+            assert!(!text.contains("chr6"), "{file} leaks the GTF name:\n{text}");
+        }
+        // The classification summary does not depend on the chromosome name.
+        let log = |d: &Path| fs::read_to_string(d.join("s.junction_annotation.log")).unwrap();
+        assert_eq!(log(&renamed), log(&plain), "threads={threads}");
+    }
+}
+
+// ===================================================================
+// CLI and config usability (issue #280)
+// ===================================================================
+
+/// `run_tools` with no user or system config files, so only `-c` is read.
+fn run_isolated(label: &str, extra: &[&str]) -> (PathBuf, std::process::Output) {
+    let root = unique_test_dir(label);
+    let outdir = root.join("out");
+    let output = Command::new(rustqc_binary())
+        .args(["rna", "tests/data/test.bam", "--outdir"])
+        .arg(&outdir)
+        .args(extra)
+        .env("HOME", &root)
+        .env("XDG_CONFIG_HOME", &root)
+        .env("XDG_CONFIG_DIRS", &root)
+        .env_remove("RUSTQC_CONFIG")
+        .env_remove("RUSTQC_PAIRED")
+        .env_remove("RUSTQC_FLAT_OUTPUT")
+        .env_remove("RUSTQC_STRANDED")
+        .output()
+        .expect("Failed to execute rustqc");
+    (root, output)
+}
+
+#[test]
+fn test_unknown_config_keys_warn_with_full_path() {
+    let root = unique_test_dir("unknown-keys");
+    let config = root.join("c.yaml");
+    fs::write(
+        &config,
+        "rna:\n  tin:\n    enabeld: false\n  featurecounts:\n    biotype_atribute: x\nrnaa: {}\n",
+    )
+    .unwrap();
+    let (dir, out) = run_isolated(
+        "unknown-keys-run",
+        &["-c", config.to_str().unwrap(), "--tools", "flagstat"],
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    for key in [
+        "rna.tin.enabeld",
+        "rna.featurecounts.biotype_atribute",
+        "rnaa",
+    ] {
+        assert!(
+            stderr.contains(&format!("Ignoring unknown config key '{key}'")),
+            "no warning for {key}:\n{stderr}"
+        );
+    }
+    assert!(!stderr.contains("chromosome_mapping"), "{stderr}");
+    fs::remove_dir_all(root).unwrap();
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// `--paired=false` and `--flat-output=false` turn off `true` from the config.
+#[test]
+fn test_cli_switches_off_config_paired_and_flat_output() {
+    let root = unique_test_dir("cli-off");
+    let config = root.join("c.yaml");
+    fs::write(&config, "rna:\n  paired: true\n  flat_output: true\n").unwrap();
+    let cfg = config.to_str().unwrap();
+
+    let (on, out) = run_isolated("cli-off-on", &["-c", cfg, "--tools", "flagstat"]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    assert!(stderr.contains("Paired:      true"), "{stderr}");
+    assert!(on.join("out/test.flagstat").is_file());
+
+    let (off, out) = run_isolated(
+        "cli-off-off",
+        &[
+            "-c",
+            cfg,
+            "--tools",
+            "flagstat",
+            "--paired=false",
+            "--flat-output=false",
+        ],
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    assert!(stderr.contains("Paired:      false"), "{stderr}");
+    assert!(off.join("out/samtools/test.flagstat").is_file());
+
+    for d in [root, on, off] {
+        fs::remove_dir_all(d).unwrap();
+    }
+}
+
+/// The strandedness warning names `--stranded` only when it was given.
+#[test]
+fn test_strandedness_warning_names_only_given_flag() {
+    let (default, out) = run_isolated(
+        "strand-default",
+        &[
+            "--gtf",
+            "tests/data/test.gtf",
+            "--tools",
+            "infer_experiment",
+        ],
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    assert!(
+        stderr.contains(
+            "test.bam - ran as unstranded (the default) but infer_experiment suggests 'forward'"
+        ),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("you specified"), "{stderr}");
+
+    let (given, out) = run_isolated(
+        "strand-given",
+        &[
+            "--gtf",
+            "tests/data/test.gtf",
+            "--tools",
+            "infer_experiment",
+            "-s",
+            "reverse",
+        ],
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    assert!(
+        stderr
+            .contains("you specified '--stranded reverse' but infer_experiment suggests 'forward'"),
+        "{stderr}"
+    );
+    fs::remove_dir_all(default).unwrap();
+    fs::remove_dir_all(given).unwrap();
+}
+
+/// The featureCounts header records the command line exactly as run.
+#[test]
+fn test_featurecounts_header_records_full_command_line() {
+    let (dir, out) = run_isolated(
+        "fc-cmdline",
+        &[
+            "--gtf",
+            "tests/data/test.gtf",
+            "--tools",
+            "featurecounts",
+            "-Q",
+            "10",
+            "--sample-name",
+            "my sample",
+            "--bigwig-bga=false",
+        ],
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    let counts =
+        fs::read_to_string(dir.join("out/featurecounts/my sample.featureCounts.tsv")).unwrap();
+    let header = counts.lines().next().unwrap();
+    let expected = format!(
+        "; Command:\"{} rna tests/data/test.bam --outdir {} --gtf tests/data/test.gtf \
+         --tools featurecounts -Q 10 --sample-name 'my sample' --bigwig-bga=false\"",
+        rustqc_binary(),
+        dir.join("out").display()
+    );
+    assert!(header.ends_with(&expected), "{header}\n{expected}");
     fs::remove_dir_all(dir).unwrap();
 }

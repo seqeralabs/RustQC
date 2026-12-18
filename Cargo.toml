@@ -1,6 +1,6 @@
 [package]
 name = "rustqc"
-version = "0.2.1"
+version = "1.0.0"
 edition = "2021"
 rust-version = "1.99"
 authors = ["Phil Ewels <phil.ewels@seqera.io>", "Jon Manning <jonathan.manning@seqera.io>"]
@@ -11,7 +11,7 @@ readme = "README.md"
 keywords = ["bioinformatics", "rna-seq", "duplication", "qc", "rseqc"]
 categories = ["command-line-utilities", "science"]
 homepage = "https://seqeralabs.github.io/RustQC/"
-exclude = ["benchmark/", "docs/", "paper/", "tests/", ".github/", "Dockerfile", ".dockerignore", ".pre-commit-config.yaml", "netlify.toml", "CONTRIBUTING.md", "AGENTS.md"]
+include = ["/src/", "/assets/", "/build.rs", "/README.md", "/LICENSE", "/CHANGELOG.md"]
 
 [lib]
 name = "rustqc"
@@ -44,6 +44,7 @@ plotters-svg = "0.3"
 # Configuration
 serde = { version = "1", features = ["derive"] }
 serde-saphyr = { version = "3.0.0", default-features = false, features = ["deserialize"] }
+serde_ignored = "0.1"
 dirs = "7"
 
 # Interval trees

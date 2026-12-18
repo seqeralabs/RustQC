@@ -177,6 +177,9 @@ pub struct BamStatResult {
     /// GC-depth bins for the GCD section of samtools stats, in BAM order
     /// (contig, then position). samtools treats the last bin specially.
     pub gcd_bins: Vec<GcDepthBin>,
+    /// samtools stats' `is sorted`: false when a read started before the
+    /// previous one on the same contig. COV and GCD are then left out.
+    pub is_sorted: bool,
 
     // --- samtools stats counters without a bam_stat/flagstat equivalent ---
     /// Primary reads with a sequence that are neither first nor last fragments.
@@ -283,6 +286,7 @@ impl Default for BamStatResult {
             chk: [0u32; 3],
             cov_hist: HashMap::new(),
             gcd_bins: Vec::new(),
+            is_sorted: true,
             other_fragments: 0,
             stats_qcfail: 0,
             stats_unmapped: 0,

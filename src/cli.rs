@@ -95,18 +95,21 @@ pub struct RnaArgs {
     /// Skip tool subdirectories (multi-input Qualimap reports still use sample directories)
     #[arg(
         long,
-        default_value_t = false,
+        value_name = "BOOL",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "true",
         env = "RUSTQC_FLAT_OUTPUT",
         help_heading = "Input / Output"
     )]
-    pub flat_output: bool,
+    pub flat_output: Option<bool>,
 
     /// YAML configuration file (see also: RUSTQC_CONFIG env var)
     #[arg(short, long, value_name = "CONFIG", help_heading = "Input / Output")]
     pub config: Option<String>,
 
     /// JSON summary path (use "-" for stdout)
-    #[arg(short = 'j', long = "json-summary", value_name = "PATH", num_args = 0..=1, default_missing_value = "", env = "RUSTQC_JSON_SUMMARY", help_heading = "Input / Output")]
+    #[arg(short = 'j', long = "json-summary", value_name = "PATH", num_args = 0..=1, require_equals = true, default_missing_value = "", env = "RUSTQC_JSON_SUMMARY", help_heading = "Input / Output")]
     pub json_summary: Option<String>,
 
     // ── Library ─────────────────────────────────────────────────────────
@@ -121,8 +124,17 @@ pub struct RnaArgs {
     pub stranded: Option<Strandedness>,
 
     /// Paired-end reads
-    #[arg(short, long, env = "RUSTQC_PAIRED", help_heading = "Library")]
-    pub paired: bool,
+    #[arg(
+        short,
+        long,
+        value_name = "BOOL",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "true",
+        env = "RUSTQC_PAIRED",
+        help_heading = "Library"
+    )]
+    pub paired: Option<bool>,
 
     // ── General ─────────────────────────────────────────────────────────
     /// Run only these tools (comma-separated or repeated) [default: all]
@@ -379,7 +391,7 @@ pub struct RnaArgs {
         env = "RUSTQC_PRESEQ_SEED",
         help_heading = "Tool parameters"
     )]
-    pub preseq_seed: Option<u64>,
+    pub preseq_seed: Option<u32>,
 
     /// preseq: max extrapolation depth
     #[arg(
@@ -566,7 +578,8 @@ mod tests {
                 assert_eq!(args.gtf.as_deref(), Some("genes.gtf"));
                 assert_eq!(args.tools, None);
                 assert_eq!(args.stranded, None);
-                assert!(!args.paired);
+                assert_eq!(args.paired, None);
+                assert_eq!(args.flat_output, None);
                 assert_eq!(args.threads, 1);
                 assert_eq!(args.outdir, ".");
                 assert!(args.biotype_attribute.is_none());
@@ -608,6 +621,23 @@ mod tests {
     }
 
     #[test]
+    fn test_rna_paired_and_flat_output_can_be_switched_off() {
+        let parse = |flags: &[&str]| {
+            let argv = ["rustqc", "rna", "t.bam", "-o", "out"].iter().chain(flags);
+            let Commands::Rna(args) = Cli::try_parse_from(argv).unwrap().command;
+            (args.paired, args.flat_output)
+        };
+        assert_eq!(parse(&[]), (None, None));
+        assert_eq!(parse(&["-p", "--flat-output"]), (Some(true), Some(true)));
+        assert_eq!(parse(&["--paired", "t2.bam"]).0, Some(true));
+        assert_eq!(
+            parse(&["--paired=false", "--flat-output=false"]),
+            (Some(false), Some(false))
+        );
+        assert_eq!(parse(&["-p=false"]).0, Some(false));
+    }
+
+    #[test]
     fn test_rna_gtf_all_args() {
         let cli = Cli::parse_from([
             "rustqc",
@@ -631,7 +661,7 @@ mod tests {
             Commands::Rna(args) => {
                 assert_eq!(args.gtf.as_deref(), Some("genes.gtf"));
                 assert_eq!(args.stranded, Some(Strandedness::Reverse));
-                assert!(args.paired);
+                assert_eq!(args.paired, Some(true));
                 assert_eq!(args.threads, 4);
                 assert_eq!(args.outdir, "/tmp/out");
                 assert_eq!(args.reference, Some("genome.fa".to_string()));

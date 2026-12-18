@@ -13,6 +13,7 @@ use std::io::BufRead;
 
 /// Represents a single exon interval.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct Exon {
     /// Chromosome/contig name
     pub chrom: String,
@@ -30,6 +31,7 @@ pub struct Exon {
 /// per-transcript exon/intron/CDS information (e.g. read_distribution,
 /// junction_annotation, inner_distance).
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct Transcript {
     /// Transcript identifier (from transcript_id attribute)
     pub transcript_id: String,
@@ -61,6 +63,7 @@ pub struct Transcript {
 
 /// Represents a gene with all its exons and transcripts.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct Gene {
     /// Gene identifier (from gene_id attribute)
     pub gene_id: String,
@@ -464,9 +467,9 @@ fn empty_gtf_error(path: &str, diag: &GtfParseDiagnostics) -> anyhow::Error {
     anyhow::anyhow!(
         "No genes could be extracted from GTF file '{}': {}.\n\
          \n\
-         Every RustQC analysis needs a usable gene annotation, so processing cannot continue.\n\
+         The selected tools need a gene annotation, so processing cannot continue.\n\
          Check that the file is uncorrupted, tab-separated GTF (not GFF3) with 'exon' features \
-         carrying 'gene_id' attributes.",
+         carrying 'gene_id' attributes, or use --tools to run only tools that need no annotation.",
         path,
         cause
     )
@@ -514,7 +517,7 @@ pub fn parse_gtf(path: &str, extra_attributes: &[String]) -> Result<IndexMap<Str
         buf.clear();
         let n = reader
             .read_until(b'\n', &mut buf)
-            .context("Failed to read line from GTF file")?;
+            .with_context(|| format!("Failed to read line {} of GTF file", line_number + 1))?;
         if n == 0 {
             break;
         }
@@ -527,7 +530,7 @@ pub fn parse_gtf(path: &str, extra_attributes: &[String]) -> Result<IndexMap<Str
                     "stream did not contain valid UTF-8",
                 )
             })
-            .context("Failed to read line from GTF file")?;
+            .with_context(|| format!("Failed to read line {line_number} of GTF file"))?;
 
         // Skip comments and empty lines
         if line.starts_with('#') || line.is_empty() {
@@ -558,19 +561,22 @@ pub fn parse_gtf(path: &str, extra_attributes: &[String]) -> Result<IndexMap<Str
         }
 
         let chrom = fields[0];
-        let start: u64 = fields[3]
-            .parse()
-            .with_context(|| format!("Invalid start position: {}", fields[3]))?;
-        let end: u64 = fields[4]
-            .parse()
-            .with_context(|| format!("Invalid end position: {}", fields[4]))?;
+        let start: u64 = fields[3].parse().with_context(|| {
+            format!(
+                "Malformed GTF at line {line_number}: invalid start position '{}'",
+                fields[3]
+            )
+        })?;
+        let end: u64 = fields[4].parse().with_context(|| {
+            format!(
+                "Malformed GTF at line {line_number}: invalid end position '{}'",
+                fields[4]
+            )
+        })?;
         anyhow::ensure!(
             start <= end,
-            "Malformed GTF: start ({}) > end ({}) for {} on {}",
-            start,
-            end,
-            feature_type,
-            fields[0]
+            "Malformed GTF at line {line_number}: start ({start}) > end ({end}) for \
+             {feature_type} on {chrom}"
         );
         // GTF is 1-based, and BAM positions are signed 32-bit, so anything
         // outside 1..=i32::MAX cannot match a read (and start 0 would underflow).
@@ -1181,6 +1187,36 @@ chr1\ttest\texon\t300\t400\n",
             msg.contains("9 mandatory tab-separated GTF columns"),
             "error should name the truncation as the cause: {msg}"
         );
+        assert!(
+            msg.contains("--tools"),
+            "error should mention --tools: {msg}"
+        );
+    }
+
+    #[test]
+    fn test_parse_gtf_coordinate_errors_name_the_line() {
+        let ok = "chr1\ttest\texon\t1\t2\t.\t+\t.\tgene_id \"g1\";\n";
+        for (bad, expected) in [
+            (
+                "chr1\ttest\texon\tx\t2",
+                "Malformed GTF at line 3: invalid start position 'x'",
+            ),
+            (
+                "chr1\ttest\texon\t1\t-2",
+                "Malformed GTF at line 3: invalid end position '-2'",
+            ),
+            (
+                "chr1\ttest\texon\t5\t2",
+                "Malformed GTF at line 3: start (5) > end (2) for exon on chr1",
+            ),
+        ] {
+            let (path, _f) =
+                write_temp_gtf(&format!("#header\n{ok}{bad}\t.\t+\t.\tgene_id \"g2\";\n"));
+            let msg = parse_gtf(path.to_str().unwrap(), &[])
+                .unwrap_err()
+                .to_string();
+            assert_eq!(msg, expected);
+        }
     }
 
     #[test]
@@ -1311,7 +1347,7 @@ chr1\tsrc\texon\t1\t2\t.\t+\t.\n",
         let err = parse_gtf(path.to_str().unwrap(), &[]).unwrap_err();
         assert_eq!(
             format!("{err:#}"),
-            "Failed to read line from GTF file: stream did not contain valid UTF-8"
+            "Failed to read line 1 of GTF file: stream did not contain valid UTF-8"
         );
     }
 
