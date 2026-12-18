@@ -2,7 +2,9 @@
 
 ## [Version 1.0.0](https://github.com/seqeralabs/RustQC/releases/tag/v1.0.0) - 2026-12-18
 
-RustQC 1.0 adds bigWig coverage tracks and three more RSeQC tools, and its results now match the upstream tools that the next nf-core/rnaseq release uses: samtools 1.25, Subread featureCounts 2.1.1, RSeQC 5.0.4, Qualimap 2.3, preseq 3.2.0 and dupRadar 1.38.0. It is also pure Rust now: building it needs only a Rust toolchain, and the Linux binary needs only the standard C libraries.
+RustQC 1.0 adds bigWig coverage tracks and three more RSeQC tools, and its results now match the upstream tools that the next nf-core/rnaseq release uses: samtools 1.25, Subread featureCounts 2.1.1, RSeQC 5.0.4, Qualimap 2.3, preseq 3.2.0 and dupRadar 1.38.0.
+
+A default run also takes less than half the time it did in 0.2, even with the new tools switched on. It is also pure Rust now: building it needs only a Rust toolchain, and the Linux binary needs only the standard C libraries.
 
 ### Upgrading from 0.2
 
@@ -10,6 +12,8 @@ RustQC 1.0 adds bigWig coverage tracks and three more RSeQC tools, and its resul
   - bigWig coverage tracks, `geneBody_coverage` and `read_GC` run by default and write new files. Turn them off with `--skip-bigwig`, `--skip-gene-body-coverage` and `--skip-read-gc`, or with `enabled: false` in the config file.
 - Some numbers change
   - Several outputs now match the upstream tools more exactly, so values can differ from RustQC 0.2. The largest changes are TIN (about 2% higher, now the same as `tin.py`), `samtools stats` and the Qualimap 5'-3' bias. See "Closer match to the upstream tools" below.
+- Faster
+  - A default run takes less than half the time and CPU of RustQC 0.2.1, with about the same peak memory, so jobs sized for 0.2 still fit. See "Installation and performance" below.
 - Same output at any thread count
   - Output files are now the same whatever `--threads` you use, apart from timestamps.
 - Building from source
@@ -101,8 +105,10 @@ RustQC 1.0 adds bigWig coverage tracks and three more RSeQC tools, and its resul
   - Building from source needs only a Rust toolchain (1.99 or newer, [#223]). On Linux, the binary needs only the standard C libraries.
 - Linux release binaries run on older systems ([#102], [#97])
   - They are built on Ubuntu 22.04, so they run on Linux distributions with glibc 2.35 or newer.
-- Faster and smaller ([#118], [#209], [#139], [#140], [#239])
-  - Peak memory is about 30% lower than RustQC 0.2 on our benchmark BAM, and run time is the same or a little faster.
+- Faster ([#118], [#209], [#139], [#140], [#239])
+  - On our 200M-alignment benchmark BAM, a default run takes 1m 50s instead of 4m 53s with 0.2.1 and uses about half the CPU time, even though it now runs three more tools. Peak memory is about the same (Apple M1 Pro, 8 threads).
+  - Each tool on its own is faster too. The simple counters (`bam_stat`, `flagstat`, `idxstats`, `samtools_stats`) take about half the time and a fifth of the memory or less, and TIN and `junction_annotation` are about three times faster.
+  - On a 32 vCPU AWS instance, the default run takes 2m 56s with 8 threads. The upstream tools it replaces take 11h 16m, run one after another. See the [performance page](https://seqeralabs.github.io/RustQC/usage/performance/) for the setup.
   - Output files are written through buffers, which makes small runs up to 3.7× faster.
   - GTF parsing is faster, which helps most with full-genome annotations.
   - `infer_experiment` stops comparing a read with transcripts that end before it, so it uses about 40% less CPU time on a full-genome annotation.
