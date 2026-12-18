@@ -181,6 +181,13 @@ this threshold are excluded from the "uniquely mapped" counts.
 Path to a reference FASTA file. Required when using **CRAM** input files, as CRAM
 files store sequences relative to a reference.
 
+The FASTA can be uncompressed, or compressed with `bgzip` and indexed with
+`samtools faidx` (`.fai` and `.gzi`). Either way, each thread reads only the
+chromosome it is working on. A FASTA compressed with plain `gzip`, or without its
+indexes, can't be read that way, so RustQC first decompresses it once to a
+temporary file in `$TMPDIR` (about 3 GB for a human genome) and removes it at the
+end of the run.
+
 #### `--cram-decode-md <MODE>`
 
 Whether to regenerate the `NM` and `MD` tags on **CRAM** input. CRAM does not
