@@ -240,10 +240,10 @@ impl PreseqAccum {
     /// on different chromosomes / too long). Remaining dangling mates are
     /// combined into a single map.
     pub fn merge(&mut self, other: PreseqAccum) {
-        // Merge fragment counts
-        for (key, count) in other.fragment_counts {
-            *self.fragment_counts.entry(key).or_insert(0) += count;
-        }
+        crate::rna::rseqc::accumulators::merge_counts(
+            &mut self.fragment_counts,
+            other.fragment_counts,
+        );
         self.total_fragments += other.total_fragments;
         self.n_paired += other.n_paired;
         self.n_unpaired += other.n_unpaired;

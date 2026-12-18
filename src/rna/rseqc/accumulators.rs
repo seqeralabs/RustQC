@@ -1287,7 +1287,11 @@ impl InferExpAccum {
 #[derive(Debug, Default)]
 pub struct ReadDupAccum {
     /// Sequence hash → occurrence count (hash-based dedup to save memory).
-    pub seq_dup: FxHashMap<u128, u64>,
+    ///
+    /// The 128-bit hash is kept as two `u64`s: a `u128` key is 16-byte
+    /// aligned, which pads every entry from 24 to 32 bytes. This is the
+    /// largest map of a run (over 2 GB on a full-size sample).
+    pub seq_dup: FxHashMap<(u64, u64), u64>,
     /// Position key hash → occurrence count (hash-based dedup to save memory).
     pub pos_dup: FxHashMap<u64, u64>,
 }
@@ -1307,7 +1311,10 @@ impl ReadDupAccum {
 
         // Sequence-based: hash directly from BAM 4-bit encoding (no allocation)
         let seq_hash = hash_sequence_encoded(&record.seq());
-        *self.seq_dup.entry(seq_hash).or_insert(0) += 1;
+        *self
+            .seq_dup
+            .entry((seq_hash as u64, (seq_hash >> 64) as u64))
+            .or_insert(0) += 1;
 
         // Position-based: hash key from CIGAR (avoids string allocation)
         let pos = record.pos();
@@ -1318,12 +1325,8 @@ impl ReadDupAccum {
 
     /// Merge another accumulator into this one.
     pub fn merge(&mut self, other: ReadDupAccum) {
-        for (hash, count) in other.seq_dup {
-            *self.seq_dup.entry(hash).or_insert(0) += count;
-        }
-        for (key, count) in other.pos_dup {
-            *self.pos_dup.entry(key).or_insert(0) += count;
-        }
+        merge_counts(&mut self.seq_dup, other.seq_dup);
+        merge_counts(&mut self.pos_dup, other.pos_dup);
     }
 }
 
@@ -1730,10 +1733,14 @@ impl JuncSatAccum {
     ///
     /// Segments are stably sorted by reference ID, so the merged order is the
     /// BAM file order no matter how chromosomes were split between workers.
-    pub fn merge(&mut self, other: JuncSatAccum) {
+    pub fn merge(&mut self, mut other: JuncSatAccum) {
         self.segments.extend(other.segments);
         self.segments.sort_by_key(|(tid, _)| *tid);
-        // Merge unique key maps (first writer wins — all map to the same string)
+        // Merge unique key maps (first writer wins — all map to the same
+        // string), the smaller into the larger.
+        if other.unique_keys.len() > self.unique_keys.len() {
+            std::mem::swap(&mut self.unique_keys, &mut other.unique_keys);
+        }
         for (h, key) in other.unique_keys {
             self.unique_keys.entry(h).or_insert(key);
         }
@@ -2660,7 +2667,7 @@ impl InferExpAccum {
 impl ReadDupAccum {
     /// Convert accumulated hash maps into a `ReadDuplicationResult`.
     ///
-    /// The accumulators use u128 hash keys for sequence dedup (memory-efficient),
+    /// The accumulators use 128-bit hash keys for sequence dedup (memory-efficient),
     /// so this just builds the duplication-level histograms from the raw counts.
     pub fn into_result(self) -> ReadDuplicationResult {
         let pos_histogram = build_dup_histogram(&self.pos_dup);
@@ -2669,6 +2676,26 @@ impl ReadDupAccum {
             pos_histogram,
             seq_histogram,
         }
+    }
+}
+
+/// Add the counts of `other` to `target`.
+///
+/// The smaller map is added into the larger one, swapping them first if
+/// needed, so a large map is never rebuilt entry by entry while its original
+/// is still alive. Merges start from an empty accumulator, so without this the
+/// first merge would copy a whole worker's map. Sums do not depend on which
+/// map is kept, so the result does not either.
+pub(crate) fn merge_counts<K, V>(target: &mut FxHashMap<K, V>, mut other: FxHashMap<K, V>)
+where
+    K: Eq + Hash,
+    V: Copy + Default + std::ops::AddAssign,
+{
+    if other.len() > target.len() {
+        std::mem::swap(target, &mut other);
+    }
+    for (key, count) in other {
+        *target.entry(key).or_default() += count;
     }
 }
 
