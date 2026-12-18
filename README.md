@@ -95,7 +95,7 @@ The crate is also published as a library, so the QC analysis modules (GTF parsin
 
 ```toml
 [dependencies]
-rustqc = "0.2"
+rustqc = "1"
 ```
 
 See the [library guide](https://seqeralabs.github.io/RustQC/usage/library/) and the full API reference on [docs.rs/rustqc](https://docs.rs/rustqc).

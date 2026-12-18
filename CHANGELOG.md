@@ -1,6 +1,6 @@
 # RustQC Changelog
 
-## [Version 1.0.0](https://github.com/seqeralabs/RustQC/releases/tag/v1.0.0) - 2026-12-04
+## [Version 1.0.0](https://github.com/seqeralabs/RustQC/releases/tag/v1.0.0) - 2026-12-18
 
 RustQC 1.0 adds bigWig coverage tracks and three more RSeQC tools, and its results now match the upstream tools that the next nf-core/rnaseq release uses: samtools 1.25, Subread featureCounts 2.1.1, RSeQC 5.0.4, Qualimap 2.3, preseq 3.2.0 and dupRadar 1.38.0. It is also pure Rust now: building it needs only a Rust toolchain, and the Linux binary needs only the standard C libraries.
 
@@ -48,8 +48,9 @@ RustQC 1.0 adds bigWig coverage tracks and three more RSeQC tools, and its resul
 - featureCounts matches Subread featureCounts 2.1.1 ([#193], [#206], [#224])
   - The Chr, Start, End and Strand columns now list each gene's exons in the same order as Subread, so the whole counts file is identical.
   - Supplementary and QC-failed records are counted, and mates are paired, the same way as in Subread. This also applies to dupRadar's paired-end counting.
-- Qualimap matches Qualimap 2.3 ([#204], [#249])
+- Qualimap matches Qualimap 2.3 ([#204], [#207], [#249])
   - The 5'-3' bias is calculated as Qualimap does it, numbers are formatted the same way (`60%` rather than `60.0%`), and reads are selected the same way.
+  - An infinite 5'-3' bias is written as `inf` instead of `∞`, which MultiQC reads as infinity.
   - A proper pair with a supplementary alignment (an `SA` tag, for example from STAR's `--chimOutType WithinBAM`) is grouped with its supplementary record, as Qualimap does. This only changes results for BAMs with chimeric alignments.
 - dupRadar's MultiQC files match the nf-core module ([#203])
   - `_dup_intercept_mqc.txt` and `_duprateExpDensCurve_mqc.txt` now have the same layout as the nf-core dupradar module's files, so they show the same way in an nf-core/rnaseq MultiQC report.
@@ -131,6 +132,7 @@ RustQC 1.0 adds bigWig coverage tracks and three more RSeQC tools, and its resul
 [#204]: https://github.com/seqeralabs/RustQC/pull/204
 [#205]: https://github.com/seqeralabs/RustQC/pull/205
 [#206]: https://github.com/seqeralabs/RustQC/pull/206
+[#207]: https://github.com/seqeralabs/RustQC/pull/207
 [#209]: https://github.com/seqeralabs/RustQC/pull/209
 [#210]: https://github.com/seqeralabs/RustQC/pull/210
 [#211]: https://github.com/seqeralabs/RustQC/pull/211
