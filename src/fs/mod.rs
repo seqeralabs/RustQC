@@ -1,13 +1,8 @@
 //! Filesystem access for every file RustQC reads or writes.
 //!
-//! Natively this is `std::fs`. The browser build has no filesystem: inputs are
-//! the user's files, registered with `register_input`, and outputs are held in
-//! memory until the page collects them with `take_outputs`.
+//! This is `std::fs` on every target: the browser builds are Emscripten
+//! programs, whose filesystem holds the user's files (WORKERFS) and the
+//! outputs (MEMFS). It is kept as one module so a target without a
+//! filesystem can swap it out in one place.
 
-#[cfg(not(target_family = "wasm"))]
 pub use std::fs::{canonicalize, create_dir_all, read_to_string, remove_file, write, File};
-
-#[cfg(target_family = "wasm")]
-mod web;
-#[cfg(target_family = "wasm")]
-pub use web::*;

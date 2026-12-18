@@ -1,305 +1,148 @@
-//! Browser entry point (wasm64 build only, see `web/`).
+//! Support for the browser builds (Emscripten, see `web/`).
 //!
-//! The page runs each analysis in a fresh Web Worker: it calls
-//! `initThreadPool`, registers the user's files with [`register_input`], calls
-//! [`run`] with the same arguments as `rustqc rna`, then collects the written
-//! files with [`take_outputs`]. Terminal output and log lines are posted to a
-//! `BroadcastChannel`, which every rayon thread can reach.
+//! Both builds are ordinary Emscripten programs: `main()` runs through
+//! `callMain`, files live in Emscripten's filesystem, and stdout/stderr go to
+//! the module's `print`/`printErr`. This module only holds what Emscripten
+//! does not cover:
+//!
+//! - [`console`] and [`indicatif`] stand-ins. Both crates assume a terminal and
+//!   indicatif's spinner ticks from its own thread, which the single-threaded
+//!   build cannot start.
+//! - A per-thread cache in front of Emscripten's malloc, in the threaded build.
 
-use std::cell::RefCell;
-use std::sync::OnceLock;
+/// Escape sequence that marks a progress line for the docs page's worker
+/// (`docs/public/run/worker.js`), which shows it as the status line. Only sent
+/// when the `RUSTQC_PROGRESS` environment variable is set, so a plain terminal
+/// (Node, biowasm, sandbox.bio) never sees it.
+const PROGRESS_PREFIX: &str = "\x1b]rustqc;progress;";
 
-use js_sys::{Array, Uint8Array};
-use wasm_bindgen::prelude::*;
-use web_sys::BroadcastChannel;
-
-// Links in wasm-bindgen-rayon, which exports `initThreadPool` to the page.
-use wasm_bindgen_rayon as _;
-
-#[global_allocator]
-static ALLOC: ThreadCache = ThreadCache;
-
-/// Per-thread free lists for small blocks in front of [`HEAP`].
-///
-/// Blocks of up to [`MAX_CACHED`] bytes are rounded up to a power of two and
-/// recycled by the freeing thread, whichever thread allocated them; only cache
-/// misses and overflow take the heap lock.
-struct ThreadCache;
-
-/// The shared heap, replacing std's wasm allocator for two reasons: std puts
-/// it behind a spin lock, and grows memory a few pages at a time, and every
-/// grow of shared memory interrupts all threads. Both made more threads run
-/// slower than one.
-static HEAP: std::sync::Mutex<dlmalloc::Dlmalloc<BigSteps>> =
-    std::sync::Mutex::new(dlmalloc::Dlmalloc::new_with_allocator(BigSteps));
-
-/// Grows wasm memory in steps of at least [`GROW_STEP`].
-struct BigSteps;
-
-const PAGE: usize = 64 << 10;
-const GROW_STEP: usize = 64 << 20;
-
-unsafe impl dlmalloc::Allocator for BigSteps {
-    fn alloc(&self, size: usize) -> (*mut u8, usize, u32) {
-        use core::arch::wasm64::memory_grow;
-        // Near the memory cap a full step may not fit when the request does.
-        for pages in [size.max(GROW_STEP).div_ceil(PAGE), size.div_ceil(PAGE)] {
-            let prev = memory_grow(0, pages);
-            if prev != usize::MAX {
-                return ((prev * PAGE) as *mut u8, pages * PAGE, 0);
-            }
-        }
-        (std::ptr::null_mut(), 0, 0)
-    }
-
-    fn remap(&self, _: *mut u8, _: usize, _: usize, _: bool) -> *mut u8 {
-        std::ptr::null_mut()
-    }
-
-    fn free_part(&self, _: *mut u8, _: usize, _: usize) -> bool {
-        false
-    }
-
-    fn free(&self, _: *mut u8, _: usize) -> bool {
-        false
-    }
-
-    fn can_release_part(&self, _: u32) -> bool {
-        false
-    }
-
-    fn allocates_zeros(&self) -> bool {
-        true
-    }
-
-    fn page_size(&self) -> usize {
-        PAGE
+fn progress(msg: &str) {
+    use std::sync::OnceLock;
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    if *ENABLED.get_or_init(|| std::env::var_os("RUSTQC_PROGRESS").is_some()) {
+        eprintln!("{PROGRESS_PREFIX}{msg}\x07");
     }
 }
 
-/// The heap, locked. Allocation code cannot panic while holding it, so a
-/// poisoned lock is still consistent.
-fn heap() -> std::sync::MutexGuard<'static, dlmalloc::Dlmalloc<BigSteps>> {
-    HEAP.lock().unwrap_or_else(|e| e.into_inner())
-}
+#[cfg(target_feature = "atomics")]
+mod alloc {
+    //! Per-thread free lists for small blocks in front of Emscripten's malloc.
+    //!
+    //! Emscripten's dlmalloc takes one global lock, so with many threads they
+    //! mostly wait for each other (a GM12878 run with every tool, 8 threads:
+    //! over 16 minutes against 2 natively). mimalloc avoids the lock but uses
+    //! more memory and hit the 16 GiB cap on the same run.
+    //!
+    //! Blocks of up to [`MAX_CACHED`] bytes are rounded up to a power of two and
+    //! recycled by the freeing thread, whichever thread allocated them; only
+    //! cache misses and overflow reach malloc.
 
-const MIN_SHIFT: u32 = 4;
-const MAX_SHIFT: u32 = 16;
-const MAX_CACHED: usize = 1 << MAX_SHIFT;
-const CLASSES: usize = (MAX_SHIFT - MIN_SHIFT + 1) as usize;
-/// Bytes each thread keeps per size class before returning blocks to std.
-const CACHE_BYTES: usize = 1 << 20;
-/// Cached blocks share one alignment, so std can hand them back for any class.
-const CACHE_ALIGN: usize = 16;
+    use std::alloc::{GlobalAlloc, Layout, System};
 
-struct FreeLists {
-    head: [*mut u8; CLASSES],
-    len: [usize; CLASSES],
-}
+    #[global_allocator]
+    static ALLOC: ThreadCache = ThreadCache;
 
-thread_local! {
-    static FREE: std::cell::UnsafeCell<FreeLists> = const {
-        std::cell::UnsafeCell::new(FreeLists {
-            head: [std::ptr::null_mut(); CLASSES],
-            len: [0; CLASSES],
+    struct ThreadCache;
+
+    const MIN_SHIFT: u32 = 4;
+    const MAX_SHIFT: u32 = 16;
+    const MAX_CACHED: usize = 1 << MAX_SHIFT;
+    const CLASSES: usize = (MAX_SHIFT - MIN_SHIFT + 1) as usize;
+    /// Bytes each thread keeps per size class before returning blocks to malloc.
+    const CACHE_BYTES: usize = 1 << 20;
+    /// Cached blocks share one alignment, so malloc can hand them back for any class.
+    const CACHE_ALIGN: usize = 16;
+
+    struct FreeLists {
+        head: [*mut u8; CLASSES],
+        len: [usize; CLASSES],
+    }
+
+    thread_local! {
+        static FREE: std::cell::UnsafeCell<FreeLists> = const {
+            std::cell::UnsafeCell::new(FreeLists {
+                head: [std::ptr::null_mut(); CLASSES],
+                len: [0; CLASSES],
+            })
+        };
+    }
+
+    /// The size class for `layout`, or `None` if it bypasses the cache.
+    fn class(layout: Layout) -> Option<usize> {
+        (layout.size() <= MAX_CACHED && layout.align() <= CACHE_ALIGN).then(|| {
+            let shift = layout
+                .size()
+                .max(1 << MIN_SHIFT)
+                .next_power_of_two()
+                .trailing_zeros();
+            (shift - MIN_SHIFT) as usize
         })
-    };
-}
-
-/// The size class for `layout`, or `None` if it bypasses the cache.
-fn class(layout: std::alloc::Layout) -> Option<usize> {
-    (layout.size() <= MAX_CACHED && layout.align() <= CACHE_ALIGN).then(|| {
-        let shift = layout
-            .size()
-            .max(1 << MIN_SHIFT)
-            .next_power_of_two()
-            .trailing_zeros();
-        (shift - MIN_SHIFT) as usize
-    })
-}
-
-fn class_layout(class: usize) -> std::alloc::Layout {
-    // Sizes are powers of two from 16 to 64 KiB with alignment 16: always valid.
-    std::alloc::Layout::from_size_align(1 << (class as u32 + MIN_SHIFT), CACHE_ALIGN)
-        .unwrap_or_else(|_| unreachable!())
-}
-
-unsafe impl std::alloc::GlobalAlloc for ThreadCache {
-    unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
-        let Some(c) = class(layout) else {
-            return heap().malloc(layout.size(), layout.align());
-        };
-        let cached = FREE.try_with(|f| {
-            let f = &mut *f.get();
-            let block = f.head[c];
-            if !block.is_null() {
-                f.head[c] = *(block as *mut *mut u8);
-                f.len[c] -= 1;
-            }
-            block
-        });
-        match cached {
-            Ok(block) if !block.is_null() => block,
-            _ => {
-                let l = class_layout(c);
-                heap().malloc(l.size(), l.align())
-            }
-        }
     }
 
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: std::alloc::Layout) {
-        let Some(c) = class(layout) else {
-            return heap().free(ptr, layout.size(), layout.align());
-        };
-        let kept = FREE.try_with(|f| {
-            let f = &mut *f.get();
-            if f.len[c] << (c as u32 + MIN_SHIFT) >= CACHE_BYTES {
-                return false;
-            }
-            *(ptr as *mut *mut u8) = f.head[c];
-            f.head[c] = ptr;
-            f.len[c] += 1;
-            true
-        });
-        if kept != Ok(true) {
-            let l = class_layout(c);
-            heap().free(ptr, l.size(), l.align());
-        }
+    fn class_layout(class: usize) -> Layout {
+        // Sizes are powers of two from 16 to 64 KiB with alignment 16: always valid.
+        Layout::from_size_align(1 << (class as u32 + MIN_SHIFT), CACHE_ALIGN)
+            .unwrap_or_else(|_| unreachable!())
     }
 
-    unsafe fn realloc(&self, ptr: *mut u8, layout: std::alloc::Layout, new_size: usize) -> *mut u8 {
-        use std::alloc::Layout;
-        let new_layout = Layout::from_size_align_unchecked(new_size, layout.align());
-        match (class(layout), class(new_layout)) {
-            (None, None) => heap().realloc(ptr, layout.size(), layout.align(), new_size),
-            (Some(a), Some(b)) if a == b => ptr,
-            _ => {
-                let new = self.alloc(new_layout);
-                if !new.is_null() {
-                    std::ptr::copy_nonoverlapping(ptr, new, layout.size().min(new_size));
-                    self.dealloc(ptr, layout);
+    unsafe impl GlobalAlloc for ThreadCache {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            let Some(c) = class(layout) else {
+                return System.alloc(layout);
+            };
+            let cached = FREE.try_with(|f| {
+                let f = &mut *f.get();
+                let block = f.head[c];
+                if !block.is_null() {
+                    f.head[c] = *(block as *mut *mut u8);
+                    f.len[c] -= 1;
                 }
-                new
+                block
+            });
+            match cached {
+                Ok(block) if !block.is_null() => block,
+                _ => System.alloc(class_layout(c)),
             }
         }
-    }
-}
 
-static CHANNEL_NAME: OnceLock<String> = OnceLock::new();
-
-thread_local! {
-    static CHANNEL: RefCell<Option<BroadcastChannel>> = const { RefCell::new(None) };
-}
-
-/// Post `[kind, text]` to the page. Kinds: `out`, `log`, `progress`, `error`.
-fn post(kind: &str, text: &str) {
-    let Some(name) = CHANNEL_NAME.get() else {
-        return;
-    };
-    CHANNEL.with(|c| {
-        let mut c = c.borrow_mut();
-        if c.is_none() {
-            *c = BroadcastChannel::new(name).ok();
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            let Some(c) = class(layout) else {
+                return System.dealloc(ptr, layout);
+            };
+            let kept = FREE.try_with(|f| {
+                let f = &mut *f.get();
+                if f.len[c] << (c as u32 + MIN_SHIFT) >= CACHE_BYTES {
+                    return false;
+                }
+                *(ptr as *mut *mut u8) = f.head[c];
+                f.head[c] = ptr;
+                f.len[c] += 1;
+                true
+            });
+            if kept != Ok(true) {
+                System.dealloc(ptr, class_layout(c));
+            }
         }
-        if let Some(channel) = c.as_ref() {
-            let msg = Array::of2(&JsValue::from_str(kind), &JsValue::from_str(text));
-            let _ = channel.post_message(&msg);
-        }
-    });
-}
 
-/// Target of the crate's `eprintln!` in the browser build.
-pub fn print_line(line: String) {
-    post("out", &line);
-}
-
-struct PageLogger(log::LevelFilter);
-
-impl log::Log for PageLogger {
-    fn enabled(&self, metadata: &log::Metadata) -> bool {
-        metadata.level() <= self.0
-    }
-
-    fn log(&self, record: &log::Record) {
-        if self.enabled(record.metadata()) {
-            post(
-                "log",
-                &format!("[{} {}] {}", record.level(), record.target(), record.args()),
-            );
-        }
-    }
-
-    fn flush(&self) {}
-}
-
-/// Send `log` records at or above `level` to the page.
-pub fn init_logger(level: &str) {
-    let level = level.parse().unwrap_or(log::LevelFilter::Warn);
-    if log::set_logger(Box::leak(Box::new(PageLogger(level)))).is_ok() {
-        log::set_max_level(level);
-    }
-}
-
-/// Make the user's file at `url` (a `blob:` URL) readable as `path`.
-#[wasm_bindgen]
-pub fn register_input(path: String, url: String, size: f64) {
-    rustqc::fs::register_input(&path, url, size as u64);
-}
-
-/// Run `rustqc` with `args` (starting with `rna`), posting output to the
-/// `BroadcastChannel` named `channel`. Returns the process exit code.
-#[wasm_bindgen]
-pub fn run(args: Vec<String>, channel: String) -> i32 {
-    let _ = CHANNEL_NAME.set(channel);
-    std::panic::set_hook(Box::new(|info| {
-        post("error", &format!("RustQC crashed: {info}"))
-    }));
-
-    let argv = std::iter::once("rustqc".to_string()).chain(args);
-    let cli = match crate::cli::command().try_get_matches_from(argv) {
-        Ok(matches) => {
-            use clap::FromArgMatches;
-            match crate::cli::Cli::from_arg_matches(&matches) {
-                Ok(cli) => cli,
-                Err(e) => {
-                    post("error", &e.to_string());
-                    return 2;
+        unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+            let new_layout = Layout::from_size_align_unchecked(new_size, layout.align());
+            match (class(layout), class(new_layout)) {
+                (None, None) => System.realloc(ptr, layout, new_size),
+                (Some(a), Some(b)) if a == b => ptr,
+                _ => {
+                    let new = self.alloc(new_layout);
+                    if !new.is_null() {
+                        std::ptr::copy_nonoverlapping(ptr, new, layout.size().min(new_size));
+                        self.dealloc(ptr, layout);
+                    }
+                    new
                 }
             }
         }
-        Err(e) => {
-            let code = e.exit_code();
-            post(
-                if code == 0 { "out" } else { "error" },
-                &e.render().to_string(),
-            );
-            return code;
-        }
-    };
-    match crate::run(cli) {
-        Ok(()) => 0,
-        Err(e) => {
-            post("error", &format!("Error: {e:?}"));
-            1
-        }
     }
 }
 
-/// Every file written by [`run`], as `[path, bytes]` pairs sorted by path.
-#[wasm_bindgen]
-pub fn take_outputs() -> Array {
-    rustqc::fs::take_outputs()
-        .into_iter()
-        .map(|(path, bytes)| {
-            Array::of2(
-                &JsValue::from_str(&path.to_string_lossy()),
-                &Uint8Array::from(bytes.as_slice()),
-            )
-        })
-        .collect()
-}
-
-/// Plain-text stand-in for the `console` crate (which has no wasm64 support).
+/// Plain-text stand-in for the `console` crate.
 pub mod console {
     use std::borrow::Cow;
 
@@ -409,7 +252,7 @@ pub mod indicatif {
         pub fn enable_steady_tick(&self, _interval: Duration) {}
         pub fn set_message(&self, msg: String) {
             if !self.hidden {
-                super::post("progress", &msg);
+                super::progress(&msg);
             }
         }
         pub fn finish_and_clear(&self) {

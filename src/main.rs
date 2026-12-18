@@ -11,17 +11,6 @@
 //! nf-core/rnaseq-compatible bigWig coverage tracks.
 //! Individual tools can be disabled via the YAML config file.
 
-// The browser build has no stderr; terminal output goes to the page instead.
-#[cfg(target_family = "wasm")]
-macro_rules! eprintln {
-    () => {
-        $crate::web::print_line(String::new())
-    };
-    ($($arg:tt)*) => {
-        $crate::web::print_line(format!($($arg)*))
-    };
-}
-
 mod citations;
 mod cli;
 mod ui;
@@ -37,10 +26,7 @@ use log::debug;
 use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-#[cfg(not(target_family = "wasm"))]
 use std::time::Instant;
-#[cfg(target_family = "wasm")]
-use web_time::Instant;
 
 use rustqc::config::Tool;
 use rustqc::io::{format_count, format_duration, format_pct, remove_stale_file};
@@ -58,7 +44,6 @@ fn format_utc_now() -> String {
         .to_string()
 }
 
-#[cfg(not(target_family = "wasm"))]
 fn main() -> Result<()> {
     // Guard against running a SIMD-optimized binary on incompatible hardware.
     // Must run before any auto-vectorized code to prevent SIGILL.
@@ -66,10 +51,6 @@ fn main() -> Result<()> {
 
     run(cli::parse_args())
 }
-
-/// The browser build starts through [`web::run`] instead.
-#[cfg(target_family = "wasm")]
-fn main() {}
 
 /// Set up logging and terminal output for `cli`, then run its subcommand.
 fn run(cli: cli::Cli) -> Result<()> {
@@ -87,12 +68,11 @@ fn run(cli: cli::Cli) -> Result<()> {
         Verbosity::Normal => "warn",
         Verbosity::Verbose => "debug",
     };
-    #[cfg(not(target_family = "wasm"))]
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(log_level))
         .format_timestamp(None)
-        .init();
-    #[cfg(target_family = "wasm")]
-    web::init_logger(log_level);
+        // try_init: a browser host may call main() again in the same module.
+        .try_init()
+        .ok();
 
     let ui = Ui::new(verbosity);
 

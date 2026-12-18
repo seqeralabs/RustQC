@@ -559,7 +559,6 @@ pub fn command() -> clap::Command {
 }
 
 /// Parse command-line arguments and return the Cli struct.
-#[cfg(not(target_family = "wasm"))]
 pub fn parse_args() -> Cli {
     use clap::FromArgMatches;
 

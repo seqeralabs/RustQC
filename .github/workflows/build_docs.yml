@@ -52,13 +52,14 @@ jobs:
           toolchain: nightly
           components: rust-src
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      # The CLI must match the wasm-bindgen version in Cargo.lock.
-      - name: Install wasm-bindgen
+      - name: Install Emscripten
         run: |
-          version=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"$/\1/p')
-          cargo install wasm-bindgen-cli --version "$version" --locked
+          git clone --depth 1 --branch 6.0.13 https://github.com/emscripten-core/emsdk "$RUNNER_TEMP/emsdk"
+          "$RUNNER_TEMP/emsdk/emsdk" install 6.0.13
+          "$RUNNER_TEMP/emsdk/emsdk" activate 6.0.13
+          echo "$RUNNER_TEMP/emsdk/upstream/emscripten" >> "$GITHUB_PATH"
       - name: Build RustQC for the browser
-        run: ./web/build.sh
+        run: ./web/build.sh threaded
       - name: Build with Astro
         env:
           PAGES_ORIGIN: ${{ steps.pages.outputs.origin }}

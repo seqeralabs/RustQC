@@ -193,18 +193,18 @@ pub fn median(values: &[f64]) -> f64 {
 /// Run `op` on a rayon pool of `threads` threads with stacks big enough for
 /// reading alignments.
 ///
-/// The browser build cannot start threads on demand, so there `op` runs on the
-/// global pool the page set up before the run.
+/// A single-threaded build (wasm without atomics, as biowasm builds tools)
+/// cannot start threads, so there `op` runs on the calling thread.
 pub fn with_pool<R: Send>(
     threads: usize,
     op: impl FnOnce() -> R + Send,
 ) -> std::result::Result<R, rayon::ThreadPoolBuildError> {
-    #[cfg(target_family = "wasm")]
+    #[cfg(all(target_family = "wasm", not(target_feature = "atomics")))]
     {
         let _ = threads;
         Ok(op())
     }
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(not(all(target_family = "wasm", not(target_feature = "atomics"))))]
     Ok(rayon::ThreadPoolBuilder::new()
         .num_threads(threads)
         .stack_size(crate::rna::bam::READER_THREAD_STACK_SIZE)
@@ -215,15 +215,14 @@ pub fn with_pool<R: Send>(
 /// A unit of work for [`run_parallel`].
 pub type Task<'a, T> = Box<dyn FnOnce() -> T + Send + 'a>;
 
-/// Run each task on its own thread (rayon's pool in the browser build) and
-/// return the results in task order.
+/// Run each task on its own thread (one after another in a single-threaded
+/// build) and return the results in task order.
 pub fn run_parallel<T: Send>(tasks: Vec<Task<'_, T>>) -> Result<Vec<T>> {
-    #[cfg(target_family = "wasm")]
+    #[cfg(all(target_family = "wasm", not(target_feature = "atomics")))]
     {
-        use rayon::prelude::*;
-        Ok(tasks.into_par_iter().map(|task| task()).collect())
+        Ok(tasks.into_iter().map(|task| task()).collect())
     }
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(not(all(target_family = "wasm", not(target_feature = "atomics"))))]
     std::thread::scope(|s| {
         let handles: Vec<_> = tasks.into_iter().map(|task| s.spawn(task)).collect();
         handles

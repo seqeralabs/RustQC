@@ -1203,14 +1203,10 @@ pub fn collect_config_paths(cli_config: Option<&str>) -> Vec<(PathBuf, &'static 
     }
 
     // 2. XDG user config
-    #[cfg(not(target_family = "wasm"))]
-    let (home, platform_config_dir) = (dirs::home_dir(), dirs::config_dir());
-    #[cfg(target_family = "wasm")]
-    let (home, platform_config_dir) = (None, None);
     let user_paths = user_config_candidates(
         std::env::var_os("XDG_CONFIG_HOME"),
-        home,
-        platform_config_dir,
+        dirs::home_dir(),
+        dirs::config_dir(),
     );
     paths.extend(user_paths.into_iter().filter(|(p, _)| p.is_file()));
 

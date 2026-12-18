@@ -66,13 +66,12 @@ src/
   main.rs           — Binary entry point: `run_rna` pipeline orchestrator, dispatches subcommands
   cli.rs            — CLI argument parsing (clap derive, subcommand structure; binary only)
   ui.rs             — Terminal UI: styled output, progress bars, verbosity (binary only)
-  web.rs            — Browser entry point and console/indicatif stand-ins (binary, wasm only)
+  web.rs            — Browser builds: console/indicatif stand-ins, allocator (binary, wasm only)
   citations.rs      — CITATIONS.md generation (binary only)
   config.rs         — YAML configuration loading (serde), nested tool configs
   cpu.rs            — CPU feature detection and binary target identification
   io.rs             — Shared I/O utilities (gzip-transparent file reading, thread pool helpers)
-  fs/               — Every file read or written: `std::fs` natively, blob-URL inputs and
-                      in-memory outputs in the browser build (web.rs)
+  fs/               — Every file read or written (`std::fs` on every target)
   gtf.rs            — GTF annotation file parser (with configurable attribute extraction)
   summary.rs        — Machine-readable JSON summary output
   rna/
@@ -360,15 +359,12 @@ is not running (only dupRadar needs duplicate-marked input).
 
 ## Notes for Agents
 
-- RustQC also builds for the browser (`wasm64-unknown-unknown`, nightly, `./web/build.sh`;
-  see `web/README.md`; it runs on the docs site's `/run/` page). To keep that build working, library and binary code must:
-  open and create files through `crate::fs` (`rustqc::fs` in the binary), never
-  `std::fs` (tests may use `std::fs`); write plots with `rna::plot_file::{write_png,
-  write_svg}`, not plotters' path-based backends; get threads from
-  `io::with_pool` / `io::run_parallel` rather than `ThreadPoolBuilder` or
-  `std::thread`; and use noodles' reader-based constructors (`build_from_reader`,
-  `bai::io::Reader`) rather than its `fs` helpers or `build_from_path`.
-  Check with `cargo +nightly build --release --target wasm64-unknown-unknown -Z build-std=panic_abort,std`.
+- RustQC also builds for the browser with Emscripten (`wasm64-unknown-emscripten`,
+  nightly, `./web/build.sh`; see `web/README.md`). The threaded build runs on the docs
+  site's `/run/` page; the single-threaded one is for biowasm/sandbox.bio. Emscripten
+  provides files (`std::fs`) and, in the threaded build, threads, so most code needs
+  nothing special. To keep the single-threaded build working, get threads from
+  `io::with_pool` / `io::run_parallel` rather than `ThreadPoolBuilder` or `std::thread`.
 
 - A `.pre-commit-config.yaml` is provided for local git hooks (fmt, clippy, file hygiene).
   Use [prek](https://github.com/j178/prek) (`prek install`) or the original
