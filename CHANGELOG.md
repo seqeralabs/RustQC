@@ -2,6 +2,10 @@
 
 ## [Version 1.0.1](https://github.com/seqeralabs/RustQC/releases/tag/v1.0.1) - Unreleased
 
+### New features
+
+- RustQC runs in the browser: the docs site's [Run in your browser](https://seqeralabs.github.io/RustQC/run/) page runs `rustqc rna` on files from your computer, which are never uploaded, and gives the same output files as the command line ([#297], [#272])
+
 ### Bug fixes
 
 - A gzipped reference FASTA without its indexes is no longer loaded whole by every reader ([#293], [#285])
@@ -15,7 +19,10 @@
 
 - Between releases, `main` carries a `-dev` version (now `1.0.1-dev`), so `:dev` images and source builds don't report a released version. The Release workflow refuses to release a `-dev` version ([#295], [#294])
 - A test checks that the gene body fixture gives the same output at every thread count ([#291])
+- Lower peak memory: read_duplication keys its maps with two `u64`s instead of a `u128`, and per-thread results are merged into the largest map. On the GM12878 benchmark BAM with every tool and `-t 8`, peak memory drops from 11.6 GB to 10.6 GB ([#297])
+- Library API: `ReadDupAccum`'s `seq_dup` and `pos_dup` fields are no longer public ([#297])
 
+[#272]: https://github.com/seqeralabs/RustQC/pull/272
 [#279]: https://github.com/seqeralabs/RustQC/issues/279
 [#285]: https://github.com/seqeralabs/RustQC/issues/285
 [#286]: https://github.com/seqeralabs/RustQC/issues/286
@@ -25,6 +32,7 @@
 [#293]: https://github.com/seqeralabs/RustQC/pull/293
 [#294]: https://github.com/seqeralabs/RustQC/issues/294
 [#295]: https://github.com/seqeralabs/RustQC/pull/295
+[#297]: https://github.com/seqeralabs/RustQC/pull/297
 
 **Full Changelog**: https://github.com/seqeralabs/RustQC/compare/v1.0.0...v1.0.1
 

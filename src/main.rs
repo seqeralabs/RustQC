@@ -14,6 +14,8 @@
 mod citations;
 mod cli;
 mod ui;
+#[cfg(target_family = "wasm")]
+mod web;
 
 use anyhow::{ensure, Context, Result};
 use clap::ValueEnum;

@@ -762,7 +762,7 @@ impl ChromResult {
     }
 
     /// Merge another ChromResult into this one (additive).
-    fn merge(&mut self, other: ChromResult) {
+    fn merge(&mut self, mut other: ChromResult) {
         for (i, counts) in other.gene_counts.into_iter().enumerate() {
             self.gene_counts[i].all_multi += counts.all_multi;
             self.gene_counts[i].nodup_multi += counts.nodup_multi;
@@ -770,7 +770,11 @@ impl ChromResult {
             self.gene_counts[i].nodup_unique += counts.nodup_unique;
             self.gene_counts[i].fc_reads += counts.fc_reads;
         }
-        // A same-chromosome key belongs to exactly one worker.
+        // A same-chromosome key belongs to exactly one worker, so the smaller
+        // map can be moved into the larger one.
+        if other.unmatched_mates.len() > self.unmatched_mates.len() {
+            std::mem::swap(&mut self.unmatched_mates, &mut other.unmatched_mates);
+        }
         self.unmatched_mates.extend(other.unmatched_mates);
         self.cross_chromosome_mates
             .extend(other.cross_chromosome_mates);

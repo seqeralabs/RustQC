@@ -168,6 +168,8 @@ impl Ui {
             return ProgressBar::hidden();
         }
         let pb = ProgressBar::new_spinner();
+        #[cfg(target_family = "wasm")]
+        pb.set_draw_target(crate::web::progress_target());
         pb.set_style(
             ProgressStyle::with_template("    {spinner:.cyan} {msg}  {elapsed:.dim}")
                 .expect("valid template")

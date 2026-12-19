@@ -66,6 +66,7 @@ src/
   main.rs           — Binary entry point: `run_rna` pipeline orchestrator, dispatches subcommands
   cli.rs            — CLI argument parsing (clap derive, subcommand structure; binary only)
   ui.rs             — Terminal UI: styled output, progress bars, verbosity (binary only)
+  web.rs            — Browser build: progress status line, allocator (binary, wasm only)
   citations.rs      — CITATIONS.md generation (binary only)
   config.rs         — YAML configuration loading (serde), nested tool configs
   cpu.rs            — CPU feature detection and binary target identification
@@ -124,6 +125,8 @@ src/
       stats.rs              — samtools stats full output (SN + all histogram sections)
       stats_coverage.rs     — COV section of samtools stats
       tin.rs                — TIN (Transcript Integrity Number) analysis
+web/                 — Browser build script and notes (see web/README.md); the page
+                       itself is docs/src/content/docs/run.mdx
 tests/
   integration_test.rs  — Integration tests that run the binary and compare against
                          R dupRadar and upstream-tool reference outputs
