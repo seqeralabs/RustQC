@@ -3907,7 +3907,8 @@ fn test_strandedness_warning_names_only_given_flag() {
     fs::remove_dir_all(given).unwrap();
 }
 
-/// The featureCounts header records the command line exactly as run.
+/// The featureCounts header records the command line exactly as run, with the program
+/// written as `rustqc` rather than the path it was started from.
 #[test]
 fn test_featurecounts_header_records_full_command_line() {
     let (dir, out) = run_isolated(
@@ -3930,9 +3931,8 @@ fn test_featurecounts_header_records_full_command_line() {
         fs::read_to_string(dir.join("out/featurecounts/my sample.featureCounts.tsv")).unwrap();
     let header = counts.lines().next().unwrap();
     let expected = format!(
-        "; Command:\"{} rna tests/data/test.bam --outdir {} --gtf tests/data/test.gtf \
+        "; Command:\"rustqc rna tests/data/test.bam --outdir {} --gtf tests/data/test.gtf \
          --tools featurecounts -Q 10 --sample-name 'my sample' --bigwig-bga=false\"",
-        rustqc_binary(),
         dir.join("out").display()
     );
     assert!(header.ends_with(&expected), "{header}\n{expected}");

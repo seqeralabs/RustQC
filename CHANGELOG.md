@@ -10,6 +10,7 @@
 - dupRadar's `_intercept_slope.txt` prints the intercept and slope with 15 significant digits, as R's `paste()` does and as the `_mqc` file already did ([#292], [#279])
 - inner_distance counts a pair whose mates are on different chromosomes at the same mate as RSeQC, so `inner_distance.txt` lists it in the same place and the same pairs fall inside `--inner-distance-sample-size` ([#292], [#279])
 - preseq with `defects: true` redraws a bootstrap replicate that has fewer than 4 usable terms, as upstream preseq does, instead of keeping it ([#290], [#286])
+- The featureCounts header writes the program as `rustqc`, not the full path of the binary that ran, so `featureCounts.tsv` no longer differs between installs and CPUs ([#299])
 
 ### Other changes
 
@@ -25,6 +26,7 @@
 [#293]: https://github.com/seqeralabs/RustQC/pull/293
 [#294]: https://github.com/seqeralabs/RustQC/issues/294
 [#295]: https://github.com/seqeralabs/RustQC/pull/295
+[#299]: https://github.com/seqeralabs/RustQC/pull/299
 
 **Full Changelog**: https://github.com/seqeralabs/RustQC/compare/v1.0.0...v1.0.1
 

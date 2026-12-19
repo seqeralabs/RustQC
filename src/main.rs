@@ -73,9 +73,17 @@ fn main() -> Result<()> {
 }
 
 /// The command line as run, shell-quoted, for the featureCounts-compatible header comment.
+///
+/// The program is written as `rustqc`, not argv[0]: packages that ship one binary per CPU
+/// level (bioconda's `rustqc` picks `rustqc-avx2`, `rustqc-avx512`, ...) start it by its full
+/// path, so argv[0] would make the file differ between machines and installs.
 fn command_line() -> String {
-    std::env::args_os()
-        .map(|a| shell_escape(&a.to_string_lossy()))
+    std::iter::once("rustqc".to_string())
+        .chain(
+            std::env::args_os()
+                .skip(1)
+                .map(|a| shell_escape(&a.to_string_lossy())),
+        )
         .collect::<Vec<_>>()
         .join(" ")
 }
