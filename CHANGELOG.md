@@ -10,6 +10,7 @@
 - dupRadar's `_intercept_slope.txt` prints the intercept and slope with 15 significant digits, as R's `paste()` does and as the `_mqc` file already did ([#292], [#279])
 - inner_distance counts a pair whose mates are on different chromosomes at the same mate as RSeQC, so `inner_distance.txt` lists it in the same place and the same pairs fall inside `--inner-distance-sample-size` ([#292], [#279])
 - preseq with `defects: true` redraws a bootstrap replicate that has fewer than 4 usable terms, as upstream preseq does, instead of keeping it ([#290], [#286])
+- dupRadar's density plot interpolates its colours as R's `colorRamp` does, so a channel that should stay at 255 is no longer drawn as 254 (301 of 9,059 points on the GM12878 benchmark BAM) ([#298](https://github.com/seqeralabs/RustQC/pull/298))
 
 ### Other changes
 
