@@ -79,7 +79,11 @@ fn main() -> Result<()> {
 /// path, so argv[0] would make the file differ between machines and installs.
 fn command_line() -> String {
     std::iter::once("rustqc".to_string())
-        .chain(std::env::args_os().skip(1).map(|a| shell_escape(&a.to_string_lossy())))
+        .chain(
+            std::env::args_os()
+                .skip(1)
+                .map(|a| shell_escape(&a.to_string_lossy())),
+        )
         .collect::<Vec<_>>()
         .join(" ")
 }
