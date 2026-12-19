@@ -1,13 +1,13 @@
-//! Support for the browser builds (Emscripten, see `web/`).
+//! Support for the browser build (Emscripten, see `web/`).
 //!
-//! Both builds are ordinary Emscripten programs: `main()` runs through
+//! The build is an ordinary Emscripten program: `main()` runs through
 //! `callMain`, files live in Emscripten's filesystem, and stdout/stderr go to
 //! the module's `print`/`printErr`. This module only holds what Emscripten
 //! does not cover:
 //!
 //! - [`progress_target`]: where the progress bar draws, since the page has a
 //!   status line rather than a terminal.
-//! - A per-thread cache in front of Emscripten's malloc, in the threaded build.
+//! - A per-thread cache in front of Emscripten's malloc.
 
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,7 +20,7 @@ const PROGRESS_PREFIX: &str = "\x1b]rustqc;progress;";
 
 /// Draw target for the progress bar: the page's status line when the worker
 /// asks for it by setting `RUSTQC_PROGRESS`, otherwise none, so that Node,
-/// biowasm and sandbox.bio, which show a plain log, get no redraws.
+/// which shows a plain log, gets no redraws.
 pub fn progress_target() -> ProgressDrawTarget {
     if std::env::var_os("RUSTQC_PROGRESS").is_some() {
         ProgressDrawTarget::term_like_with_hz(Box::new(StatusLine::default()), 4)

@@ -66,11 +66,11 @@ src/
   main.rs           — Binary entry point: `run_rna` pipeline orchestrator, dispatches subcommands
   cli.rs            — CLI argument parsing (clap derive, subcommand structure; binary only)
   ui.rs             — Terminal UI: styled output, progress bars, verbosity (binary only)
-  web.rs            — Browser builds: progress status line, allocator (binary, wasm only)
+  web.rs            — Browser build: progress status line, allocator (binary, wasm only)
   citations.rs      — CITATIONS.md generation (binary only)
   config.rs         — YAML configuration loading (serde), nested tool configs
   cpu.rs            — CPU feature detection and binary target identification
-  io.rs             — Shared I/O utilities (gzip-transparent file reading, thread pool helpers)
+  io.rs             — Shared I/O utilities (gzip-transparent file reading)
   gtf.rs            — GTF annotation file parser (with configurable attribute extraction)
   summary.rs        — Machine-readable JSON summary output
   rna/
@@ -356,10 +356,6 @@ forwarded to `count_reads()` as the `skip_dup_check: bool` parameter), and when 
 is not running (only dupRadar needs duplicate-marked input).
 
 ## Notes for Agents
-
-- Get threads from `io::with_pool` / `io::run_parallel` rather than `ThreadPoolBuilder`
-  or `std::thread`: the single-threaded browser build (see `web/README.md`) cannot
-  start threads, and these run the work in turn there.
 
 - A `.pre-commit-config.yaml` is provided for local git hooks (fmt, clippy, file hygiene).
   Use [prek](https://github.com/j178/prek) (`prek install`) or the original

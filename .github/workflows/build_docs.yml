@@ -60,7 +60,7 @@ jobs:
           "$RUNNER_TEMP/emsdk/emsdk" activate 6.0.13
           echo "$RUNNER_TEMP/emsdk/upstream/emscripten" >> "$GITHUB_PATH"
       - name: Build RustQC for the browser
-        run: ./web/build.sh threaded
+        run: ./web/build.sh
       - name: Build with Astro
         env:
           PAGES_ORIGIN: ${{ steps.pages.outputs.origin }}

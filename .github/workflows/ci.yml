@@ -127,10 +127,10 @@ jobs:
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
-      # The version biowasm builds its tools with (see web/README.md). Keep it
-      # in step with build_docs.yml. docs/public/run/worker.js uses Emscripten
-      # internals (WORKERFS's stream_ops.read, MEMFS's node.contents), which can
-      # change between versions: check the Run in your browser page after a bump.
+      # Pinned; keep it in step with build_docs.yml. docs/public/run/worker.js
+      # uses Emscripten internals (WORKERFS's stream_ops.read, MEMFS's
+      # node.contents), which can change between versions: check the Run in
+      # your browser page after a bump.
       - name: Install Emscripten
         run: |
           git clone --depth 1 --branch 6.0.13 https://github.com/emscripten-core/emsdk "$RUNNER_TEMP/emsdk"

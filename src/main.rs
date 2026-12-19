@@ -612,7 +612,7 @@ fn run_rna(args: cli::RnaArgs, ui: &Ui) -> Result<()> {
     // Note: the outer pool threads are mostly blocked waiting on inner pools, so
     // actual CPU-active threads stay close to `args.threads`. However, the total
     // OS thread count may briefly exceed `--threads` due to the outer pool threads
-    // and temporary plot-generation threads (3 per BAM via `rustqc::io::run_parallel`).
+    // and temporary plot-generation threads (3 per BAM via std::thread::scope).
     // Integer division may leave up to `n_parallel - 1` threads unused.
     let n_parallel = n_bams.min(args.threads).max(1);
     let threads_per_bam = (args.threads / n_parallel).max(1);
@@ -694,7 +694,13 @@ fn run_rna(args: cli::RnaArgs, ui: &Ui) -> Result<()> {
         )]
     } else {
         // Multiple files: process in parallel with a dedicated rayon pool
-        rustqc::io::with_pool(n_parallel, || {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(n_parallel)
+            .stack_size(crate::rna::bam::READER_THREAD_STACK_SIZE)
+            .build()
+            .context("Failed to create rayon thread pool for parallel BAM processing")?;
+
+        pool.install(|| {
             args.input
                 .par_iter()
                 .map(|bam_path| {
@@ -705,7 +711,6 @@ fn run_rna(args: cli::RnaArgs, ui: &Ui) -> Result<()> {
                 })
                 .collect()
         })
-        .context("Failed to create rayon thread pool for parallel BAM processing")?
     };
 
     // Collect results for summary
@@ -1551,38 +1556,69 @@ fn process_single_bam(
             });
 
             let sample_name_str = sample_name.as_str();
-            let dm_ref = &dup_matrix;
-            let mut plots: Vec<rustqc::io::Task<'_, Result<()>>> = Vec::new();
-            if config.dupradar.density_scatter_plot {
-                if let Some(fit) = fit_ok.as_ref() {
-                    let path = &density_path;
-                    plots.push(Box::new(move || {
-                        rna::dupradar::plots::density_scatter_plot(
-                            dm_ref,
-                            fit,
-                            rpkm_threshold_rpk,
-                            rpkm_threshold,
-                            sample_name_str,
-                            path,
-                        )
-                    }));
+            std::thread::scope(|s| -> Result<()> {
+                // Density scatter plot (only if fit succeeded and enabled)
+                let density_handle = if config.dupradar.density_scatter_plot {
+                    fit_ok.as_ref().map(|fit| {
+                        let dm_ref = &dup_matrix;
+                        let thresh = rpkm_threshold_rpk;
+                        let path = &density_path;
+                        s.spawn(move || {
+                            rna::dupradar::plots::density_scatter_plot(
+                                dm_ref,
+                                fit,
+                                thresh,
+                                rpkm_threshold,
+                                sample_name_str,
+                                path,
+                            )
+                        })
+                    })
+                } else {
+                    None
+                };
+
+                // Boxplot
+                let boxplot_handle = if config.dupradar.boxplot {
+                    let dm_ref = &dup_matrix;
+                    let path = &boxplot_path;
+                    Some(s.spawn(move || {
+                        rna::dupradar::plots::duprate_boxplot(dm_ref, sample_name_str, path)
+                    }))
+                } else {
+                    None
+                };
+
+                // Histogram
+                let histogram_handle = if config.dupradar.expression_histogram {
+                    let dm_ref = &dup_matrix;
+                    let path = &histogram_path;
+                    Some(s.spawn(move || {
+                        rna::dupradar::plots::expression_histogram(dm_ref, sample_name_str, path)
+                    }))
+                } else {
+                    None
+                };
+
+                // Collect results
+                if let Some(handle) = density_handle {
+                    handle
+                        .join()
+                        .map_err(|_| anyhow::anyhow!("density scatter plot thread panicked"))??;
                 }
-            }
-            if config.dupradar.boxplot {
-                let path = &boxplot_path;
-                plots.push(Box::new(move || {
-                    rna::dupradar::plots::duprate_boxplot(dm_ref, sample_name_str, path)
-                }));
-            }
-            if config.dupradar.expression_histogram {
-                let path = &histogram_path;
-                plots.push(Box::new(move || {
-                    rna::dupradar::plots::expression_histogram(dm_ref, sample_name_str, path)
-                }));
-            }
-            rustqc::io::run_parallel(plots)?
-                .into_iter()
-                .collect::<Result<()>>()?;
+                if let Some(handle) = boxplot_handle {
+                    handle
+                        .join()
+                        .map_err(|_| anyhow::anyhow!("boxplot thread panicked"))??;
+                }
+                if let Some(handle) = histogram_handle {
+                    handle
+                        .join()
+                        .map_err(|_| anyhow::anyhow!("histogram thread panicked"))??;
+                }
+
+                Ok(())
+            })?;
 
             let plots_dir = dr_dir.display().to_string();
             written_outputs.push(("dupRadar plots".into(), plots_dir));

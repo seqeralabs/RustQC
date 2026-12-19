@@ -41,18 +41,23 @@ pub fn write_bigwig_tracks(
     })?;
     // Each track is written by its own single-threaded writer, so write them
     // side by side (at most three, like the dupRadar plot threads).
-    let tasks: Vec<crate::io::Task<'_, Result<_>>> = result
-        .tracks
-        .iter()
-        .map(|track| -> crate::io::Task<'_, Result<_>> {
-            Box::new(move || {
-                let path = outdir.join(track_file_name(sample_name, track.track));
-                let written = write_track(&path, track, &result.chrom_sizes, scale, bga)?;
-                Ok((track.track, path, written))
+    std::thread::scope(|s| {
+        let handles: Vec<_> = result
+            .tracks
+            .iter()
+            .map(|track| {
+                s.spawn(move || {
+                    let path = outdir.join(track_file_name(sample_name, track.track));
+                    let written = write_track(&path, track, &result.chrom_sizes, scale, bga)?;
+                    Ok((track.track, path, written))
+                })
             })
-        })
-        .collect();
-    crate::io::run_parallel(tasks)?.into_iter().collect()
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| h.join().expect("bigWig writer thread panicked"))
+            .collect()
+    })
 }
 
 fn write_track(

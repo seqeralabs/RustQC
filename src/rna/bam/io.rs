@@ -282,13 +282,6 @@ impl BgzfInput {
     /// Switch to `threads` decompression threads (0 = inline), continuing from
     /// the current virtual position so a header that was already read is kept.
     fn set_threads(&mut self, path: &Path, threads: usize) -> Result<()> {
-        // A single-threaded build cannot start noodles' helper threads, so it
-        // inflates inline instead.
-        let threads = if cfg!(all(target_family = "wasm", not(target_feature = "atomics"))) {
-            0
-        } else {
-            threads
-        };
         let current = match self {
             Self::Inline(_) => 0,
             Self::Threaded { workers, .. } => *workers,
