@@ -201,3 +201,6 @@ RustQC no longer needs any C or C++ libraries.
 - preseq with `defects: true` redraws bootstrap replicates that have fewer
   than 4 usable terms, as upstream preseq does
   ([#290](https://github.com/seqeralabs/RustQC/pull/290)).
+- The featureCounts header writes the program as `rustqc`, not the full path
+  of the binary that ran, so `featureCounts.tsv` is the same on every install
+  and CPU ([#299](https://github.com/seqeralabs/RustQC/pull/299)).
