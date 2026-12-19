@@ -54,10 +54,20 @@ fn density_color(t: f64) -> RGBColor {
     } else {
         idx - i as f64
     };
-    let r = DENSITY_COLORS[i].0 as f64 * (1.0 - frac) + DENSITY_COLORS[i + 1].0 as f64 * frac;
-    let g = DENSITY_COLORS[i].1 as f64 * (1.0 - frac) + DENSITY_COLORS[i + 1].1 as f64 * frac;
-    let b = DENSITY_COLORS[i].2 as f64 * (1.0 - frac) + DENSITY_COLORS[i + 1].2 as f64 * frac;
-    RGBColor(r as u8, g as u8, b as u8)
+    // As R's colorRamp: interpolate in 0-1 units the way approx() does, then
+    // scale to 255 and truncate, as rgb(maxColorValue = 255) does. Unlike
+    // a * (1 - frac) + b * frac, this keeps a channel that is the same at both
+    // ends exactly at that value, so 255 never comes out as 254.
+    let channel = |a: u8, b: u8| {
+        let (a, b) = (a as f64 / 255.0, b as f64 / 255.0);
+        ((a + (b - a) * frac).clamp(0.0, 1.0) * 255.0) as u8
+    };
+    let (lo, hi) = (DENSITY_COLORS[i], DENSITY_COLORS[i + 1]);
+    RGBColor(
+        channel(lo.0, hi.0),
+        channel(lo.1, hi.1),
+        channel(lo.2, hi.2),
+    )
 }
 
 /// 2-D kernel-density estimation on a grid, matching R's `densCols(nbin=500)`.
@@ -1432,6 +1442,18 @@ mod tests {
                                                      // Mid-point should be green
         let c_mid = density_color(0.5);
         assert_eq!((c_mid.0, c_mid.1, c_mid.2), (0, 255, 0)); // green
+    }
+
+    /// From cyan to blue the blue channel is 255 at both ends, so it must stay
+    /// 255 in between, as in R's colorRamp. `255 * (1 - f) + 255 * f` comes out
+    /// just under 255 for some `f`, which truncated to 254.
+    #[test]
+    fn test_density_color_constant_channel_stays_exact() {
+        for k in 0..=100_000 {
+            let t = 0.25 * k as f64 / 100_000.0;
+            let c = density_color(t);
+            assert_eq!((c.0, c.2), (0, 255), "t = {t}");
+        }
     }
 
     /// `_intercept_slope.txt` prints 15 significant digits, as R's `paste` does (#279).
