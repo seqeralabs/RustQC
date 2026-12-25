@@ -995,7 +995,7 @@ struct BamResult {
 impl BamResult {
     /// Convert to a JSON-serializable InputSummary.
     fn to_input_summary(&self, bam_path: &str) -> summary::InputSummary {
-        let counting = self.counted.then(|| summary::CountingSummary {
+        let counting = self.counted.then_some(summary::CountingSummary {
             total_reads: self.total_reads,
             mapped_reads: self.mapped_reads,
             fragments: self.total_fragments,
