@@ -1287,22 +1287,14 @@ fn test_dup_check_fails_for_sam_without_duplicates() {
     let _ = fs::remove_dir_all(outdir);
 }
 
-/// A valid BAM should still pass if duplicate-flagged reads appear later than
-/// the early-check threshold. The full file contains duplicates, so the
-/// validation must consider the complete input rather than a prefix.
+/// A valid BAM should still pass if its only duplicate-flagged read comes
+/// last. The validation must consider the complete input rather than a prefix.
 #[test]
 fn test_dup_check_allows_late_duplicate_flags() {
     let root = unique_test_dir("late-dup");
     let (bam_path, gtf_path, outdir) = build_late_duplicate_fixture(&root);
 
-    let output = run_rustqc_custom(
-        &outdir,
-        &bam_path,
-        &gtf_path,
-        1,
-        false,
-        &[("RUSTQC_DUP_CHECK_THRESHOLD", "2")],
-    );
+    let output = run_rustqc_custom(&outdir, &bam_path, &gtf_path, 1, false, &[]);
 
     assert!(
         output.status.success(),
@@ -1321,14 +1313,7 @@ fn test_dup_check_parallel_uses_global_duplicate_state() {
     let root = unique_test_dir("parallel-dup");
     let (bam_path, gtf_path, outdir) = build_parallel_duplicate_fixture(&root);
 
-    let output = run_rustqc_custom(
-        &outdir,
-        &bam_path,
-        &gtf_path,
-        2,
-        false,
-        &[("RUSTQC_DUP_CHECK_THRESHOLD", "2")],
-    );
+    let output = run_rustqc_custom(&outdir, &bam_path, &gtf_path, 2, false, &[]);
 
     assert!(
         output.status.success(),
@@ -1336,6 +1321,116 @@ fn test_dup_check_parallel_uses_global_duplicate_state() {
         String::from_utf8_lossy(&output.stderr)
     );
 
+    let _ = fs::remove_dir_all(root);
+}
+
+/// The duplicate check runs before the GTF is parsed: with a GTF path that
+/// does not exist, an unmarked BAM still fails with the duplicate error, and
+/// a marked BAM gets past the check and fails on the GTF instead.
+#[test]
+fn test_dup_check_runs_before_gtf_parse() {
+    let missing_gtf = "tests/data/does_not_exist.gtf";
+    let (a, out) = run_tools(
+        "dup-before-gtf-nodup",
+        "tests/data/test_nodup.bam",
+        &["--gtf", missing_gtf],
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(
+        stderr.contains("No duplicate-flagged reads found"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("Parsing GTF"), "{stderr}");
+
+    let (b, out) = run_tools(
+        "dup-before-gtf-marked",
+        "tests/data/test.bam",
+        &["--gtf", missing_gtf],
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(
+        !stderr.contains("No duplicate-flagged reads found"),
+        "{stderr}"
+    );
+
+    let _ = fs::remove_dir_all(a);
+    let _ = fs::remove_dir_all(b);
+}
+
+/// With several inputs, one BAM without duplicate flags stops the whole run
+/// before any input is processed.
+#[test]
+fn test_dup_check_unmarked_input_stops_multi_bam_run() {
+    let outdir = unique_test_dir("dup-multi");
+    let output = Command::new(rustqc_binary())
+        .args([
+            "rna",
+            "tests/data/test.bam",
+            "tests/data/test_nodup.bam",
+            "--gtf",
+            "tests/data/test.gtf",
+            "--outdir",
+        ])
+        .arg(&outdir)
+        .output()
+        .expect("Failed to execute rustqc");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success());
+    assert!(
+        stderr.contains("No duplicate-flagged reads found"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("test_nodup.bam"), "{stderr}");
+    let written = if outdir.exists() {
+        relative_files(&outdir)
+    } else {
+        Vec::new()
+    };
+    assert!(written.is_empty(), "no outputs expected, found {written:?}");
+
+    let _ = fs::remove_dir_all(outdir);
+}
+
+/// For paired-end libraries the check ignores unpaired reads, as the counting
+/// pass does. Here only an unpaired read is flagged: it counts single-end and
+/// is ignored with --paired. A missing GTF shows which check decided.
+#[test]
+fn test_dup_check_ignores_unpaired_reads_when_paired() {
+    let root = unique_test_dir("dup-paired");
+    fs::create_dir_all(&root).unwrap();
+    let bam_path = root.join("paired.bam");
+    write_bam_fixture(
+        &bam_path,
+        &[("chrP", 1000)],
+        &[
+            "p1\t99\tchrP\t1\t60\t4M\t=\t20\t23\tACGT\tIIII",
+            "p1\t147\tchrP\t20\t60\t4M\t=\t1\t-23\tTGCA\tIIII",
+            "u1\t1024\tchrP\t30\t60\t4M\t*\t0\t0\tGATC\tIIII",
+        ],
+    );
+    let bam = bam_path.to_str().unwrap();
+    let missing_gtf = "tests/data/does_not_exist.gtf";
+
+    let (a, out) = run_tools("dup-paired-pe", bam, &["--gtf", missing_gtf, "--paired"]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(
+        stderr.contains("No duplicate-flagged reads found"),
+        "{stderr}"
+    );
+
+    let (b, out) = run_tools("dup-paired-se", bam, &["--gtf", missing_gtf]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(
+        !stderr.contains("No duplicate-flagged reads found"),
+        "{stderr}"
+    );
+
+    let _ = fs::remove_dir_all(a);
+    let _ = fs::remove_dir_all(b);
     let _ = fs::remove_dir_all(root);
 }
 

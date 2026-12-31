@@ -11,6 +11,12 @@
 - inner_distance counts a pair whose mates are on different chromosomes at the same mate as RSeQC, so `inner_distance.txt` lists it in the same place and the same pairs fall inside `--inner-distance-sample-size` ([#292], [#279])
 - preseq with `defects: true` redraws a bootstrap replicate that has fewer than 4 usable terms, as upstream preseq does, instead of keeping it ([#290], [#286])
 
+### Performance
+
+- A BAM without duplicate flags fails before the GTF is parsed, instead of after the whole counting pass ([#302])
+  - RustQC reads each input up to its first duplicate-flagged read. On a 10% GM12878 subsample with `-t 8`, an unmarked BAM fails in about 6 s instead of 20 s, with 6 MB of memory instead of 6.5 GB.
+  - With several inputs, one unmarked BAM now stops the run before any input is processed.
+
 ### Other changes
 
 - Between releases, `main` carries a `-dev` version (now `1.0.1-dev`), so `:dev` images and source builds don't report a released version. The Release workflow refuses to release a `-dev` version ([#295], [#294])
@@ -25,6 +31,7 @@
 [#293]: https://github.com/seqeralabs/RustQC/pull/293
 [#294]: https://github.com/seqeralabs/RustQC/issues/294
 [#295]: https://github.com/seqeralabs/RustQC/pull/295
+[#302]: https://github.com/seqeralabs/RustQC/pull/302
 
 **Full Changelog**: https://github.com/seqeralabs/RustQC/compare/v1.0.0...v1.0.1
 

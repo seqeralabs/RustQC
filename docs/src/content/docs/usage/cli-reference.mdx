@@ -209,9 +209,12 @@ with no sequence, and records with no reference are left alone. Also settable as
 #### `--skip-dup-check`
 
 Skip the validation that checks for duplicate-flagged reads in the BAM file.
-By default, RustQC verifies that reads have the duplicate flag (SAM flag `0x400`)
-set during parsing and exits with an error if none are found. The check runs
-only when dupRadar runs, because only dupRadar needs duplicate-marked input.
+By default, RustQC reads each input before parsing the GTF and exits with an
+error if no mapped read has the duplicate flag (SAM flag `0x400`) set. The
+scan stops at the first flagged read, so a marked file passes in a moment; an
+unmarked file is read to the end. If any input fails, the run stops before
+processing any of them. The check runs only when dupRadar runs, because only
+dupRadar needs duplicate-marked input.
 
 Use this flag if you want to run on a file without duplicate marking for
 testing purposes.
