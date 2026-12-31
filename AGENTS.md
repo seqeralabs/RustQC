@@ -337,20 +337,20 @@ To prepare a release:
 
 ## Duplicate Marking Validation
 
-RustQC verifies that BAM files have been processed by a duplicate-marking tool before
-running the RNA duplication analysis. This is implemented in two layers:
+dupRadar needs duplicates marked (SAM flag 0x400) but not removed. RustQC checks this
+in two places, both only when dupRadar output is enabled and `--skip-dup-check` is not
+passed:
 
-1. **Pre-flight `@PG` header check** (`counting::verify_duplicates_marked`): Parses the
-   BAM header text for `@PG` lines and checks the `ID:` and `PN:` fields against
-   `KNOWN_DUP_MARKERS` (Picard MarkDuplicates, samblaster, sambamba, biobambam, etc.).
-   Exits with `anyhow::bail!()` if no known tool is found.
-2. **Post-hoc zero-duplicates check**: After counting, if `total_dup == 0` with
-   `total_mapped > 0`, bails with an error — catches cases where the header is present
-   but duplicates weren't actually flagged.
-
-Both checks are skipped when `--skip-dup-check` is passed (stored as `RnaArgs.skip_dup_check`,
-forwarded to `count_reads()` as the `skip_dup_check: bool` parameter), and when dupRadar
-is not running (only dupRadar needs duplicate-marked input).
+1. **Pre-flight scan** (`counting::verify_duplicates_marked`, called from `run_rna`
+   before GTF parsing): reads each input until the first duplicate-flagged read,
+   counting reads with the same filter as `total_mapped` (mapped, not supplementary,
+   not QC-failed, paired when the library is paired-end). An input with mapped reads
+   but no flagged read stops the whole run. The scan reads the whole file when there
+   are no flags: a marked file may have its first duplicate late, so never stop after a
+   prefix.
+2. **End-of-run backstop** in `count_reads()`: if `total_dup == 0` with
+   `total_mapped > 0` across the merged result, it bails. It covers library callers of
+   `count_reads()`, which receives `skip_dup_check: bool`.
 
 ## Notes for Agents
 

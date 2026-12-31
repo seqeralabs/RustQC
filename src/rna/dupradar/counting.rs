@@ -103,6 +103,62 @@ fn no_duplicates_error(mapped_count: u64, bam_path: &str) -> anyhow::Error {
     )
 }
 
+/// Checks that an alignment file has duplicate-flagged reads (SAM flag 0x400).
+///
+/// A sequential scan meant to run before GTF parsing, so a file without
+/// duplicate flags fails in seconds rather than after the whole counting pass.
+/// It stops at the first duplicate-flagged read, which in a marked file is
+/// usually among the first few hundred records; an unmarked file is read to
+/// the end, because a marked file may have its first duplicate late. Reads
+/// count only if `count_reads` would add them to `total_mapped`: mapped, not
+/// supplementary, not QC-failed and, for paired-end libraries, paired. Files
+/// with no such reads pass, as in `count_reads`.
+///
+/// # Arguments
+///
+/// * `bam_path` - Path to the alignment file (SAM/BAM/CRAM)
+/// * `reference` - Optional reference FASTA (required for CRAM)
+/// * `paired` - Whether the library is paired-end
+/// * `threads` - Total threads; all but one decompress BGZF blocks
+pub fn verify_duplicates_marked(
+    bam_path: &str,
+    reference: Option<&str>,
+    paired: bool,
+    threads: usize,
+) -> Result<()> {
+    let mut bam = bam::Reader::from_path(bam_path)
+        .with_context(|| format!("Failed to open alignment file: {}", bam_path))?;
+    if let Some(ref_path) = reference {
+        bam.set_reference(ref_path)
+            .with_context(|| format!("Failed to set reference FASTA: {}", ref_path))?;
+    }
+    bam.set_cram_tags(crate::rna::bam::CramTags::NONE);
+    if threads > 1 {
+        bam.set_threads(threads - 1)
+            .context("Failed to set decompression threads")?;
+    }
+    let mut record = bam::Record::new();
+    let mut mapped: u64 = 0;
+    while let Some(result) = bam.read(&mut record) {
+        result.with_context(|| format!("Error reading alignment record from '{}'", bam_path))?;
+        let flags = record.flags();
+        if flags & (BAM_FUNMAP | BAM_FSUPPLEMENTARY | BAM_FQCFAIL) != 0 {
+            continue;
+        }
+        if paired && flags & BAM_FPAIRED == 0 {
+            continue;
+        }
+        if flags & BAM_FDUP != 0 {
+            return Ok(());
+        }
+        mapped += 1;
+    }
+    if mapped == 0 {
+        return Ok(());
+    }
+    Err(no_duplicates_error(mapped, bam_path))
+}
+
 // ===================================================================
 // BAM flag constants
 // ===================================================================

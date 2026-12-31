@@ -414,6 +414,20 @@ fn run_rna(args: cli::RnaArgs, ui: &Ui) -> Result<()> {
     };
     ui.config("Output dir", &outdir_display);
 
+    // Only dupRadar needs duplicate-marked input. Check for duplicate flags
+    // before parsing the GTF, so an unmarked input fails in seconds instead of
+    // after the whole counting pass. One unmarked input stops the whole run.
+    if !args.skip_dup_check && config.any_dupradar_output() {
+        for bam_path in &args.input {
+            rna::dupradar::counting::verify_duplicates_marked(
+                bam_path,
+                args.reference.as_deref(),
+                effective_paired,
+                args.threads,
+            )?;
+        }
+    }
+
     // Determine biotype attribute name (CLI overrides config, with auto-detection fallback)
     let configured_biotype = args
         .biotype_attribute
